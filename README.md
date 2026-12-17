@@ -1,2 +1,2 @@
-# Spectrum-Compare-VST
-Este plugin debe llamarse Ultimate Compare
+# Ultimate-Reference-VST
+Este plugin debe llamarse Ultimate Reference
