@@ -34,6 +34,11 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **V0.03 (2026-12-16)** — Optimización de CPU: motor RTA (`RtaBank`) 2–4×
+  más rápido con salida prácticamente idéntica (niveles bit a bit; picos con
+  desvío máximo < 0.00001 dB), eliminando los `log10` por banda por muestra.
+  El tick del editor solo repinta cuando llegan datos nuevos o cambia el
+  estado del display.
 - **V0.02 (2026-12-17)** — Renombrado completo a *Ultimate Reference*
   (PRODUCT_NAME, BUNDLE_ID, PLUGIN_CODE `UlRf`, textos de UI). Migración
   automática de presets desde `%APPDATA%\SpectrumCompare` y compatibilidad con

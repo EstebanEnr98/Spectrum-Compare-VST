@@ -3779,6 +3779,7 @@ void SpectrumEditor::timerCallback()
 {
     initBinState();
     const double diagnosticStartMs = juce::Time::getMillisecondCounterHiRes();
+    bool displayDirty = false;
     signalMeter.updateValues();
 
     syncEditorFromParams();
@@ -3805,7 +3806,7 @@ void SpectrumEditor::timerCallback()
     }
 
     const bool useRta = shouldUseRta();
-    if (lastRtaPath != useRta) { resetBandState(); bandSignature = -1; rtaConfigSignature = -1; lastRtaPath = useRta; }
+    if (lastRtaPath != useRta) { resetBandState(); bandSignature = -1; rtaConfigSignature = -1; lastRtaPath = useRta; displayDirty = true; }
     prepareRtaIfNeeded();
 
     const bool hasReference = referenceGraphEnabled && processor.hasLoadedReference();
@@ -3822,6 +3823,7 @@ void SpectrumEditor::timerCallback()
     while (processed++ < 8 && processor.popFFT (samples, &samplesRight, &samplesRef, &samplesRefRight,
                                                 &sameMode, &samplesRawL, &samplesRawR))
     {
+        displayDirty = true;   // a hop arrived: the curves may change
         if (!sameMode) continue;
 
         if (useRta && !rtaLive.getBandCentersHz().empty())
@@ -4182,7 +4184,9 @@ void SpectrumEditor::timerCallback()
         referenceSlots.refresh();
     }
 
-    repaint();
+    // Repaint only when fresh analysis data arrived or the display was reset;
+    // with the transport stopped the tick becomes almost free.
+    if (displayDirty) repaint();
 }
 
 //==============================================================================

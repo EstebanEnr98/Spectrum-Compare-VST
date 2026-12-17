@@ -70,7 +70,11 @@ private:
         float fc = 1000.0f;
         float gainDb = 0.0f;
         float envL = 0.0f, envR = 0.0f;
-        float peakDb = -200.0f;
+        // Held peak in linear "lvl + 1e-9" units (monotonic image of the old
+        // dB-domain state): dB = 20*log10(peakS) + gainDb. Kept linear so the
+        // per-sample peak logic never needs a log10(); the dB value is computed
+        // once per band when the levels are read.
+        float peakS = 1.0e-10f;
         float holdCount = 0.0f;
     };
 

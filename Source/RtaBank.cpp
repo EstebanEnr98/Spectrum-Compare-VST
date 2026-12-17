@@ -79,6 +79,13 @@ namespace
     {
         return (float) RtaBank::ballisticsCoefficient (std::max (1.0f, releaseMs), sr);
     }
+
+    // Inverse of the display mapping db = 20*log10(peakS) + gainDb, used to
+    // seed the linear held-peak state with the historical -200 dB floor.
+    inline float peakSFromDb (float db, float gainDb) noexcept
+    {
+        return std::pow (10.0f, (db - gainDb) * 0.05f);
+    }
 }
 
 void RtaBank::prepare (double sampleRate)
@@ -111,7 +118,7 @@ void RtaBank::setBallistics (float attackMs, float releaseMs, float peakHoldMs)
     if (holdSamples <= 0.0f)
     {
         for (auto& b : bands)
-            b.peakDb = -200.0f;
+            b.peakS = peakSFromDb (-200.0f, b.gainDb);
         std::fill (peaksDb.begin(), peaksDb.end(), -200.0f);
     }
 }
@@ -122,7 +129,7 @@ void RtaBank::reset()
     {
         for (int s = 0; s < kSections; ++s) { b.bqL[s].reset(); b.bqR[s].reset(); }
         b.envL = b.envR = 0.0f;
-        b.peakDb = -200.0f;
+        b.peakS = peakSFromDb (-200.0f, b.gainDb);
         b.holdCount = 0.0f;
     }
     std::fill (peaksDb.begin(), peaksDb.end(), -200.0f);
@@ -192,7 +199,7 @@ void RtaBank::rebuild()
             b.bqR[s].reset();
         }
 
-        b.peakDb = -200.0f;
+        b.peakS = peakSFromDb (-200.0f, b.gainDb);
         b.envL = b.envR = 0.0f;
         b.holdCount = 0.0f;
 
@@ -214,53 +221,125 @@ void RtaBank::process (const float* left, const float* right, int numSamples)
 
     const int mode = cfg.channelMode;
 
-    for (int i = 0; i < numSamples; ++i)
+    // The reference path (and the mono channel modes) feed the same buffer on
+    // both inputs. When the two channel states are bit-identical the R channel
+    // would reproduce L exactly, so run half the filters and share the
+    // envelope — the output is bit-for-bit the same as the stereo path.
+    const bool monoIn = left != nullptr && left == right && [this]
     {
-        const float xL = left  ? left[i]  : 0.0f;
-        const float xR = right ? right[i] : 0.0f;
-
-        for (size_t b = 0; b < bands.size(); ++b)
+        for (const auto& b : bands)
         {
-            Band& bd = bands[b];
-
-            float yL = xL;
-            float yR = xR;
-            for (int s = 0; s < bd.numSections; ++s)
-            {
-                yL = bd.bqL[s].process (yL);
-                yR = bd.bqR[s].process (yR);
-            }
-
-            const float rL = std::fabs (yL);
-            const float rR = std::fabs (yR);
-
-            bd.envL = (rL > bd.envL) ? coefA * bd.envL + (1.0f - coefA) * rL
-                                     : coefR * bd.envL + (1.0f - coefR) * rL;
-            bd.envR = (rR > bd.envR) ? coefA * bd.envR + (1.0f - coefA) * rR
-                                     : coefR * bd.envR + (1.0f - coefR) * rR;
-
-            const float lvl = (mode == 1) ? bd.envL
-                            : (mode == 2) ? bd.envR
-                                          : 0.5f * (bd.envL + bd.envR);
-
-            const float db = 20.0f * std::log10 (lvl + 1e-9f) + bd.gainDb;
-
-            if (db > bd.peakDb)
-            {
-                bd.peakDb    = db;
-                bd.holdCount = holdSamples;
-            }
-            else
-            {
-                if (bd.holdCount > 0.0f) bd.holdCount -= 1.0f;
-                else                     bd.peakDb   -= decayPerSample;
-                if (bd.peakDb < db) bd.peakDb = db;
-            }
-
-            // The bar follows the attack/release envelope; the peak-hold value
-            // is kept separately so it never makes the bar look stuck.
-            levelsDb[b] = db;
-            peaksDb[b]  = bd.peakDb;
+            if (b.envL != b.envR)
+                return false;
+            for (int s = 0; s < b.numSections; ++s)
+                if (b.bqL[s].z1 != b.bqR[s].z1 || b.bqL[s].z2 != b.bqR[s].z2)
+                    return false;
         }
+        return true;
+    }();
+
+    // Peak-hold decay lives in the linear domain now: db - d per sample maps
+    // to (lvl + 1e-9) * 10^(-d/20), which is the same law without the log10
+    // that used to run for every band on every sample.
+    const float decayFactor = std::pow (10.0f, -decayPerSample * 0.05f);
+
+    // One sample of peak bookkeeping; `l` is the linear envelope plus the same
+    // 1e-9 floor the old dB path had inside its log10.
+    auto trackPeak = [this, decayFactor] (Band& bd, float l) noexcept
+    {
+        if (l > bd.peakS)
+        {
+            bd.peakS     = l;
+            bd.holdCount = holdSamples;
+        }
+        else
+        {
+            if (bd.holdCount > 0.0f) bd.holdCount -= 1.0f;
+            else                     bd.peakS     *= decayFactor;
+            if (bd.peakS < l) bd.peakS = l;
+        }
+    };
+
+    if (monoIn)
+    {
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float x = left[i];
+
+            for (auto& bd : bands)
+            {
+                float y = x;
+                for (int s = 0; s < bd.numSections; ++s)
+                    y = bd.bqL[s].process (y);
+
+                const float r = std::fabs (y);
+
+                bd.envL = (r > bd.envL) ? coefA * bd.envL + (1.0f - coefA) * r
+                                        : coefR * bd.envL + (1.0f - coefR) * r;
+                bd.envR = bd.envL;
+
+                // envL == envR, so every channel mode reduces to the shared
+                // envelope (0.5f * (e + e) is exactly e in float).
+                trackPeak (bd, bd.envL);
+            }
+        }
+
+        // The stereo path advances both channel states; keep R in lockstep by
+        // copying it from L once per hop (not per sample). The states stay
+        // bit-identical, so the next hop can take this path again and any
+        // later stereo hop resumes exactly where the old code would.
+        for (auto& bd : bands)
+            for (int s = 0; s < kSections; ++s)
+            {
+                bd.bqR[s].z1 = bd.bqL[s].z1;
+                bd.bqR[s].z2 = bd.bqL[s].z2;
+            }
+    }
+    else
+    {
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float xL = left  ? left[i]  : 0.0f;
+            const float xR = right ? right[i] : 0.0f;
+
+            for (auto& bd : bands)
+            {
+                float yL = xL;
+                float yR = xR;
+                for (int s = 0; s < bd.numSections; ++s)
+                {
+                    yL = bd.bqL[s].process (yL);
+                    yR = bd.bqR[s].process (yR);
+                }
+
+                const float rL = std::fabs (yL);
+                const float rR = std::fabs (yR);
+
+                bd.envL = (rL > bd.envL) ? coefA * bd.envL + (1.0f - coefA) * rL
+                                         : coefR * bd.envL + (1.0f - coefR) * rL;
+                bd.envR = (rR > bd.envR) ? coefA * bd.envR + (1.0f - coefA) * rR
+                                         : coefR * bd.envR + (1.0f - coefR) * rR;
+
+                const float lvl = (mode == 1) ? bd.envL
+                                : (mode == 2) ? bd.envR
+                                              : 0.5f * (bd.envL + bd.envR);
+
+                trackPeak (bd, lvl);
+            }
+        }
+    }
+
+    // Publish the display values once per band per call: the bar follows the
+    // final envelope of this hop (identical to the old last-sample write) and
+    // the held peak converts back to dB with a single log per band.
+    for (size_t b = 0; b < bands.size(); ++b)
+    {
+        const Band& bd = bands[b];
+        const float lvl = (mode == 1) ? bd.envL
+                        : (mode == 2) ? bd.envR
+                                      : 0.5f * (bd.envL + bd.envR);
+
+        levelsDb[b] = 20.0f * std::log10 (lvl + 1e-9f) + bd.gainDb;
+        peaksDb[b]  = 20.0f * std::log10 (bd.peakS) + bd.gainDb;
     }
 }

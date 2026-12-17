@@ -39,6 +39,18 @@ canciones integradas, y una biblioteca de presets en carpeta local.
                                 carpeta vieja en el primer uso)
 - tests\ ...................... pruebas de regresion (ver punto 6).
 
+RtaBank (opt. CPU, 2026-12-16)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Band::peakS guarda el peak-hold en dominio lineal (nivel + 1e-9) y
+process() convierte a dB una sola vez por banda al final del hop en lugar
+de un log10 por banda por muestra. Verificado por harness diferencial:
+niveles bit-identicos a la version anterior; picos con desvio maximo
+< 0.00001 dB. El atajo mono (left == right con estados de canales
+identicos) procesa un solo canal y sincroniza bqR <- bqL una vez por hop,
+manteniendo la equivalencia exacta con el camino estereo. El tick del
+editor solo llama repaint() cuando llegaron hops nuevos o se reseteo el
+display (transporte parado: el tick es casi gratis).
+
 4. Reglas del proyecto (importante)
 -----------------------------------
 - La medicion del analizador es sagrada: no cambiar DSP, RtaBank,
