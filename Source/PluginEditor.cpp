@@ -1,0 +1,6161 @@
+#include "PluginEditor.h"
+#include "Parameters.h"
+#include <vector>
+#include <utility>
+#include <algorithm>
+#include <functional>
+#include <cmath>
+
+//==============================================================================
+// Bubble identity colour. The colour is derived from the instrument name only,
+// so the same instrument keeps its colour across sessions and projects while
+// every different name gets a different hue.
+namespace
+{
+    juce::uint32 stableNameHash (const juce::String& text)
+    {
+        juce::uint32 h = 2166136261u;
+        for (auto* p = text.toRawUTF8(); *p != 0; ++p)
+        {
+            h ^= (juce::uint32) (juce::uint8) *p;
+            h *= 16777619u;
+        }
+        return h;
+    }
+
+    juce::String canonicalInstrumentName (const juce::String& raw)
+    {
+        auto lower = raw.trim().toLowerCase();
+        juce::String out;
+        for (int i = 0; i < lower.length(); ++i)
+        {
+            const auto c = lower[i];
+            if (juce::CharacterFunctions::isLetterOrDigit (c))
+                out += juce::String::charToString (c);
+        }
+        return out;
+    }
+
+    juce::Colour instrumentColourFor (const juce::String& raw)
+    {
+        const auto key = canonicalInstrumentName (raw);
+
+        struct Entry { const char* name; float hue; };
+        static const Entry entries[] =
+        {
+            { "sub",    0.66f }, { "kick",   0.03f }, { "bass",   0.77f },
+            { "bajo",   0.77f }, { "snare",  0.34f }, { "caja",   0.34f },
+            { "voz",    0.92f }, { "vocal",  0.92f }, { "lead",   0.52f },
+            { "hihat",  0.14f }, { "hat",    0.14f }, { "otro",   0.58f },
+            { "other",  0.58f }, { "clap",   0.10f }, { "fx",     0.60f },
+            { "cymbal", 0.18f }, { "percussion", 0.21f }, { "pad", 0.72f },
+            { "piano",  0.48f }, { "keys",   0.48f }, { "guitar", 0.08f },
+            { "vocals", 0.92f }
+        };
+
+        for (const auto& e : entries)
+        {
+            const juce::String needle (e.name);
+            if (key == needle || key.startsWith (needle))
+                return juce::Colour::fromHSV (e.hue, 0.62f, 0.88f, 1.0f);
+        }
+
+        const float hue = float (stableNameHash (key) % 360u) / 360.0f;
+        return juce::Colour::fromHSV (hue, 0.55f, 0.84f, 1.0f);
+    }
+
+    // Best-effort genre for the built-in song presets. The user can override
+    // it from the preset menu and the choice is persisted per song index.
+    juce::String inferSongGenre (const juce::String& name)
+    {
+        const auto n = name.toLowerCase();
+        if (n.contains ("illenium") || n.contains ("melodic")) return "Melodic Bass";
+        if (n.contains ("charlotte") || n.contains ("techno"))   return "Techno";
+        if (n.contains ("sigma") || n.contains ("sub focus")
+            || n.contains ("culture shock") || n.contains ("drum")) return "Drum & Bass";
+        if (n.contains ("sub zero") || n.contains ("sound rush")
+            || n.contains ("project one") || n.contains ("hardstyle")) return "Hardstyle";
+        if (n.contains ("rauw") || n.contains ("floyy")
+            || n.contains ("bad bunny") || n.contains ("reggaeton")) return "Reggaeton";
+        if (n.contains ("skrillex") || n.contains ("travis scott")
+            || n.contains ("trap")) return "Trap";
+        if (n.contains ("swedish house") || n.contains ("fred again")
+            || n.contains ("disclosure") || n.contains ("house")) return "House";
+        if (n.contains ("sabrina") || n.contains ("halo")) return "Pop";
+        return "General";
+    }
+
+    juce::uint32 bubbleColourOption (int id)
+    {
+        switch (id)
+        {
+            case 1: return 0;                         // automatic
+            case 2: return juce::Colour (0xff5aa9e6).getARGB();
+            case 3: return juce::Colour (0xff63d29a).getARGB();
+            case 4: return juce::Colour (0xffe57070).getARGB();
+            case 5: return juce::Colour (0xffe0b84f).getARGB();
+            case 6: return juce::Colour (0xffb48df0).getARGB();
+            case 7: return juce::Colour (0xffe88fc4).getARGB();
+            default: return 0;
+        }
+    }
+
+    // Groups preset labels like "Vocals Lows", "Vocals Mids" and "Vocals Highs"
+    // under one element. Bubbles created by the editor store their element
+    // explicitly; this is the fallback for old presets and built-in songs.
+    juce::String bubbleElementName (juce::String raw)
+    {
+        raw = raw.trim();
+        const int paren = raw.indexOfChar ('(');
+        if (paren > 0)
+            raw = raw.substring (0, paren).trim();
+
+        static const char* suffixes[] =
+        {
+            " lows", " mids", " highs",
+            " graves", " medios", " agudos"
+        };
+
+        bool changed = true;
+        while (changed && raw.isNotEmpty())
+        {
+            changed = false;
+            const auto lower = raw.toLowerCase();
+            for (auto* suffix : suffixes)
+            {
+                const juce::String s (suffix);
+                if (lower.endsWith (s))
+                {
+                    raw = raw.dropLastCharacters (s.length()).trim();
+                    changed = true;
+                    break;
+                }
+            }
+        }
+
+        return raw;
+    }
+
+    juce::String markElementName (const PresetMark& mark)
+    {
+        const auto element = bubbleElementName (mark.name);
+        return element.isNotEmpty() ? element : juce::String ("Otro");
+    }
+
+    constexpr double kGraphZoomMinHz = 20.0;
+    constexpr double kGraphZoomMaxHz = 20000.0;
+}
+
+//==============================================================================
+// Static per-bin state for legacy FFT processing (non-RTA mode)
+static const int kNumBins = SpectrumProcessor::bins;
+inline static float s_binSmoothed[SpectrumProcessor::bins];
+inline static float s_binPeak[SpectrumProcessor::bins];
+inline static float s_binAveraged[SpectrumProcessor::bins];
+inline static float s_binPower[SpectrumProcessor::bins];
+inline static float s_binHeld[SpectrumProcessor::bins];
+inline static double s_binHeldUntil[SpectrumProcessor::bins];
+
+inline static float s_refBinSmoothed[SpectrumProcessor::bins];
+inline static float s_refBinPeak[SpectrumProcessor::bins];
+inline static float s_refBinAveraged[SpectrumProcessor::bins];
+inline static float s_refBinPower[SpectrumProcessor::bins];
+inline static float s_refBinHeld[SpectrumProcessor::bins];
+inline static double s_refBinHeldUntil[SpectrumProcessor::bins];
+
+// Infinite RMS timing for the legacy FFT path: running power average.
+inline static double s_binInfPower[SpectrumProcessor::bins];
+inline static double s_refBinInfPower[SpectrumProcessor::bins];
+inline static int s_binInfFrames = 0;
+
+inline static bool s_binStateInitialized = false;
+
+// Fixed analysis ranges used by the band view and the band audition menu.
+static constexpr int kBandRangeCount = 10;
+static const float kBandRangeLow[kBandRangeCount]  = { 20, 60, 120, 250, 500, 1000, 2000, 4000, 8000, 12000 };
+static const float kBandRangeHigh[kBandRangeCount] = { 60, 120, 250, 500, 1000, 2000, 4000, 8000, 12000, 20000 };
+
+static juce::String bandRangeLabel (int index)
+{
+    if (index < 0 || index >= kBandRangeCount) return {};
+    return juce::String (int (kBandRangeLow[index]))
+         + juce::String::fromUTF8 ("\xe2\x80\x93")
+         + juce::String (int (kBandRangeHigh[index])) + " Hz";
+}
+
+void initBinState()
+{
+    if (s_binStateInitialized) return;
+    for (int i = 0; i < kNumBins; ++i)
+    {
+        s_binSmoothed[i] = -200.0f;
+        s_binPeak[i] = -200.0f;
+        s_binAveraged[i] = -200.0f;
+        s_binPower[i] = -200.0f;
+        s_binHeld[i] = -200.0f;
+        s_binHeldUntil[i] = 0.0;
+        s_refBinSmoothed[i] = -200.0f;
+        s_refBinPeak[i] = -200.0f;
+        s_refBinAveraged[i] = -200.0f;
+        s_refBinPower[i] = -200.0f;
+        s_refBinHeld[i] = -200.0f;
+        s_refBinHeldUntil[i] = 0.0;
+        s_binInfPower[i] = 0.0;
+        s_refBinInfPower[i] = 0.0;
+    }
+    s_binInfFrames = 0;
+    s_binStateInitialized = true;
+}
+
+//==============================================================================
+// Color palettes for Logic vs T-Racks modes
+namespace Colors
+{
+    // Shared
+    const juce::Colour bg { 0xff1c2733 };
+    const juce::Colour panelBg { 0xff263746 };
+    const juce::Colour gridLines { 0xff303b44 };
+    const juce::Colour textMain { 0xffd7e7df };
+    const juce::Colour textDim { 0xff9bafbd };
+    const juce::Colour accent { 0xffe8a52e };
+
+    // Logic mode (UltimateReference original - Logic spectrometer look)
+    const juce::Colour logicBarGradTop { 0xff6da8d0 };
+    const juce::Colour logicBarGradBot { 0xff6da8d0 };
+    const juce::Colour logicBarEdge { 0xff6da8d0 };
+    const juce::Colour logicPeakLine { 0xffc0e5f7 };
+    const juce::Colour logicHoldLine { 0xffd7edf8 };
+    const juce::Colour logicOverlay { 0xffddb766 };
+    const juce::Colour logicBubble { 0x9958c9b4 };
+    const juce::Colour logicPresetBar { 0x8851d8ae };
+    const juce::Colour logicSepGradTop { 0xff156068 };
+    const juce::Colour logicSepGradBot { 0xff153753 };
+
+    // T-Racks mode (MeteringClone RTA look - same FFT engine, different aesthetic)
+    const juce::Colour trBarGradTop { 0xff00e8ff };
+    const juce::Colour trBarGradBot { 0xff0069be };
+    const juce::Colour trBarEdge { 0xff107783 };
+    const juce::Colour trPeakLine { 0xffc0e5f7 };
+    const juce::Colour trHoldLine { 0xffd7edf8 };
+    const juce::Colour trOverlay { 0xffffaa00 };
+    const juce::Colour trBubble { 0x9958c9b4 };
+    const juce::Colour trPresetBar { 0x8851d8ae };
+    const juce::Colour trSepGradTop { 0xff156068 };
+    const juce::Colour trSepGradBot { 0xff153753 };
+}
+
+//==============================================================================
+// Bottom reference slot strip (BluPrint model: 8 slots + arrow handle).
+void ReferenceSlotBar::refresh()
+{
+    repaint();
+}
+
+juce::Rectangle<int> ReferenceSlotBar::arrowBounds() const
+{
+    return getLocalBounds().removeFromLeft (26);
+}
+
+juce::Rectangle<int> ReferenceSlotBar::slotBounds (int index) const
+{
+    const int slots = SpectrumProcessor::maxReferenceSlots;
+    auto area = getLocalBounds().withTrimmedLeft (30).reduced (2, 3);
+    const int w = juce::jmax (1, area.getWidth() / slots);
+    auto r = area.removeFromLeft (w * (index + 1));
+    return r.removeFromRight (w).reduced (2, 0);
+}
+
+int ReferenceSlotBar::slotAt (juce::Point<int> p) const
+{
+    for (int i = 0; i < SpectrumProcessor::maxReferenceSlots; ++i)
+        if (slotBounds (i).contains (p))
+            return i;
+    return -1;
+}
+
+void ReferenceSlotBar::paint (juce::Graphics& g)
+{
+    auto b = getLocalBounds().toFloat();
+    g.setColour (juce::Colour (0xff1a2833));
+    g.fillRoundedRectangle (b.reduced (1.0f), 5.0f);
+    g.setColour (juce::Colour (0xff334a5c));
+    g.drawRoundedRectangle (b.reduced (1.0f), 5.0f, 1.0f);
+
+    // Arrow handle: up when the pane is closed, down when it is open.
+    auto a = arrowBounds().toFloat().reduced (6.0f, 7.0f);
+    g.setColour (hoverArrow ? juce::Colour (0xffeea63a) : juce::Colour (0xff9fb6c6));
+    juce::Path arrow;
+    const float cx = a.getCentreX(), cy = a.getCentreY();
+    if (paneOpen)
+    {
+        arrow.addTriangle (cx - 6.0f, cy - 3.0f, cx + 6.0f, cy - 3.0f, cx, cy + 5.0f);
+    }
+    else
+    {
+        arrow.addTriangle (cx - 6.0f, cy + 3.0f, cx + 6.0f, cy + 3.0f, cx, cy - 5.0f);
+    }
+    g.fillPath (arrow);
+
+    const int activeIndex = processor.activeReferenceIndex();
+
+    for (int i = 0; i < SpectrumProcessor::maxReferenceSlots; ++i)
+    {
+        auto r = slotBounds (i).toFloat();
+        const auto name = processor.referenceName (i);
+        const bool loaded = name.isNotEmpty();
+        const bool isActive = loaded && i == activeIndex;
+
+        auto fill = loaded ? juce::Colour (0xff243848) : juce::Colour (0xff1d2b36);
+        if (isActive) fill = juce::Colour (0xff3a3020);
+        if (hoverSlot == i) fill = fill.brighter (0.18f);
+
+        g.setColour (fill);
+        g.fillRoundedRectangle (r, 4.0f);
+        g.setColour (isActive ? juce::Colour (0xffeea63a)
+                              : (loaded ? juce::Colour (0xff4a6478) : juce::Colour (0xff30434f)));
+        g.drawRoundedRectangle (r, 4.0f, isActive ? 1.6f : 1.0f);
+
+        auto text = r.reduced (6.0f, 1.0f);
+        g.setFont (juce::Font (juce::FontOptions (9.5f)));
+        g.setColour (isActive ? juce::Colour (0xffeea63a) : juce::Colour (0xff7f97a8));
+        g.drawText (juce::String (i + 1),
+                    text.removeFromLeft (11.0f).toNearestInt(),
+                    juce::Justification::centredLeft, false);
+
+        g.setFont (juce::Font (juce::FontOptions (10.5f, isActive ? juce::Font::bold
+                                                                  : juce::Font::plain)));
+        g.setColour (loaded ? juce::Colour (0xffd7e7ef) : juce::Colour (0xff6f8797));
+        g.drawText (loaded ? name : juce::String (juce::CharPointer_UTF8 ("Vac\xc3\xado")),
+                    text.toNearestInt(), juce::Justification::centredLeft, true);
+
+        if (loaded)
+        {
+            for (int lp = 0; lp < SpectrumProcessor::referenceLoopPoints; ++lp)
+                if (processor.referenceLoopPointSet (lp))
+                {
+                    g.setColour (juce::Colour (0xffeea63a).withAlpha (0.75f));
+                    g.fillEllipse (r.getRight() - 9.0f, r.getCentreY() - 1.6f, 3.2f, 3.2f);
+                    break;
+                }
+        }
+    }
+}
+
+void ReferenceSlotBar::mouseDown (const juce::MouseEvent& e)
+{
+    if (arrowBounds().contains (e.getPosition()))
+    {
+        if (onTogglePane) onTogglePane();
+        return;
+    }
+
+    const int index = slotAt (e.getPosition());
+    if (index < 0)
+        return;
+
+    const bool loaded = processor.referenceName (index).isNotEmpty();
+
+    if (e.mods.isPopupMenu())
+    {
+        juce::PopupMenu menu;
+        menu.addItem (1, loaded ? juce::String (juce::CharPointer_UTF8 ("Reemplazar referencia..."))
+                                : juce::String (juce::CharPointer_UTF8 ("Cargar referencia...")));
+        if (loaded)
+            menu.addItem (2, juce::String (juce::CharPointer_UTF8 ("Quitar de la ranura")));
+        menu.addItem (3, juce::String (juce::CharPointer_UTF8 ("Abrir panel de referencia")));
+
+        juce::Component::SafePointer<ReferenceSlotBar> safe (this);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                            [safe, index] (int chosen)
+                            {
+                                if (! safe) return;
+                                if (chosen == 1 && safe->onLoadSlot) safe->onLoadSlot (index);
+                                else if (chosen == 2 && safe->onRemoveSlot) safe->onRemoveSlot (index);
+                                else if (chosen == 3 && safe->onSelectSlot) safe->onSelectSlot (index);
+                            });
+        return;
+    }
+
+    if (! loaded)
+    {
+        if (onLoadSlot) onLoadSlot (index);
+    }
+    else if (onSelectSlot)
+    {
+        onSelectSlot (index);
+    }
+}
+
+void ReferenceSlotBar::mouseMove (const juce::MouseEvent& e)
+{
+    const bool nowArrow = arrowBounds().contains (e.getPosition());
+    const int nowSlot = slotAt (e.getPosition());
+    if (nowArrow != hoverArrow || nowSlot != hoverSlot)
+    {
+        hoverArrow = nowArrow;
+        hoverSlot = nowSlot;
+        repaint();
+    }
+}
+
+void ReferenceSlotBar::mouseExit (const juce::MouseEvent&)
+{
+    if (hoverArrow || hoverSlot >= 0)
+    {
+        hoverArrow = false;
+        hoverSlot = -1;
+        repaint();
+    }
+}
+
+juce::String ReferenceSlotBar::getTooltip()
+{
+    if (hoverArrow)
+        return juce::String (juce::CharPointer_UTF8 ("Clic para abrir/cerrar el \xc3\xa1rea de referencia"));
+
+    if (hoverSlot >= 0)
+    {
+        const auto name = processor.referenceName (hoverSlot);
+        if (name.isEmpty())
+            return juce::String (juce::CharPointer_UTF8 ("Ranura ")) + juce::String (hoverSlot + 1)
+                 + juce::String (juce::CharPointer_UTF8 (" vac\xc3\xad" "a. Clic para cargar una referencia."));
+
+        return juce::String (juce::CharPointer_UTF8 ("Ranura ")) + juce::String (hoverSlot + 1)
+             + ": " + name
+             + juce::String (juce::CharPointer_UTF8 (". Clic para comparar; clic derecho para m\xc3\xa1s opciones."));
+    }
+    return {};
+}
+
+//==============================================================================
+SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
+    : AudioProcessorEditor (&p), processor (p), settingsPanel (processor.getApvts())
+{
+    // Add all UI components
+    addAndMakeVisible (signalMeter);
+    setSize (1040, 780);
+    setResizable (true, true);
+    setResizeLimits (800, 650, 1800, 1200);
+    setOpaque (true);
+    setLookAndFeel (&menuLookAndFeel);
+
+    // Style combo boxes
+    juce::ComboBox* comboBoxes[] = {&analyzerProfile, &mode, &hold, &refs, &genre, &element,
+                                    &bands, &top, &range, &rate, &songs, &tilt, &anchor, &zoom, &detail, &channel, &axis, &graphHeight,
+                                    &plotStyle, &smoothing, &presetAdapt};
+    for (auto* c : comboBoxes)
+    {
+        addAndMakeVisible (c);
+        c->setColour (juce::ComboBox::backgroundColourId, Colors::panelBg);
+        c->setColour (juce::ComboBox::outlineColourId, juce::Colour (0xff475a6c));
+        c->setColour (juce::ComboBox::textColourId, Colors::textMain);
+    }
+
+    // Style buttons
+    juce::Button* buttons[] = {&load, &ab, &add, &clear, &reset, &graphOnly, &settings,
+                               &presetPrev, &presetNext, &presetActions, &saveButton, &favoriteButton,
+                               &undoButton, &redoButton, &editButton, &graphMenuToggle,
+                               &peakHoldButton,
+                               &stereoButton, &monoButton, &sideButton, &freezeButton, &overlayButton,
+                               &refEditor};
+    for (auto* b : buttons)
+    {
+        addAndMakeVisible (b);
+        b->setColour (juce::TextButton::buttonColourId, Colors::panelBg);
+        b->setColour (juce::TextButton::textColourOffId, Colors::textMain);
+    }
+
+    addAndMakeVisible (status);
+    addAndMakeVisible (referenceSlots);
+    addAndMakeVisible (displayGain);
+    displayGain.setSliderStyle (juce::Slider::LinearHorizontal);
+    displayGain.setTextBoxStyle (juce::Slider::TextBoxRight, false, 70, 24);
+    displayGain.setRange (-36.0, 36.0, 0.5);
+    displayGain.setValue (0.0, juce::dontSendNotification);
+    displayGain.setTextValueSuffix (" dB");
+    displayGain.setColour (juce::Slider::textBoxTextColourId, Colors::textMain);
+    displayGain.setColour (juce::Slider::trackColourId, juce::Colour (0xff72add0));
+    displayGain.onValueChange = [this] { repaint(); };
+
+    // Populate combo boxes
+    // Explicit IDs keep saved sessions readable. The four RMS timings follow
+    // TDR Prism's plot detection timing: Fast, Default, Gentle, Slow and
+    // Infinite (the latter integrates the input to infinity). IDs 1/2/5 keep
+    // their old meaning (slow/fast/default), so saved sessions stay valid.
+    mode.addItem ("RMS Slow (1 s)", 1);
+    mode.addItem (scUtf8 ("RMS Default (300 ms)"), 5);
+    mode.addItem (scUtf8 ("RMS Fast (100 ms)"), 2);
+    mode.addItem ("RMS Gentle (600 ms)", 6);
+    mode.addItem ("RMS Infinite", 7);
+    mode.addItem ("Peak", 3);
+    mode.addItem ("Peak + RMS", 4);
+    mode.setSelectedId (3);
+
+    // Plot styles recovered from TDR Prism (Line|Half Fill|Fill|XRay) plus
+    // the classic bar view of this plugin.
+    plotStyle.addItem ("Barras", 1);
+    plotStyle.addItem (scUtf8 ("Línea"), 2);
+    plotStyle.addItem ("Fill", 3);
+    plotStyle.addItem ("Half Fill", 4);
+    plotStyle.addItem ("XRay", 5);
+    plotStyle.setSelectedId (1);
+    plotStyle.setTooltip (scUtf8 ("Forma del trazado: barras, línea o relleno bajo la curva"));
+
+    // Spectral smoothing, also recovered from TDR Prism. Human uses an ERB
+    // auditory-filter kernel instead of a fixed fractional-octave width.
+    smoothing.addItem (scUtf8 ("Sin suavizado"), 1);
+    smoothing.addItem ("1 octava", 2);
+    smoothing.addItem (scUtf8 ("1/3 octava"), 3);
+    smoothing.addItem (scUtf8 ("1/6 octava"), 4);
+    smoothing.addItem (scUtf8 ("1/12 octava"), 5);
+    smoothing.addItem (scUtf8 ("Humano (ERB)"), 6);
+    smoothing.setSelectedId (1);
+    smoothing.setTooltip (scUtf8 ("Suavizado espectral del trazado; Humano usa el modelo auditivo ERB"));
+
+    hold.addItemList ({"Apagado", "1 s", "2 s", "3 s", "10 s", "Infinito"}, 1);
+    hold.setSelectedId (1);
+
+    peakHoldButton.setClickingTogglesState (true);
+    peakHoldButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff4b3b1f));
+    peakHoldButton.setColour (juce::TextButton::textColourOnId, juce::Colour (0xffffd98a));
+    peakHoldButton.setTooltip (scUtf8 ("Peak hold: encender o apagar la retencion de picos. "
+                                       "El desplegable de al lado elige el tiempo"));
+    peakHoldButton.onClick = [this]
+    {
+        if (peakHoldButton.getToggleState())
+        {
+            if (hold.getSelectedId() == 1)
+                hold.setSelectedId (holdBeforeOff > 1 ? holdBeforeOff : 3,
+                                    juce::sendNotificationSync);
+        }
+        else
+        {
+            if (hold.getSelectedId() != 1)
+                holdBeforeOff = hold.getSelectedId();
+            hold.setSelectedId (1, juce::sendNotificationSync);
+        }
+        updatePeakHoldButton();
+    };
+    updatePeakHoldButton();
+
+    bands.addItemList ({"31", "63", "127"}, 1);
+    bands.setSelectedId (2);
+
+    top.addItemList ({"+10 dB", "+5 dB", "0 dB", "-5 dB"}, 1);
+    top.setSelectedId (3);
+
+    range.addItemList ({"40 dB", "60 dB", "80 dB", "100 dB", "50 dB", "90 dB", "130 dB"}, 1);
+    range.setSelectedId (5);
+
+    rate.addItemList ({"5 dB/s", "11.8 dB/s", "24 dB/s", "48 dB/s", "250 ms (240 dB/s)",
+                       "500 ms (120 dB/s)", "1000 ms (60 dB/s)", "18 dB/s (exp)", "20 dB/s (exp)", "22 dB/s (exp)"}, 1);
+    rate.setSelectedId (2);
+
+    analyzerProfile.addItem ("Logic", 1);
+    analyzerProfile.addItem ("T-Racks", 2);
+    analyzerProfile.setTextWhenNothingSelected ("Personalizado");
+    analyzerProfile.setTooltip (scUtf8 ("Selecciona ajustes iniciales del analizador; no cambia la estética ni el audio"));
+
+    genre.addItemList ({"General", "Pop", "Rock", "Hip-hop", "House", "Techno", "Drum & Bass"}, 1);
+    genre.setSelectedId (1);
+
+    element.addItem ("Todos", kAllInstrumentsId);
+    element.addItemList ({"Sub", "Kick", "Bajo", "Caja", "Voz", "Lead", "Hi-hat", "Otro",
+                          "Clap", "Hat", "Snare", "FX", "Cymbal",
+                          "Percussion - High", "Percussion - Low", "Bass",
+                          "Lead Synth", "Pad", "Piano / Keys",
+                          "Guitar - Lead", "Guitar - Rhythm", "Vocals"}, 1);
+    element.setSelectedId (kAllInstrumentsId);
+    // Sectioned instrument menu (same item IDs as the combo list). The stock
+    // combo list still backs selection, saved sessions and tests; only the
+    // opened popup is grouped with headers and the shared dark skin.
+    element.buildMenu = [this] (juce::PopupMenu& menu)
+    {
+        const int selected = element.getSelectedId();
+        auto addGroup = [&] (const juce::String& title, std::initializer_list<int> ids)
+        {
+            menu.addSectionHeader (title);
+            for (int id : ids)
+                if (element.indexOfItemId (id) >= 0)
+                    menu.addItem (id, element.getItemText (element.indexOfItemId (id)),
+                                  true, id == selected);
+        };
+
+        addGroup (scUtf8 ("Vista"), { kAllInstrumentsId });
+        addGroup (scUtf8 ("Batería y percusión"), { 2, 4, 7, 9, 10, 11, 13, 14, 15 });
+        addGroup (scUtf8 ("Graves y bajos"), { 1, 3, 16 });
+        addGroup (scUtf8 ("Voces y sintetizadores"), { 5, 6, 17, 18, 22 });
+        addGroup (scUtf8 ("Armónicos y otros"), { 19, 20, 21, 12, 8 });
+    };
+
+    songPresets = makeSongPresets();
+    for (int i = 0; i < int (songPresets.size()); ++i)
+    {
+        auto& sp = songPresets[size_t (i)];
+        sp.genre = inferSongGenre (sp.name);
+        const auto key = juce::Identifier ("songGenre" + juce::String (i));
+        const auto savedGenre = processor.getUiSetting (key, juce::var()).toString().trim();
+        if (savedGenre.isNotEmpty())
+            sp.genre = savedGenre;
+    }
+    songs.addItem ("Sin preset", 1);
+    for (int i = 0; i < int (songPresets.size()); ++i)
+    {
+        auto& sp = songPresets[size_t (i)];
+        songs.addItem (sp.name + "  [" + sp.genre + "]", i + 2);
+    }
+    songs.setSelectedId (1);
+
+    tilt.addItemList ({"Tilt 0 dB/oct", "Tilt +3 dB/oct", "+4.5 dB/oct", "+6 dB/oct", "+9 dB/oct"}, 1);
+    tilt.setSelectedId (1);
+
+    zoom.addItemList ({"Completo: 16 Hz - 22 kHz", "Graves: 16 - 250 Hz", "Graves: 16 - 500 Hz"}, 1);
+    zoom.setSelectedId (1);
+
+    detail.addItemList ({"Normal", "Alta: 255 bandas", "1/6 octava", "1 octava", "1/3 octava", "1/12 octava", "1/6 suave (exp)"}, 1);
+    detail.setSelectedId (3);
+
+    anchor.addItemList ({"Ancla -20 dBFS", "Ancla -15 dBFS", "Ancla -10 dBFS", "Ancla -5 dBFS", "Ancla 0 dBFS"}, 1);
+    anchor.setSelectedId (3);
+
+    // Reference adaptation control. The labels are kept short so the combo
+    // fits both the normal panel and the graph quick-controls row.
+    presetAdapt.addItem ("Refs originales", kPresetAdaptOriginal);
+    presetAdapt.addItem (scUtf8 ("Comp. 3 dB/oct"), kPresetAdapt3);
+    presetAdapt.addItem (scUtf8 ("Comp. 4,5 dB/oct"), kPresetAdapt45);
+    presetAdapt.addItem (scUtf8 ("Comp. 6 dB/oct"), kPresetAdapt6);
+    presetAdapt.setSelectedId (kPresetAdaptDefault);
+    presetAdapt.setTooltip (scUtf8 (
+        "Adapta solo la visualizacion de las referencias Reffrey a la escala del RTA "
+        "de Ultimate Reference (compensacion de pendiente anclada en 1 kHz). No cambia "
+        "la medicion ni el audio; conserva las diferencias entre instrumentos."));
+
+    channel.addItemList (juce::StringArray ("Mono (L+R)/2", "L", "R", scUtf8 ("Estéreo (potencia L/R)"), "Side (L-R)/2"), 1);
+    channel.setSelectedId (1);
+
+    axis.addItemList ({"Logic", "T-RackS"}, 1);
+    axis.setSelectedId (1);
+
+    graphHeight.addItemList ({"97 %", "98 %", "99 %", "99.5 %", "100 %", "100.5 %", "101 %", "102 %", "103 %"}, 1);
+    graphHeight.setSelectedId (3);
+
+    // Restored sessions already have their references loaded by the processor;
+    // rebuild the selector so the editor reflects them.
+    rebuildReferenceSelector();
+
+    setWantsKeyboardFocus (true);
+
+    // Custom presets library
+    auto libraryResult = customPresets.load();
+    customLibraryReady = libraryResult.wasOk();
+    if (!customLibraryReady) reportPresetResult (libraryResult);
+    refreshCustomPresets (1);
+    // Export the built-in songs to Presets\Canciones integradas\<Genero>\ so
+    // every preset (personal and built-in) is browsable from Explorer.
+    syncBuiltinPresetFiles();
+
+    presetActions.setTooltip (scUtf8 ("Crear, guardar, editar o renombrar preset; abrir carpeta de presets (personales e integradas)"));
+    presetActions.onClick = [this] { showPresetMenu(); };
+
+    saveButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff263746));
+    saveButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2f6b4a));
+    saveButton.onClick = [this] { quickSavePreset(); };
+
+    favoriteButton.setTooltip (scUtf8 ("Marcar o quitar el preset personal de favoritos"));
+    favoriteButton.onClick = [this] { toggleFavorite(); };
+    favoriteButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff4b3b1f));
+    songs.buildFolders = [this] (juce::PopupMenu& menu) { buildPresetFolderMenu (menu); };
+    updateFavoriteButton();
+
+    songs.setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff263746));
+    songs.setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
+
+    for (auto* b : {&presetPrev, &presetNext})
+        b->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff263746));
+
+    presetPrev.setTooltip ("Preset anterior");
+    presetNext.setTooltip ("Preset siguiente");
+    presetPrev.onClick = [this]
+    {
+        syncCustomPresetsFromDisk();
+        int index = songs.getSelectedItemIndex();
+        if (index > 0) songs.setSelectedItemIndex (index - 1, juce::sendNotificationSync);
+    };
+    presetNext.onClick = [this]
+    {
+        syncCustomPresetsFromDisk();
+        int index = songs.getSelectedItemIndex();
+        if (index + 1 < songs.getNumItems()) songs.setSelectedItemIndex (index + 1, juce::sendNotificationSync);
+    };
+
+    undoButton.setTitle ("Deshacer burbujas");
+    undoButton.setTooltip ("Deshacer cambio de burbujas");
+    redoButton.setTitle ("Rehacer burbujas");
+    redoButton.setTooltip ("Rehacer cambio de burbujas");
+    undoButton.onClick = [this] { undoBubbles(); };
+    redoButton.onClick = [this] { redoBubbles(); };
+    updateUndoButtons();
+
+    freezeButton.setTitle ("Freeze");
+    freezeButton.setTooltip (scUtf8 ("Click: congelar espectro; clic derecho: retención infinita"));
+    freezeButton.onClick = [this]
+    {
+        frozen = !frozen;
+        signalMeter.frozen = frozen;
+        freezeButton.setToggleState (frozen || infiniteByButton, juce::dontSendNotification);
+        repaint();
+    };
+    freezeButton.onRightClick = [this]
+    {
+        if (!infiniteByButton)
+        {
+            holdBeforeInfinite = hold.getSelectedId();
+            hold.setSelectedId (6, juce::sendNotificationSync);
+            infiniteByButton = true;
+        }
+        else
+        {
+            hold.setSelectedId (holdBeforeInfinite, juce::sendNotificationSync);
+            infiniteByButton = false;
+        }
+        freezeButton.setToggleState (frozen || infiniteByButton, juce::dontSendNotification);
+        repaint();
+    };
+
+    overlayButton.setTitle ("Overlay");
+    overlayButton.setTooltip (scUtf8 ("Enlazar graficos: activo superpone A y B; apagado muestra solo A o B. Clic derecho: color de la referencia"));
+    graphLinkEnabled = bool (processor.getUiSetting ("graphLinkEnabled",
+        bool (processor.getUiSetting ("mixGraphEnabled", true))
+        && bool (processor.getUiSetting ("referenceGraphEnabled",
+                                         processor.getUiSetting ("overlayEnabled", true)))));
+
+    overlayButton.setToggleState (graphLinkEnabled, juce::dontSendNotification);
+    overlayButton.onClick = [this] { setGraphLinkEnabled (! graphLinkEnabled); };
+    overlayButton.onRightClick = [this] { showGraphColourMenu(); };
+
+    editMode = bool (processor.getUiSetting ("presetEditMode", false));
+    editButton.setClickingTogglesState (true);
+    editButton.setToggleState (editMode, juce::dontSendNotification);
+    editButton.setTooltip (scUtf8 ("Edit: permite modificar y sobrescribir presets guardados"));
+    editButton.onClick = [this] { toggleEditMode(); };
+    updateEditButton();
+
+    graphMenuExpanded = bool (processor.getUiSetting ("graphMenuExpanded", false));
+    graphMenuToggle.setClickingTogglesState (true);
+    graphMenuToggle.setToggleState (graphMenuExpanded, juce::dontSendNotification);
+    graphMenuToggle.setTooltip (scUtf8 ("Mostrar u ocultar Barras, Suavizado y referencias"));
+    graphMenuToggle.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1a2833));
+    graphMenuToggle.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2a3d4c));
+    graphMenuToggle.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff9fb6c6));
+    graphMenuToggle.setColour (juce::TextButton::textColourOnId, juce::Colour (0xffeea63a));
+    graphMenuToggle.onClick = [this]
+    {
+        graphMenuExpanded = graphMenuToggle.getToggleState();
+        processor.setUiSetting ("graphMenuExpanded", graphMenuExpanded);
+        updateVisibility();
+        resized();
+        repaint();
+    };
+    graphMenuToggle.setVisible (false);
+
+    refreshGraphVisibility();
+
+    // Band view is off by default. Solo-band audition is keyboard driven:
+    // keys 1-9 and 0 isolate the ten fixed ranges, Escape turns it off.
+    bandViewEnabled = bool (processor.getUiSetting ("bandViewEnabled", false));
+    {
+        const int savedBandMode = int (processor.getUiSetting ("bandAuditionMode", 0));
+        const int savedBandIndex = int (processor.getUiSetting ("bandAuditionIndex", -1));
+        if (savedBandMode == 1 && savedBandIndex >= 0 && savedBandIndex < kBandRangeCount)
+            processor.setBandAudition (1, kBandRangeLow[savedBandIndex], kBandRangeHigh[savedBandIndex]);
+        else
+            processor.setBandAudition (0, 20.0f, 20000.0f);
+    }
+
+    auto* channelSelector = &channel;
+    stereoButton.onClick = [channelSelector] { channelSelector->setSelectedId (4, juce::sendNotificationSync); };
+    monoButton.onClick = [channelSelector] { channelSelector->setSelectedId (1, juce::sendNotificationSync); };
+    sideButton.onClick = [channelSelector] { channelSelector->setSelectedId (5, juce::sendNotificationSync); };
+
+    // Gear button: MeteringClone's full settings view (floating window). The
+    // compact popup remains only as an offscreen/no-peer fallback.
+    settings.onClick = [this]
+    {
+        if (getPeer() == nullptr) showSettingsMenu();
+        else showSettings (! settingsVisible);
+    };
+    channel.onChange = [this]
+    {
+        processor.analysisChannel.store (channel.getSelectedId() - 1);
+        history.fill (0);
+        historyRight.fill (0);
+        historyRef.fill (0);
+        historyRefRight.fill (0);
+        historySamples = 0;
+        resetBandState();
+        stereoButton.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
+        monoButton.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
+        sideButton.setToggleState (channel.getSelectedId() == 5, juce::dontSendNotification);
+        status.setText (scUtf8 ("Canal de análisis cambiado; la señal de audio no se modifica"), juce::dontSendNotification);
+    };
+
+    graphOnly.onClick = [this] { setGraphView (!graphView); };
+
+    songs.onChange = [this]
+    {
+        int id = songs.getSelectedId(), i = id - 2;
+        // A newly selected preset starts by showing all of its bubbles and
+        // marks. The "Burbujas visibles" submenu can then narrow it down.
+        bubbleViewElement.clear();
+        if (id >= 10000) loadUserPreset (id - 10000);
+        else if (i >= 0 && i < int (songPresets.size()))
+        {
+            const float slope = presetAdaptSlope();
+            status.setText ("Preset: " + songPresets[size_t (i)].type
+                                + " | niveles transcritos, no calibrados"
+                                + (slope > 0.0f
+                                       ? " | refs Reffrey adaptadas " + juce::String (slope, 1) + " dB/oct"
+                                       : " | refs Reffrey originales"),
+                            juce::dontSendNotification);
+        }
+        updateFavoriteButton();
+        repaint();
+    };
+
+    tilt.onChange = [this] { repaint(); };
+    zoom.onChange = [this] { repaint(); };
+    detail.onChange = [this] { repaint(); };
+    anchor.onChange = [this] { repaint(); };
+
+    status.setColour (juce::Label::textColourId, Colors::textDim);
+    status.setText ("Peak equiv. senoidal | RMS por banda | referencia en tiempo real | teclas 1-0: solo por banda", juce::dontSendNotification);
+
+    load.onClick = [this] { chooseReferenceFile (-1); };
+
+    refs.onChange = [this]
+    {
+        rtaReference.reset();
+        processor.selectReference (refs.getSelectedId() - 1);
+        referencePanel.refreshFromProcessor();
+        referenceSlots.refresh();
+    };
+
+    refEditor.setTooltip ("Panel de referencia: waveform, loop, cues, sync y overlap");
+    refEditor.onClick = [this] { showReferencePane (! referencePaneOpen); };
+
+    referenceSlots.onTogglePane = [this] { showReferencePane (! referencePaneOpen); };
+    referenceSlots.onSelectSlot = [this] (int index)
+    {
+        if (index == processor.activeReferenceIndex())
+        {
+            showReferencePane (! referencePaneOpen);
+            return;
+        }
+        rtaReference.reset();
+        processor.selectReference (index);
+        refs.setSelectedId (index + 1, juce::dontSendNotification);
+        referencePanel.refreshFromProcessor();
+        referenceSlots.refresh();
+        showReferencePane (true);
+    };
+    referenceSlots.onLoadSlot = [this] (int index) { chooseReferenceFile (index); };
+    referenceSlots.onRemoveSlot = [this] (int index)
+    {
+        if (processor.removeReference (index))
+        {
+            rtaReference.reset();
+            rebuildReferenceSelector();
+            referencePanel.refreshFromProcessor();
+            referenceSlots.refresh();
+        }
+    };
+
+    // Restore the reference transport preferences.
+    processor.setReferenceLoop (bool (processor.getUiSetting ("refLoop", true)));
+    processor.setReferencePlaying (bool (processor.getUiSetting ("refPlaying", true)));
+    int savedMode = int (processor.getUiSetting ("refMode", -1));
+    if (savedMode < 0)
+        savedMode = bool (processor.getUiSetting ("refSync", false)) ? 3 : 0;
+    savedMode = juce::jlimit (0, 3, savedMode);
+    processor.setReferencePlaybackMode (static_cast<SpectrumProcessor::RefPlaybackMode> (savedMode));
+    processor.setReferenceSyncOffset (double (processor.getUiSetting ("refSyncOffset", 0.0)));
+    processor.setReferenceOverlap (bool (processor.getUiSetting ("refOverlap", false)));
+    processor.setReferenceOverlapGain (float (double (processor.getUiSetting ("refOverlapGain", 0.0))));
+
+    referencePanel.onAuditionChanged = [this] (bool state)
+    {
+        ab.setToggleState (state, juce::dontSendNotification);
+        ab.setButtonText (state ? "B: referencia" : "A: mezcla");
+        refreshGraphVisibility();
+    };
+
+    referencePanel.onCloseRequested = [this] { showReferencePane (false); };
+
+    rangePanel.onAccept = [this] (double start, double end)
+    {
+        processor.setReferenceRegion (start, end);
+        processor.setReferencePosition (start);
+        processor.setUiSetting ("refRegionStart", start);
+        processor.setUiSetting ("refRegionEnd", end);
+        if (rangeWindow != nullptr)
+            rangeWindow->setVisible (false);
+        showReferencePane (true);
+    };
+
+    rangePanel.onCancel = [this]
+    {
+        if (rangeWindow != nullptr)
+            rangeWindow->setVisible (false);
+        showReferencePane (true);
+    };
+
+    ab.onClick = [this]
+    {
+        if (! processor.hasLoadedReference())
+        {
+            status.setText ("Carga una referencia antes de activar B.", juce::dontSendNotification);
+            if (graphView)
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Referencia", "Carga una referencia antes de activar B.");
+            return;
+        }
+        bool state = !processor.audition.load();
+        processor.audition.store (state);
+        rtaReference.reset();
+        ab.setToggleState (state, juce::dontSendNotification);
+        ab.setButtonText (state ? "B: referencia" : "A: mezcla");
+        refreshGraphVisibility();
+        referencePanel.refreshFromProcessor();
+    };
+
+    add.setTooltip (scUtf8 ("Doble clic en el grafico para crear una burbuja; clic derecho sobre una burbuja para borrarla"));
+    add.onClick = [this] { addBubble(); };
+
+    // Visible brush tool: toggles freehand annotations on the graph. The
+    // right-click menu holds the line mode, colour and erasing.
+    addAndMakeVisible (brushButton);
+    brushButton.setClickingTogglesState (true);
+    brushButton.onClick = [this] { setBrushEnabled (brushButton.getToggleState()); };
+    brushButton.onRightClick = [this] { showBrushMenu(); };
+
+    clear.onClick = [this]
+    {
+        if (! canEditBubblesNow())
+        {
+            status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"),
+                            juce::dontSendNotification);
+            return;
+        }
+        if (bubbles.empty()) return;
+        checkpointBubbles();
+        bubbles.clear();
+        saveBubbles();
+        repaint();
+    };
+    reset.onClick = [this] { resetBandState(); repaint(); };
+
+    hold.onChange = [this]
+    {
+        bandHeld.fill (-120);
+        bandHeldUntil.fill (0);
+    };
+
+    genre.onChange = [this] { repaint(); };
+
+    // The instrument selector doubles as the bubble workspace filter: picking
+    // "Kick" hides the bubbles of the other elements and lets the user create
+    // several kick marks without the rest of the preset getting in the way.
+    // "Todos" clears the filter so the whole preset is visible again.
+    element.onChange = [this]
+    {
+        if (element.getSelectedId() == kAllInstrumentsId)
+            setBubbleViewElement ({});
+        else
+            setBubbleViewElement (element.getText());
+    };
+
+    for (auto* c : {&mode, &bands, &top, &range, &rate, &tilt, &anchor, &zoom, &detail, &axis, &plotStyle, &smoothing})
+        c->onChange = [this] { repaint(); };
+
+    // Restore editor settings from processor
+    bool hadSavedAnalyzerSettings = false;
+    for (const char* key : {"mode", "hold", "bands", "top", "range", "rate", "tilt", "zoom", "detail", "channel", "axis", "graphHeight", "anchor", "genre", "element", "songs", "style", "smoothing"})
+        if (int (processor.getUiSetting (juce::Identifier (key), -987654)) != -987654)
+        {
+            hadSavedAnalyzerSettings = true;
+            break;
+        }
+
+    const int savedProfile = int (processor.getUiSetting ("analyzerProfile", 0));
+    const bool newInstance = savedProfile == 0 && !hadSavedAnalyzerSettings;
+
+    analyzerProfile.setSelectedId (savedProfile == 1 || savedProfile == 2 ? savedProfile : (newInstance ? 2 : 0), juce::dontSendNotification);
+
+    const std::pair<juce::ComboBox*, const char*> saved[] =
+    {
+        {&mode, "mode"}, {&hold, "hold"}, {&genre, "genre"}, {&element, "element"},
+        {&bands, "bands"}, {&top, "top"}, {&range, "range"}, {&rate, "rate"},
+        {&songs, "songs"}, {&tilt, "tilt"}, {&anchor, "anchor"}, {&zoom, "zoom"},
+        {&detail, "detail"}, {&channel, "channel"}, {&axis, "axis"}, {&graphHeight, "graphHeight"},
+        {&plotStyle, "style"}, {&smoothing, "smoothing"},
+        {&presetAdapt, "presetReffreyAdapt"}
+    };
+
+    for (auto entry : saved)
+    {
+        auto* box = entry.first;
+        juce::Identifier key (entry.second);
+        int id = int (processor.getUiSetting (key, box->getSelectedId()));
+        if (box->indexOfItemId (id) >= 0)
+            box->setSelectedId (id, juce::dontSendNotification);
+
+        auto previous = box->onChange;
+        box->onChange = [this, box, key, previous]
+        {
+            if (previous) previous();
+            processor.setUiSetting (key, box->getSelectedId());
+            repaint();
+        };
+    }
+
+    // Changing the visible frequency range invalidates the wheel zoom.
+    {
+        auto previous = zoom.onChange;
+        zoom.onChange = [this, previous]
+        {
+            resetGraphZoom();
+            if (previous) previous();
+            repaint();
+        };
+    }
+
+    // Mirror the visible quick controls into the APVTS. That keeps the
+    // MeteringClone settings panel and the editor's own combos consistent and
+    // makes the panel's RTA page drive the same values as the bar engine.
+    const auto chainChange = [] (juce::ComboBox& box, std::function<void(int)> after)
+    {
+        auto previous = box.onChange;
+        juce::ComboBox* boxPtr = &box;
+        box.onChange = [previous, after, boxPtr]
+        {
+            if (previous) previous();
+            if (after) after (boxPtr->getSelectedId());
+        };
+    };
+
+    chainChange (detail, [this] (int id)
+    {
+        const int idx = id == 5 ? 0 : id == 3 ? 1 : id == 6 ? 2 : -1;
+        if (idx >= 0) setChoiceParam (ParamIDs::rtaFiltersPerOct, idx);
+
+        // Keep the "Cantidad de barras" selector in step with the RTA filter
+        // density. The band engine is driven by `detail`, so both controls must
+        // describe the same grid or one of them looks inactive.
+        const int b = id == 5 ? 1 : id == 6 ? 3 : id == 3 ? 2 : 0;
+        if (b > 0 && bands.getSelectedId() != b)
+            bands.setSelectedId (b, juce::dontSendNotification);
+    });
+
+    // The bar-count quick control used to be ignored whenever the RTA engine
+    // was active (the default). Route it through `detail`, which rebuilds the
+    // filter bank: 31 -> 1/3 octave, 63 -> 1/6 octave, 127 -> 1/12 octave.
+    bands.onChange = [this]
+    {
+        const int b = bands.getSelectedId();
+        const int d = b == 1 ? 5 : b == 3 ? 6 : 3;
+        if (detail.getSelectedId() != d)
+            detail.setSelectedId (d, juce::sendNotificationSync);
+        processor.setUiSetting ("bands", b);
+        repaint();
+    };
+    chainChange (channel, [this] (int id)
+    {
+        const int idx = id == 1 ? 0 : id == 2 ? 1 : id == 3 ? 2 : -1;
+        if (idx >= 0) setChoiceParam (ParamIDs::rtaChannelMode, idx);
+    });
+    chainChange (tilt, [this] (int id)
+    {
+        setChoiceParam (ParamIDs::rtaTilt, juce::jlimit (0, 4, id - 1));
+    });
+    chainChange (hold, [this] (int id)
+    {
+        setChoiceParam (ParamIDs::rtaHold, juce::jlimit (0, 5, id - 1));
+    });
+    {
+        auto previous = hold.onChange;
+        hold.onChange = [this, previous]
+        {
+            if (previous) previous();
+            if (hold.getSelectedId() != 1)
+                holdBeforeOff = hold.getSelectedId();
+            updatePeakHoldButton();
+        };
+    }
+    static const float topValues[]   = { 10.0f, 5.0f, 0.0f, -5.0f };
+    static const float rangeValues[] = { 40.0f, 60.0f, 80.0f, 100.0f, 50.0f, 90.0f, 130.0f };
+    const auto readFloat = [this] (const char* id, float fallback)
+    {
+        if (auto* p = dynamic_cast<juce::AudioParameterFloat*> (
+                processor.getApvts().getParameter (id)))
+            return p->get();
+        return fallback;
+    };
+
+    chainChange (top, [this, readFloat] (int id)
+    {
+        const int ti = juce::jlimit (0, 3, id - 1);
+        const float curRange = readFloat (ParamIDs::analyzerMagHigh, 0.0f)
+                             - readFloat (ParamIDs::analyzerMagLow, -50.0f);
+        setFloatParam (ParamIDs::analyzerMagHigh, topValues[ti]);
+        setFloatParam (ParamIDs::analyzerMagLow, topValues[ti] - juce::jmax (10.0f, curRange));
+    });
+    chainChange (range, [this, readFloat] (int id)
+    {
+        const int ri = juce::jlimit (0, 6, id - 1);
+        const float curTop = readFloat (ParamIDs::analyzerMagHigh, 0.0f);
+        setFloatParam (ParamIDs::analyzerMagHigh, curTop);
+        setFloatParam (ParamIDs::analyzerMagLow, curTop - rangeValues[ri]);
+    });
+
+    // Push the restored UI state once, then remember it: the panel should only
+    // override the quick controls when the user actually edits it.
+    {
+        const int d = detail.getSelectedId();
+        const int di = d == 5 ? 0 : d == 3 ? 1 : d == 6 ? 2 : -1;
+        if (di >= 0) setChoiceParam (ParamIDs::rtaFiltersPerOct, di);
+
+        const int c = channel.getSelectedId();
+        const int ci = c == 1 ? 0 : c == 2 ? 1 : c == 3 ? 2 : -1;
+        if (ci >= 0) setChoiceParam (ParamIDs::rtaChannelMode, ci);
+
+        setChoiceParam (ParamIDs::rtaTilt, juce::jlimit (0, 4, tilt.getSelectedId() - 1));
+        setChoiceParam (ParamIDs::rtaHold, juce::jlimit (0, 5, hold.getSelectedId() - 1));
+
+        const int ti = juce::jlimit (0, 3, top.getSelectedId() - 1);
+        const int ri = juce::jlimit (0, 6, range.getSelectedId() - 1);
+        setFloatParam (ParamIDs::analyzerMagHigh, topValues[ti]);
+        setFloatParam (ParamIDs::analyzerMagLow, topValues[ti] - rangeValues[ri]);
+    }
+
+    const auto currentChoice = [this] (const char* id) -> int
+    {
+        if (auto* p = dynamic_cast<juce::AudioParameterChoice*> (processor.getApvts().getParameter (id)))
+            return p->getIndex();
+        return -2;
+    };
+    lastFiltersParam = currentChoice (ParamIDs::rtaFiltersPerOct);
+    lastChannelParam = currentChoice (ParamIDs::rtaChannelMode);
+    lastTiltParam    = currentChoice (ParamIDs::rtaTilt);
+    lastHoldParam    = currentChoice (ParamIDs::rtaHold);
+
+    analyzerProfile.onChange = [this]
+    {
+        const int id = analyzerProfile.getSelectedId();
+        if (id == 1 || id == 2)
+        {
+            processor.setUiSetting ("analyzerProfile", id);
+            applyAnalyzerProfile (id);
+        }
+    };
+
+    if (newInstance)
+    {
+        processor.setUiSetting ("analyzerProfile", 2);
+        applyAnalyzerProfile (2);
+    }
+
+    processor.analysisChannel.store (channel.getSelectedId() - 1);
+    stereoButton.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
+    monoButton.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
+    sideButton.setToggleState (channel.getSelectedId() == 5, juce::dontSendNotification);
+
+    double savedGain = double (processor.getUiSetting ("bubbleGain", 0.0));
+    displayGain.setValue (savedGain, juce::dontSendNotification);
+    displayGain.onValueChange = [this]
+    {
+        processor.setUiSetting ("bubbleGain", displayGain.getValue());
+        repaint();
+    };
+
+    // Settings panel (MeteringClone style) - kept as hidden child for offscreen fallback
+    addChildComponent (settingsPanel);
+
+    resetBandState();
+    loadBubbles();
+    loadStrokes();
+    updateVisibility();
+    resized();
+    startTimerHz (30);
+}
+
+SpectrumEditor::~SpectrumEditor()
+{
+    setLookAndFeel (nullptr);
+}
+
+//==============================================================================
+// Analyzer Profiles (Logic vs T-Racks)
+void SpectrumEditor::applyAnalyzerProfile (int profileId)
+{
+    if (profileId != 1 && profileId != 2) return;
+
+    const auto apply = [this] (juce::ComboBox& box, const char* key, int id)
+    {
+        box.setSelectedId (id, juce::sendNotificationSync);
+        processor.setUiSetting (juce::Identifier (key), id);
+    };
+
+    apply (mode, "mode", 3);
+    apply (bands, "bands", 2);
+    apply (tilt, "tilt", 1);
+    apply (zoom, "zoom", 1);
+
+    if (profileId == 1) // Logic
+    {
+        apply (detail, "detail", 1);
+        apply (channel, "channel", 1);
+        apply (hold, "hold", 3);
+        apply (rate, "rate", 2);
+        apply (axis, "axis", 1);
+        status.setText ("Logic: 63 bandas, Mono, Peak, 2 s, 11.8 dB/s", juce::dontSendNotification);
+        axis.setSelectedId (1, juce::dontSendNotification);
+    }
+    else // T-Racks
+    {
+        apply (detail, "detail", 3);
+        apply (channel, "channel", 1);
+        apply (hold, "hold", 1);
+        apply (rate, "rate", 7);
+        apply (top, "top", 3);
+        apply (range, "range", 5);
+        apply (axis, "axis", 2);
+        status.setText ("T-Racks: 1/6, L+R, Peak, hold off, 1000 ms", juce::dontSendNotification);
+        axis.setSelectedId (2, juce::dontSendNotification);
+    }
+
+    infiniteByButton = false;
+    frozen = false;
+    signalMeter.frozen = false;
+    freezeButton.setToggleState (false, juce::dontSendNotification);
+    bandSignature = -1;
+    resetBandState();
+    repaint();
+}
+
+void SpectrumEditor::resetBandState()
+{
+    for (int i = 0; i < 512; ++i)
+    {
+        bandPower[i] = 0;
+        bandPeak[i] = -120;
+        referenceBandPower[i] = 0;
+        referenceBandPeak[i] = -120;
+        referenceBandSmoothed[i] = -120;
+        bandHeld[i] = -120;
+        bandHeldUntil[i] = 0;
+        bandSmoothed[i] = -120;
+        bandAveraged[i] = -120;
+        bandRmsCurve[i] = -120;
+        referenceBandRmsCurve[i] = -120;
+        bandInfPower[i] = 0.0;
+        referenceBandInfPower[i] = 0.0;
+    }
+    infFrames = 0;
+    lastRmsMode = -1;
+    rtaLive.reset();
+    rtaReference.reset();
+}
+
+int SpectrumEditor::plotStyleId() const
+{
+    return juce::jlimit (1, 5, plotStyle.getSelectedId());
+}
+
+std::vector<float> SpectrumEditor::displayCurve (const float* src, int n,
+                                                 const std::vector<float>& centres) const
+{
+    std::vector<float> out (size_t (juce::jmax (0, n)), -120.0f);
+    if (n <= 0 || src == nullptr) return out;
+
+    const int sm = smoothing.getSelectedId();
+    if (sm <= 1 || int (centres.size()) < n)
+    {
+        for (int i = 0; i < n; ++i) out[size_t (i)] = src[i];
+        return out;
+    }
+
+    // Fixed fractional-octave widths, or an ERB (human auditory filter) kernel.
+    const bool erb = sm == 6;
+    const float widthOct = sm == 2 ? 1.0f
+                         : sm == 3 ? 1.0f / 3.0f
+                         : sm == 4 ? 1.0f / 6.0f
+                                   : 1.0f / 12.0f;
+    const double sigmaOct = double (widthOct) / 2.355; // Gaussian FWHM
+
+    for (int i = 0; i < n; ++i)
+    {
+        const double fi = double (centres[size_t (i)]);
+        if (! (fi > 0.0)) { out[size_t (i)] = src[i]; continue; }
+        const double erbHz = 24.7 * (4.37 * fi / 1000.0 + 1.0);
+        double powerSum = 0.0, weightSum = 0.0;
+
+        for (int j = 0; j < n; ++j)
+        {
+            const double fj = double (centres[size_t (j)]);
+            if (! (fj > 0.0)) continue;
+
+            double d, w;
+            if (erb)
+            {
+                d = (fj - fi) / erbHz;
+                if (std::abs (d) > 4.0) continue;
+            }
+            else
+            {
+                d = std::log2 (fj / fi) / sigmaOct;
+                if (std::abs (d) > 4.0) continue;
+            }
+            w = std::exp (-0.5 * d * d);
+            powerSum += w * std::pow (10.0, double (src[j]) / 10.0);
+            weightSum += w;
+        }
+
+        out[size_t (i)] = weightSum > 0.0
+            ? float (10.0 * std::log10 (powerSum / weightSum + 1.0e-12))
+            : src[i];
+    }
+    return out;
+}
+
+juce::Path SpectrumEditor::makeCurvePath (const float* db, int n,
+                                          const std::vector<float>& centres,
+                                          float viewLo, float viewHi,
+                                          float tiltDbPerOct) const
+{
+    juce::Path path;
+    bool first = true;
+    for (int i = 0; i < n; ++i)
+    {
+        const float center = centres[size_t (i)];
+        if (center < viewLo || center > viewHi) continue;
+        const float value = db[i] + tiltDbPerOct * std::log2 (center / 1000.0f);
+        if (! std::isfinite (value)) continue;
+        const float x = xForHz (center);
+        const float y = yForDb (value);
+        if (first) { path.startNewSubPath (x, y); first = false; }
+        else path.lineTo (x, y);
+    }
+    return path;
+}
+
+bool SpectrumEditor::shouldUseRta() const
+{
+    const int id = detail.getSelectedId();
+    return rtaEnabled && id >= 3 && id <= 6;
+}
+
+void SpectrumEditor::prepareRtaIfNeeded()
+{
+    if (!shouldUseRta()) return;
+
+    const double sr = processor.getCurrentSampleRate();
+    if (sr < 1000.0) return;
+
+    auto& apvts = processor.getApvts();
+    auto param = [&apvts] (const char* id) -> float
+    {
+        if (auto* p = dynamic_cast<juce::AudioParameterFloat*> (apvts.getParameter (id)))
+            return p->get();
+        return 0.0f;
+    };
+    // The RTA page of the Metering settings panel edits these APVTS values;
+    // the visible bars read the same ones so both stay 1:1.
+    const float attack   = param (ParamIDs::rtaAttackTime);
+    const float release  = param (ParamIDs::rtaReleaseTime);
+    const float peakHold = param (ParamIDs::rtaPeakHoldTime);
+    const float overlap  = param (ParamIDs::rtaOverlapCoeff);
+    const float fLow     = param (ParamIDs::rtaFreqLow);
+    const float fHigh    = param (ParamIDs::rtaFreqHigh);
+
+    const int sig = detail.getSelectedId() * 10000000
+                  + channel.getSelectedId() * 100000
+                  + juce::jlimit (0, 2000, int (release)) * 10
+                  + juce::jlimit (0, 1000, int (attack))
+                  + juce::jlimit (0, 20000, int (fLow)) * 3
+                  + juce::jlimit (0, 22000, int (fHigh)) * 7
+                  + juce::jlimit (0, 10000, int (peakHold))
+                  + juce::jlimit (0, 400, int (overlap * 100.0f));
+    if (sig == rtaConfigSignature && sr == rtaConfiguredRate) return;
+
+    // The visible "Filtro / detalle" combo is the RTA filter selector:
+    // id 3 = 1/6, id 4 = 1 octave, id 5 = 1/3, id 6 = 1/12.
+    const int detailId = detail.getSelectedId();
+    const int filtersPerOct = detailId == 4 ? 1
+                            : detailId == 5 ? 3
+                            : detailId == 6 ? 12
+                                            : 6;
+
+    // MeteringClone's exact bar engine. The grid is anchored so 20 kHz is the
+    // top band centre (60 bands at 1/6 from 21.92 Hz), the bands are prewarped
+    // 4th-order Butterworth, attack is instant, release 1000 ms by default.
+    float lo = juce::jlimit (20.0f, 20000.0f, fLow);
+    float hi = juce::jlimit (20.0f, 20000.0f, fHigh);
+    if (hi <= lo * 1.05f) hi = juce::jmin (20000.0f, lo * 1.05f + 1.0f);
+
+    RtaBank::Config rc;
+    rc.sampleRate        = sr;
+    rc.freqLow           = lo;
+    rc.freqHigh          = hi;
+    rc.filtersPerOct     = filtersPerOct;
+    rc.overlapCoeff      = juce::jlimit (0.5f, 4.0f, overlap);
+    rc.attackMs          = juce::jmax (0.0f, attack);
+    rc.releaseMs         = juce::jmax (1.0f, release);
+    rc.peakHoldMs        = juce::jmax (0.0f, peakHold);
+    rc.tiltSlopeDbPerOct = 0.0f;                 // editor applies the UI tilt once
+    rc.channelMode       = 0;                    // popFFT already selected the channel
+
+    rtaLive.setConfig (rc);
+    rtaLive.prepare (sr);
+    rtaReference.setConfig (rc);
+    rtaReference.prepare (sr);
+
+    rtaConfigSignature = sig;
+    rtaConfiguredRate = sr;
+    resetBandState();
+}
+
+void SpectrumEditor::getBandLayout (int& count, int& first, float& divisions) const
+{
+    divisions = detail.getSelectedId() == 4 ? 1.0f : detail.getSelectedId() == 5 ? 3.0f : detail.getSelectedId() == 6 ? 12.0f : 6.0f;
+
+    if (shouldUseRta() && !rtaLive.getBandCentersHz().empty())
+    {
+        count = std::min (512, int (rtaLive.getBandCentersHz().size()));
+        first = 0;
+        return;
+    }
+
+    bool fractional = detail.getSelectedId() >= 3;
+    const float bandAnchor = detail.getSelectedId() == 3 ? 987.7666f : 1000.0f;
+    first = fractional ? int (std::floor (divisions * std::log2 (lowHz() / bandAnchor) + 0.5f)) : 0;
+    int last = fractional ? int (std::floor (divisions * std::log2 (highHz() / bandAnchor) + 0.5f)) : 0;
+    count = fractional ? last - first + 1 : numBands();
+    count = juce::jlimit (1, 512, count);
+}
+
+void SpectrumEditor::getBandEdges (int index, int count, int first, float divisions, float& low, float& high) const
+{
+    if (shouldUseRta() && index >= 0 && index < int (rtaLive.getBandCentersHz().size()))
+    {
+        const float center = rtaLive.getBandCentersHz()[size_t (index)];
+        low = center * std::pow (2.0f, -0.5f / divisions);
+        high = center * std::pow (2.0f, 0.5f / divisions);
+        return;
+    }
+
+    if (detail.getSelectedId() >= 3)
+    {
+        const float bandAnchor = detail.getSelectedId() == 3 ? 987.7666f : 1000.0f;
+        low = bandAnchor * std::pow (2.0f, (float (first + index) - 0.5f) / divisions);
+        high = bandAnchor * std::pow (2.0f, (float (first + index) + 0.5f) / divisions);
+    }
+    else
+    {
+        low = lowHz() * std::pow (highHz() / lowHz(), float (index) / count);
+        high = lowHz() * std::pow (highHz() / lowHz(), float (index + 1) / count);
+    }
+}
+
+float SpectrumEditor::topDb() const
+{
+    // The Metering settings panel edits analyzerMagHigh/Low; read those so the
+    // panel controls the graph exactly. The combos remain quick presets that
+    // write the same parameters.
+    if (auto* p = dynamic_cast<juce::AudioParameterFloat*> (
+            processor.getApvts().getParameter (ParamIDs::analyzerMagHigh)))
+        return p->get();
+
+    switch (top.getSelectedId())
+    {
+        case 1: return 10;
+        case 2: return 5;
+        case 3: return 0;
+        default: return -5;
+    }
+}
+
+float SpectrumEditor::rangeDb() const
+{
+    if (auto* hi = dynamic_cast<juce::AudioParameterFloat*> (
+            processor.getApvts().getParameter (ParamIDs::analyzerMagHigh)))
+        if (auto* lo = dynamic_cast<juce::AudioParameterFloat*> (
+                processor.getApvts().getParameter (ParamIDs::analyzerMagLow)))
+            return juce::jmax (10.0f, hi->get() - lo->get());
+
+    switch (range.getSelectedId())
+    {
+        case 1: return 40;
+        case 2: return 60;
+        case 3: return 80;
+        case 5: return 50;
+        case 6: return 90;
+        case 7: return 130;
+        default: return 100;
+    }
+}
+
+float SpectrumEditor::releaseDb() const
+{
+    switch (rate.getSelectedId())
+    {
+        case 1: return 5;
+        case 2: return 11.8f;
+        case 3: return 24;
+        case 5: return 240;
+        case 6: return 120;
+        case 7: return 60;
+        case 8: return 18;
+        case 9: return 20;
+        case 10: return 22;
+        default: return 48;
+    }
+}
+
+int SpectrumEditor::numBands() const
+{
+    return detail.getSelectedId() == 2 ? 255 : (bands.getSelectedId() == 1 ? 31 : bands.getSelectedId() == 3 ? 127 : 63);
+}
+
+float SpectrumEditor::lowHz() const { return 16.0f; }
+
+float SpectrumEditor::highHz() const
+{
+    return zoom.getSelectedId() == 2 ? 250.0f : zoom.getSelectedId() == 3 ? 500.0f : 22000.0f;
+}
+
+float SpectrumEditor::tiltSlope() const
+{
+    switch (tilt.getSelectedId())
+    {
+        case 2: return 3.0f;
+        case 3: return 4.5f;
+        case 4: return 6.0f;
+        case 5: return 9.0f;
+        default: return 0.0f;
+    }
+}
+
+//==============================================================================
+// Reffrey -> Ultimate Reference reference adaptation
+//
+// The captures from reffrey.com use an analyzer with a SPAN-like default
+// display slope (4.5 dB/oct). Our RTA shows pink noise flat, so a transcribed
+// Reffrey axis appears to fall steeply towards the highs and the marks sit
+// very low in our graph. We do NOT touch the analyzer or its measurements:
+// only the preset marks are projected onto our display axis.
+//
+//   delta(f) = slope * log2(f / 1000)
+//
+// All marks of a song receive the same frequency-dependent shift (anchored at
+// 1 kHz). For "Relativo al mas alto" the set is then renormalised so the
+// highest mark still lands on the chosen relative anchor. This preserves the
+// cohesion of the capture: marks at the same frequency keep their exact gap,
+// and every instrument is shifted by the same rule.
+float SpectrumEditor::presetAdaptSlopeForId (int id)
+{
+    switch (id)
+    {
+        case kPresetAdapt3:  return 3.0f;
+        case kPresetAdapt45: return 4.5f;
+        case kPresetAdapt6:  return 6.0f;
+        default:             return 0.0f;
+    }
+}
+
+float SpectrumEditor::presetAdaptSlope() const
+{
+    return presetAdaptSlopeForId (presetAdapt.getSelectedId());
+}
+
+float SpectrumEditor::reffreyCompensationDb (float hz, float slopeDbPerOct)
+{
+    if (! (hz > 0.0f) || ! std::isfinite (hz) || slopeDbPerOct == 0.0f)
+        return 0.0f;
+    return slopeDbPerOct * float (std::log2 (double (hz) / 1000.0));
+}
+
+float SpectrumEditor::songAnchorBaseDb (const SongPreset& song) const
+{
+    return song.type == "Relativo al mas alto"
+               ? float ((anchor.getSelectedId() - 1) * 5 - 20)
+               : 0.0f;
+}
+
+float SpectrumEditor::adaptedPresetMarkDb (const SongPreset& song, const PresetMark& mark) const
+{
+    const float slope = presetAdaptSlope();
+    auto adaptedRelative = [slope] (const PresetMark& m)
+    {
+        const float low = juce::jmax (1.0f, m.low);
+        const float high = juce::jmax (low, m.high);
+        const float centerHz = std::sqrt (low * high);
+        return m.db + reffreyCompensationDb (centerHz, slope);
+    };
+
+    float value = adaptedRelative (mark);
+    if (song.type == "Relativo al mas alto" && ! song.marks.empty())
+    {
+        float highest = -1.0e30f;
+        for (const auto& m : song.marks)
+            highest = juce::jmax (highest, adaptedRelative (m));
+        if (highest > -1.0e29f)
+            value -= highest;
+    }
+    return value + songAnchorBaseDb (song);
+}
+
+void SpectrumEditor::setPresetAdaptation (int id)
+{
+    const int clamped = juce::jlimit (kPresetAdaptOriginal, kPresetAdapt6, id);
+    if (presetAdapt.indexOfItemId (clamped) < 0)
+        return;
+    presetAdapt.setSelectedId (clamped, juce::sendNotificationSync);
+    processor.setUiSetting ("presetReffreyAdapt", presetAdapt.getSelectedId());
+    repaint();
+}
+
+//==============================================================================
+// Settings Menu (MeteringClone style - gear button)
+void SpectrumEditor::showSettingsMenu()
+{
+    juce::PopupMenu menu;
+
+    auto addOptions = [&menu] (const juce::String& title, juce::ComboBox& box, int group)
+    {
+        juce::PopupMenu sub;
+        for (int i = 0; i < box.getNumItems(); ++i)
+        {
+            int id = box.getItemId (i);
+            if (id > 0)
+                sub.addItem (group * 1000 + id, box.getItemText (i), true, box.getSelectedId() == id);
+        }
+        menu.addSubMenu (title, sub);
+    };
+
+    addOptions ("Filtro / detalle", detail, 1);
+    addOptions ("Canal", channel, 2);
+    addOptions ("Rango de frecuencia", zoom, 3);
+    addOptions ("Top", top, 4);
+    addOptions ("Range", range, 5);
+    addOptions ("Tilt visual", tilt, 6);
+    addOptions ("Return rate", rate, 7);
+    addOptions ("Peak hold", hold, 8);
+    addOptions ("Etiquetas eje X", axis, 9);
+    addOptions (scUtf8 ("Altura del gráfico"), graphHeight, 12);
+    addOptions ("Ancla relativa", anchor, 14);
+    addOptions ("Refs Reffrey (adaptacion)", presetAdapt, 11);
+    addOptions ("Cantidad de barras (normal)", bands, 10);
+
+    menu.addSeparator();
+    // Band view toggle lives at the root of the front menu, not in a submenu.
+    menu.addItem (14001, scUtf8 ("Vista por bandas (mezcla / ref / delta)"),
+                  true, bandViewEnabled);
+
+    menu.addSeparator();
+    menu.addItem (13001, scUtf8 ("Estado de medición"));
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&settings),
+                        [safe] (int choice)
+    {
+        if (!safe || choice <= 0) return;
+
+        if (choice == 14001)
+        {
+            safe->setBandViewEnabled (! safe->bandViewEnabled);
+            return;
+        }
+
+        int group = choice / 1000, id = choice % 1000;
+
+        if (group == 13)
+        {
+            auto& p = safe->processor;
+            juce::String text = juce::String (kUiVersion) + "\nModo: " + safe->mode.getText()
+                + "\nFiltro: " + safe->detail.getText() + "\nCanal: " + safe->channel.getText()
+                + "\nTilt: " + safe->tilt.getText() + "\nGanancia burbujas: " + juce::String (safe->displayGain.getValue(), 1) + " dB"
+                + "\nRefs Reffrey: " + safe->presetAdapt.getText()
+                + "\nAltura: " + safe->graphHeight.getText() + "\nFrecuencia de muestreo: " + juce::String (p.getCurrentSampleRate(), 0) + " Hz"
+                + "\nPico de entrada (bloque actual): " + juce::String (juce::Decibels::gainToDecibels (p.inPeak.load(), -100.0f), 1) + " dBFS"
+                + "\nA/B: " + (p.audition.load() ? juce::String ("B referencia") : juce::String ("A mezcla"));
+            text += scUtf8 ("\n\nDiagnóstico (aproximado):\nCola actual: ") + juce::String (1000.0 * p.analysisQueueSamples() / std::max (1.0, p.getCurrentSampleRate()), 1) + " ms"
+                + scUtf8 ("\nMuestras descartadas del análisis desde prepareToPlay: ") + juce::String (static_cast<juce::int64> (p.analysisDroppedSamples()))
+                + scUtf8 ("\nÚltimo callback del editor: ") + juce::String (safe->diagnosticLastCallbackMs, 1) + " ms"
+                + "\nMayor callback desde abrir editor: " + juce::String (safe->diagnosticMaxCallbackMs, 1) + " ms";
+            juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::InfoIcon, scUtf8 ("Estado de medición"), text);
+            return;
+        }
+
+        juce::ComboBox* box = nullptr;
+        switch (group)
+        {
+            case 1: box = &safe->detail; break;
+            case 2: box = &safe->channel; break;
+            case 3: box = &safe->zoom; break;
+            case 4: box = &safe->top; break;
+            case 5: box = &safe->range; break;
+            case 6: box = &safe->tilt; break;
+            case 7: box = &safe->rate; break;
+            case 8: box = &safe->hold; break;
+            case 9: box = &safe->axis; break;
+            case 10: box = &safe->bands; break;
+            case 11: box = &safe->presetAdapt; break;
+            case 12: box = &safe->graphHeight; break;
+            case 14: box = &safe->anchor; break;
+            default: break;
+        }
+
+        if (box) box->setSelectedId (id, juce::sendNotificationSync);
+        if (group == 12) safe->resized();
+        if (group == 5 && id == 5) safe->top.setSelectedId (3, juce::sendNotificationSync);
+        safe->repaint();
+    });
+}
+
+//==============================================================================
+void SpectrumEditor::updateVisibility()
+{
+    const bool showGraphPanel = graphView && graphMenuExpanded;
+
+    for (auto* c : {&analyzerProfile, &refs, &zoom})
+        c->setVisible (!graphView);
+
+    mode.setVisible (!graphView || showGraphPanel);
+
+    for (auto* c : {&top, &range, &rate, &tilt, &channel, &axis, &detail, &graphHeight, &anchor})
+        c->setVisible (false);
+
+    for (auto* c : {&load, &refEditor, &reset, &stereoButton, &monoButton, &sideButton})
+        c->setVisible (!graphView);
+
+    status.setVisible (!graphView);
+    displayGain.setVisible (!graphView);
+    presetAdapt.setVisible (!graphView || showGraphPanel);
+
+    // In graph view the bar/smoothing and reference controls live in a small
+    // collapsible panel opened with the arrow at the bottom. The same panel
+    // carries the plot style, detection mode and peak-hold quick controls.
+    bands.setVisible (!graphView || showGraphPanel);
+    smoothing.setVisible (!graphView || showGraphPanel);
+    plotStyle.setVisible (!graphView || showGraphPanel);
+    hold.setVisible (!graphView || showGraphPanel);
+    peakHoldButton.setVisible (showGraphPanel);
+    referenceSlots.setVisible (!graphView || showGraphPanel);
+    graphMenuToggle.setVisible (graphView);
+    updateGraphMenuToggle();
+}
+
+void SpectrumEditor::updateGraphMenuToggle()
+{
+    graphMenuToggle.setButtonText (graphMenuExpanded
+                                       ? juce::String::fromUTF8 ("\xE2\x96\xBC")
+                                       : juce::String::fromUTF8 ("\xE2\x96\xB2"));
+    graphMenuToggle.setTooltip (graphMenuExpanded
+                                    ? scUtf8 ("Ocultar barras, suavizado y referencias")
+                                    : scUtf8 ("Mostrar barras, suavizado y referencias"));
+    graphMenuToggle.setToggleState (graphMenuExpanded, juce::dontSendNotification);
+}
+
+void SpectrumEditor::updatePeakHoldButton()
+{
+    const bool on = hold.getSelectedId() != 1;
+    peakHoldButton.setToggleState (on, juce::dontSendNotification);
+    peakHoldButton.setButtonText (on ? "Hold ON" : "Hold OFF");
+    peakHoldButton.setTooltip (on
+        ? scUtf8 ("Peak hold activo; el desplegable elige el tiempo. Pulsa para apagarlo")
+        : scUtf8 ("Peak hold apagado; pulsa para recuperar el ultimo tiempo elegido"));
+}
+
+void SpectrumEditor::setGraphView (bool b)
+{
+    graphView = b;
+    updateVisibility();
+    graphOnly.setTooltip (b ? scUtf8 ("Salir de vista de gráfico") : scUtf8 ("Vista de gráfico"));
+    resized();
+    repaint();
+}
+
+//==============================================================================
+void SpectrumEditor::setGraphLinkEnabled (bool shouldLink)
+{
+    graphLinkEnabled = shouldLink;
+    overlayButton.setToggleState (graphLinkEnabled, juce::dontSendNotification);
+    processor.setUiSetting ("graphLinkEnabled", graphLinkEnabled);
+    // Legacy keys kept in sync for older sessions and older builds.
+    processor.setUiSetting ("overlayEnabled", graphLinkEnabled);
+    refreshGraphVisibility();
+}
+
+void SpectrumEditor::refreshGraphVisibility()
+{
+    const bool referenceSelected = processor.audition.load();
+    mixGraphEnabled = graphLinkEnabled || ! referenceSelected;
+    referenceGraphEnabled = graphLinkEnabled || referenceSelected;
+
+    if (! referenceGraphEnabled)
+        rtaReference.reset();
+
+    processor.setUiSetting ("mixGraphEnabled", mixGraphEnabled);
+    processor.setUiSetting ("referenceGraphEnabled", referenceGraphEnabled);
+    repaint();
+}
+
+void SpectrumEditor::setBandViewEnabled (bool shouldShow)
+{
+    bandViewEnabled = shouldShow;
+    processor.setUiSetting ("bandViewEnabled", bandViewEnabled);
+    status.setText (bandViewEnabled
+                        ? (processor.hasLoadedReference()
+                               ? "Vista por bandas: mezcla / referencia / delta"
+                               : "Vista por bandas activada; carga una referencia para ver B y el delta")
+                        : "Vista por bandas desactivada",
+                    juce::dontSendNotification);
+    repaint();
+}
+
+void SpectrumEditor::setSoloBand (int index, bool enable)
+{
+    if (! enable || index < 0 || index >= kBandRangeCount)
+    {
+        processor.setBandAudition (0, 20.0f, 20000.0f);
+        processor.setUiSetting ("bandAuditionMode", 0);
+        processor.setUiSetting ("bandAuditionIndex", -1);
+        status.setText ("Solo por banda desactivado", juce::dontSendNotification);
+        repaint();
+        return;
+    }
+
+    processor.setBandAudition (1, kBandRangeLow[index], kBandRangeHigh[index]);
+    processor.setUiSetting ("bandAuditionMode", 1);
+    processor.setUiSetting ("bandAuditionIndex", index);
+    status.setText ("Solo banda " + juce::String (index + 1) + ": " + bandRangeLabel (index)
+                    + " (Esc para salir)", juce::dontSendNotification);
+    repaint();
+}
+
+//==============================================================================
+void SpectrumEditor::resized()
+{
+    auto all = getLocalBounds();
+    const int meterHeight = (graphView ? getHeight() : getHeight() - 255)
+                          - 105 - (graphView && graphMenuExpanded ? kGraphPanelHeight : 0);
+    signalMeter.setBounds (getWidth() - 82, 65, 72, meterHeight);
+    graphOnly.setBounds (getWidth() - 41, 5, 36, 34);
+    settings.setBounds (getWidth() - 81, 5, 36, 34);
+    undoButton.setBounds (5, 7, 30, 30);
+    redoButton.setBounds (38, 7, 30, 30);
+    add.setBounds (73, 7, 82, 30);
+    clear.setBounds (159, 7, 68, 30);
+    freezeButton.setBounds (233, 5, 36, 34);
+    overlayButton.setBounds (272, 5, 36, 34);
+    editButton.setBounds (312, 7, 48, 30);
+
+    genre.setBounds (364, 7, 82, 30);
+    element.setBounds (450, 7, 82, 30);
+    favoriteButton.setBounds (536, 7, 30, 30);
+    auto presetSpace = juce::Rectangle<int> (570, 7, getWidth() - 657, 30);
+    presetActions.setBounds (presetSpace.removeFromRight (30));
+    saveButton.setBounds (presetSpace.removeFromRight (30));
+    presetPrev.setBounds (presetSpace.removeFromLeft (30));
+    presetNext.setBounds (presetSpace.removeFromRight (30));
+    songs.setBounds (presetSpace);
+
+    auto gh = graphHeight.getText();
+    auto pct = gh.upToFirstOccurrenceOf (" %", false, false).getDoubleValue() / 100.0;
+
+    if (graphView)
+    {
+        auto panelArea = all;
+        if (graphMenuExpanded)
+            panelArea.removeFromBottom (kGraphPanelHeight);
+
+        graph = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (96).withTrimmedTop (65).withTrimmedBottom (38);
+        graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
+        // The brush lives just above the plot, always visible and outside the
+        // gear/settings window.
+        brushButton.setBounds (int (graph.getX()) + 2, int (graph.getY()) - 27, 30, 24);
+        ab.setBounds (int (graph.getX() + 7), int (graph.getBottom() - 38), 88, 30);
+        overlayButton.setBounds (int (graph.getX() + 101), int (graph.getBottom() - 36), 26, 26);
+
+        if (graphMenuExpanded)
+        {
+            auto panel = all.removeFromBottom (kGraphPanelHeight);
+            auto arrowRow = panel.removeFromTop (18);
+            graphMenuToggle.setBounds (arrowRow.getCentreX() - 11, arrowRow.getY(), 22, 18);
+
+            // One horizontal row keeps the panel short: style, detection mode,
+            // hold time and the hold on/off switch, all side by side.
+            auto quick = panel.removeFromTop (30);
+            const int gap = 6;
+            const int styleW = 126, modeW = 174, holdW = 96, toggleW = 78;
+            const int totalW = styleW + modeW + holdW + toggleW + gap * 3;
+            int x = quick.getCentreX() - totalW / 2;
+            plotStyle.setBounds (x, quick.getY() + 2, styleW, 26); x += styleW + gap;
+            mode.setBounds (x, quick.getY() + 2, modeW, 26); x += modeW + gap;
+            hold.setBounds (x, quick.getY() + 2, holdW, 26); x += holdW + gap;
+            peakHoldButton.setBounds (x, quick.getY() + 2, toggleW, 26);
+
+            auto controls = panel.removeFromTop (30);
+            const int cw = juce::jmin (160, juce::jmax (100, (getWidth() - 140) / 3));
+            const int totalControls = cw * 3 + 10;
+            int cx = controls.getCentreX() - totalControls / 2;
+            bands.setBounds (cx, controls.getY() + 2, cw, 26); cx += cw + 5;
+            smoothing.setBounds (cx, controls.getY() + 2, cw, 26); cx += cw + 5;
+            presetAdapt.setBounds (cx, controls.getY() + 2, cw, 26);
+
+            referenceSlots.setBounds (panel.removeFromBottom (30).reduced (25, 2));
+        }
+        else
+        {
+            graphMenuToggle.setBounds (getWidth() / 2 - 11, getHeight() - 22, 22, 18);
+        }
+        return;
+    }
+
+    auto bottom = all.removeFromBottom (255);
+    referenceSlots.setBounds (all.removeFromBottom (32).reduced (25, 2));
+    graph = all.toFloat().withTrimmedLeft (54).withTrimmedRight (96).withTrimmedTop (65).withTrimmedBottom (39);
+    graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
+    brushButton.setBounds (int (graph.getX()) + 2, int (graph.getY()) - 27, 30, 24);
+
+    auto row = bottom.reduced (25, 8);
+    auto r1 = row.removeFromTop (30);
+    load.setBounds (r1.removeFromLeft (135).reduced (2));
+    refs.setBounds (r1.removeFromLeft (155).reduced (2));
+    refEditor.setBounds (r1.removeFromLeft (62).reduced (2));
+    auto abArea = r1.removeFromLeft (136);
+    ab.setBounds (abArea.removeFromLeft (100).reduced (2));
+    overlayButton.setBounds (abArea.removeFromLeft (32).reduced (1));
+    analyzerProfile.setBounds (r1.removeFromLeft (125).reduced (2));
+    status.setBounds (r1.reduced (5, 0));
+
+    row.removeFromTop (19);
+    auto r2 = row.removeFromTop (32);
+    mode.setBounds (r2.removeFromLeft (125).reduced (3));
+    bands.setBounds (r2.removeFromLeft (100).reduced (3));
+    reset.setBounds (r2.removeFromLeft (80).reduced (3));
+    plotStyle.setBounds (r2.removeFromLeft (130).reduced (3));
+    smoothing.setBounds (r2.removeFromLeft (160).reduced (3));
+
+    row.removeFromTop (20);
+    auto r3 = row.removeFromTop (32);
+    stereoButton.setBounds (r3.removeFromLeft (83).reduced (2));
+    monoButton.setBounds (r3.removeFromLeft (68).reduced (2));
+    sideButton.setBounds (r3.removeFromLeft (68).reduced (2));
+    zoom.setBounds (r3.removeFromLeft (160).reduced (3));
+
+    row.removeFromTop (20);
+    auto r4 = row.removeFromTop (32);
+    displayGain.setBounds (r4.removeFromLeft (215).reduced (3));
+    r4.removeFromLeft (8);
+    presetAdapt.setBounds (r4.removeFromLeft (195).reduced (3));
+
+    row.removeFromTop (20);
+    auto r5 = row.removeFromTop (32);
+    channel.setBounds (r5.removeFromLeft (155).reduced (3));
+    hold.setBounds (r5.removeFromLeft (100).reduced (3));
+    rate.setBounds (r5.removeFromLeft (110).reduced (3));
+    axis.setBounds (r5.removeFromLeft (100).reduced (3));
+    detail.setBounds (r5.removeFromLeft (125).reduced (3));
+
+    row.removeFromTop (20);
+    auto r6 = row.removeFromTop (32);
+    top.setBounds (r6.removeFromLeft (100).reduced (3));
+    range.setBounds (r6.removeFromLeft (100).reduced (3));
+    tilt.setBounds (r6.removeFromLeft (150).reduced (3));
+}
+
+//==============================================================================
+// Coordinate mapping
+float SpectrumEditor::xForHz (float hz) const
+{
+    const bool rta = shouldUseRta();
+    const bool full = rta && zoom.getSelectedId() == 1;
+    float lo = full ? 20.0f : lowHz();
+    float hi = full ? 20000.0f : highHz();
+    if (graphZoomLo > 0.0 && graphZoomHi > graphZoomLo)
+    {
+        lo = float (graphZoomLo);
+        hi = float (graphZoomHi);
+    }
+    const float w = std::max (1.0f, graph.getWidth() - (full ? 9.0f : 0.0f));
+    return graph.getX() + w * std::log (juce::jlimit (lo, hi, hz) / lo) / std::log (hi / lo);
+}
+
+float SpectrumEditor::hzForX (float x) const
+{
+    const bool rta = shouldUseRta();
+    const bool full = rta && zoom.getSelectedId() == 1;
+    float lo = full ? 20.0f : lowHz();
+    float hi = full ? 20000.0f : highHz();
+    if (graphZoomLo > 0.0 && graphZoomHi > graphZoomLo)
+    {
+        lo = float (graphZoomLo);
+        hi = float (graphZoomHi);
+    }
+    const float w = std::max (1.0f, graph.getWidth() - (full ? 9.0f : 0.0f));
+    const float t = juce::jlimit (0.0f, 1.0f, (x - graph.getX()) / w);
+    return lo * std::pow (hi / lo, t);
+}
+
+float SpectrumEditor::yForDb (float db) const
+{
+    return graph.getBottom() - graph.getHeight() * juce::jlimit (0.0f, 1.0f, (db - (topDb() - rangeDb())) / rangeDb());
+}
+
+void SpectrumEditor::resetGraphZoom()
+{
+    graphZoomLo = 0.0;
+    graphZoomHi = 0.0;
+}
+
+void SpectrumEditor::zoomGraphAt (float factor, float anchorX)
+{
+    const float baseLo = zoom.getSelectedId() == 1 ? 20.0f : lowHz();
+    const float baseHi = zoom.getSelectedId() == 1 ? 20000.0f : highHz();
+    const bool active = graphZoomLo > 0.0 && graphZoomHi > graphZoomLo;
+    const double curLo = active ? graphZoomLo : baseLo;
+    const double curHi = active ? graphZoomHi : baseHi;
+    const double curSpan = std::log2 (curHi / curLo);
+    const double minSpan = 0.35;             // about a third of an octave
+    const double maxSpan = std::log2 (kGraphZoomMaxHz / kGraphZoomMinHz);
+    const double newSpan = juce::jlimit (minSpan, maxSpan, curSpan * double (factor));
+
+    const double anchor = juce::jlimit (kGraphZoomMinHz, kGraphZoomMaxHz, double (hzForX (anchorX)));
+    const double t = juce::jlimit (0.0, 1.0,
+                                  (std::log2 (anchor) - std::log2 (curLo)) / curSpan);
+    double loOct = std::log2 (anchor) - t * newSpan;
+    double hiOct = loOct + newSpan;
+
+    const double absLo = std::log2 (kGraphZoomMinHz);
+    const double absHi = std::log2 (kGraphZoomMaxHz);
+    if (loOct < absLo) { loOct = absLo; hiOct = juce::jmin (absHi, loOct + newSpan); }
+    if (hiOct > absHi) { hiOct = absHi; loOct = juce::jmax (absLo, hiOct - newSpan); }
+
+    graphZoomLo = std::pow (2.0, loOct);
+    graphZoomHi = std::pow (2.0, hiOct);
+    status.setText ("Zoom del grafico: " + juce::String (graphZoomLo, 0) + " - "
+                    + juce::String (graphZoomHi, 0) + " Hz (arrastra para desplazar; Ctrl+rueda restablece)",
+                    juce::dontSendNotification);
+}
+
+void SpectrumEditor::panGraphZoom (int direction)
+{
+    if (! (graphZoomLo > 0.0 && graphZoomHi > graphZoomLo))
+        return;
+
+    const double span = std::log2 (graphZoomHi / graphZoomLo);
+    const double absLo = std::log2 (kGraphZoomMinHz);
+    const double absHi = std::log2 (kGraphZoomMaxHz);
+    if (span >= absHi - absLo)
+        return;
+
+    const double step = span * 0.18 * double (direction);
+    double loOct = juce::jlimit (absLo, absHi - span, std::log2 (graphZoomLo) + step);
+    graphZoomLo = std::pow (2.0, loOct);
+    graphZoomHi = std::pow (2.0, loOct + span);
+
+    status.setText ("Vista: " + juce::String (graphZoomLo, 0) + " - "
+                    + juce::String (graphZoomHi, 0) + " Hz",
+                    juce::dontSendNotification);
+}
+
+void SpectrumEditor::panGraphByPixels (float dx)
+{
+    if (! (graphZoomLo > 0.0 && graphZoomHi > graphZoomLo))
+        return;
+
+    const double span = std::log2 (graphZoomHi / graphZoomLo);
+    const double absLo = std::log2 (kGraphZoomMinHz);
+    const double absHi = std::log2 (kGraphZoomMaxHz);
+    if (span >= absHi - absLo)
+        return;
+
+    // Drag right to bring lower frequencies into view, like grabbing the plot.
+    const double deltaOct = double (dx) / juce::jmax (1.0, double (graph.getWidth())) * span;
+    double loOct = juce::jlimit (absLo, absHi - span, std::log2 (graphZoomLo) - deltaOct);
+    loOct = juce::jmax (absLo, juce::jmin (absHi - span, loOct));
+
+    graphZoomLo = std::pow (2.0, loOct);
+    graphZoomHi = std::pow (2.0, loOct + span);
+
+    status.setText ("Vista: " + juce::String (graphZoomLo, 0) + " - "
+                    + juce::String (graphZoomHi, 0) + " Hz (20 Hz - 20 kHz)",
+                    juce::dontSendNotification);
+}
+
+void SpectrumEditor::showGraphColourMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader (scUtf8 ("Color del grafico de referencia"));
+    menu.addItem (1, "Naranja (original)");
+    menu.addItem (2, "Cian");
+    menu.addItem (3, "Verde");
+    menu.addItem (4, "Magenta");
+    menu.addItem (5, "Amarillo");
+    menu.addItem (6, "Blanco");
+    menu.addSeparator();
+    menu.addItem (9, scUtf8 ("Restablecer color"));
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&overlayButton),
+                        [safe] (int choice)
+    {
+        if (safe == nullptr || choice == 0)
+            return;
+
+        juce::uint32 argb = 0;
+        switch (choice)
+        {
+            case 1: argb = juce::Colour (0xffeaa63a).getARGB(); break;
+            case 2: argb = juce::Colour (0xff6cc0e0).getARGB(); break;
+            case 3: argb = juce::Colour (0xff63d29a).getARGB(); break;
+            case 4: argb = juce::Colour (0xffe88fc4).getARGB(); break;
+            case 5: argb = juce::Colour (0xffe0b84f).getARGB(); break;
+            case 6: argb = juce::Colour (0xfff0f6fa).getARGB(); break;
+            default: break;
+        }
+        safe->processor.setUiSetting ("refGraphColour", int (argb));
+        safe->status.setText (choice == 9 ? "Color de referencia restablecido"
+                                          : "Color de referencia actualizado",
+                              juce::dontSendNotification);
+        safe->repaint();
+    });
+}
+
+//==============================================================================
+// Paint - Main rendering with Logic vs T-Racks aesthetics
+void SpectrumEditor::paint (juce::Graphics& g)
+{
+    g.fillAll (Colors::bg);
+
+    // Top bar
+    auto panel = graphView ? juce::Rectangle<int>() : getLocalBounds().removeFromBottom (255);
+    juce::ColourGradient grad (juce::Colour (0xff31465b), 0, float (panel.getY()),
+                               juce::Colour (0xff283d50), 0, float (panel.getBottom()), false);
+    g.setGradientFill (grad);
+    g.fillRect (panel);
+
+    g.setColour (Colors::panelBg);
+    g.fillRect (0, 0, getWidth(), 44);
+    g.setColour (juce::Colour (0xff425365));
+    g.drawHorizontalLine (43, 0.0f, float (getWidth()));
+
+    g.setColour (juce::Colour (0xff64717a));
+    g.setFont (11.0f);
+    g.drawText (kUiVersion, getWidth() - 160, 46, 148, 16, juce::Justification::centredRight);
+    g.setColour (Colors::textMain);
+    g.setFont (14.0f);
+
+    // Labels
+    auto label = [&] (juce::Component& c, juce::String text)
+    {
+        if (graphView || !c.isVisible()) return;
+        auto b = c.getBounds();
+        g.drawText (text, b.getX(), b.getY() - 17, b.getWidth(), 16, juce::Justification::centred);
+    };
+
+    label (mode, "Mode");
+    label (bands, "Analyzer Bands");
+    label (rate, "Return Rate");
+    label (hold, "Peak Hold");
+    label (top, "Top");
+    label (range, "Range");
+    label (tilt, "Tilt visual");
+    label (channel, "Canal");
+    label (axis, "Eje X");
+    label (anchor, "Ancla relativa");
+    label (zoom, "Rango frecuencias");
+    label (detail, "Filtro / detalle");
+    label (displayGain, "Ganancia burbujas");
+    label (presetAdapt, "Refs Reffrey");
+
+    // Graph background
+    g.setColour (juce::Colour (0xff1b2631));
+    g.fillRect (graph.expanded (0, 1));
+    g.setFont (12.0f);
+
+    float lo = topDb() - rangeDb();
+    for (float d = std::ceil (lo / 5) * 5; d <= topDb(); d += 5)
+    {
+        float y = yForDb (d);
+        g.setColour (d == 0 ? juce::Colour (0xff46525c) : juce::Colour (0xff303b44));
+        g.drawHorizontalLine (int (y), graph.getX(), graph.getRight());
+        g.setColour (juce::Colour (0xff8799a7));
+        g.drawText (juce::String (int (d)), 5, int (y - 7), int (graph.getX() - 14), 14, juce::Justification::right);
+    }
+
+    if (range.getSelectedId() == 5)
+    {
+        g.setColour (juce::Colour (0xff64717a));
+        for (float d = std::ceil (lo / 2.5f) * 2.5f; d <= topDb(); d += 2.5f)
+        {
+            if (std::abs (std::remainder (d, 5.0f)) < 0.01f) continue;
+            float y = yForDb (d);
+            g.drawHorizontalLine (int (y), graph.getX(), graph.getX() + 9.0f);
+        }
+    }
+
+    g.setColour (juce::Colour (0xffa8b9c3));
+    g.setFont (12.0f);
+    g.drawText ("dB", 15, int (graph.getY() - 20), 28, 18, juce::Justification::left);
+
+    // Frequency ticks
+    g.setFont (12.0f);
+    std::vector<float> ticks;
+    if (shouldUseRta() && zoom.getSelectedId() == 1)
+        ticks = {20.f, 30.f, 50.f, 70.f, 100.f, 200.f, 300.f, 500.f, 700.f, 1000.f, 2000.f, 3000.f, 5000.f, 7000.f, 10000.f, 20000.f};
+    else if (axis.getSelectedId() == 2)
+        ticks = {20.f, 30.f, 50.f, 70.f, 100.f, 200.f, 300.f, 500.f, 700.f, 1000.f, 2000.f, 3000.f, 5000.f, 7000.f, 10000.f, 20000.f};
+    else if (zoom.getSelectedId() == 1)
+        ticks = {16.f, 31.25f, 62.5f, 125.f, 250.f, 500.f, 1000.f, 2000.f, 4000.f, 8000.f, 16000.f};
+    else
+        ticks = {16.f, 20.f, 31.25f, 40.f, 50.f, 62.5f, 80.f, 100.f, 125.f, 160.f, 200.f, 250.f, 315.f, 400.f, 500.f};
+
+    // RTA grid lines
+    if (shouldUseRta())
+    {
+        std::vector<float> grid;
+        for (float hz = 20.f; hz <= 100.f; hz += 10.f) grid.push_back (hz);
+        for (float hz = 200.f; hz <= 1000.f; hz += 100.f) grid.push_back (hz);
+        for (float hz = 2000.f; hz <= 10000.f; hz += 1000.f) grid.push_back (hz);
+        grid.push_back (12000.f);
+        grid.push_back (15000.f);
+        grid.push_back (20000.f);
+        g.setColour (juce::Colour (0xff394856));
+        for (float hz : grid)
+        {
+            if (hz < lowHz() || hz > highHz()) continue;
+            float x = xForHz (hz);
+            g.fillRect (x, graph.getY(), 1.0f, graph.getHeight());
+        }
+    }
+
+    for (float hz : ticks)
+    {
+        if (hz > highHz() || hz < lowHz()) continue;
+        float x = xForHz (hz);
+        juce::String text = hz >= 1000 ? juce::String (int (hz / 1000)) + " k" : juce::String (int (hz));
+        g.setColour (juce::Colour (0xff8598a6));
+        g.drawText (text, int (x - 18), int (graph.getBottom() + 8), 40, 16, juce::Justification::centred);
+    }
+
+    bool sixth = detail.getSelectedId() >= 3;
+    int count, firstBand;
+    float divisions;
+    getBandLayout (count, firstBand, divisions);
+    float slot = graph.getWidth() / count;
+    int md = mode.getSelectedId();
+
+    const float tiltDbPerOct = tiltSlope();
+    std::vector<juce::Rectangle<float>> meteringBars;
+
+    // While a fixed band is soloed the audio is filtered, so the graph should
+    // only show that band. Bars outside the solo range are skipped and traces
+    // are pushed to the floor, keeping the picture honest about what is heard.
+    const bool soloBand = bandAuditionActive();
+    auto dimOutsideSolo = [&] (std::vector<float>& values, const std::vector<float>& centres)
+    {
+        if (! soloBand)
+            return;
+
+        const float floorDb = topDb() - rangeDb() - 20.0f;
+        for (size_t i = 0; i < values.size() && i < centres.size(); ++i)
+            if (! bandAuditionIncludes (centres[i]))
+                values[i] = floorDb;
+    };
+
+    // Determine current mode (Logic vs T-Racks)
+    bool isTRacks = axis.getSelectedId() == 2;
+
+    // Select color palette
+    juce::Colour barGradTop = isTRacks ? Colors::trBarGradTop : Colors::logicBarGradTop;
+    juce::Colour barGradBot = isTRacks ? Colors::trBarGradBot : Colors::logicBarGradBot;
+    juce::Colour barEdge = isTRacks ? Colors::trBarEdge : Colors::logicBarEdge;
+    juce::Colour holdLine = isTRacks ? Colors::trHoldLine : Colors::logicHoldLine;
+    juce::Colour overlayCol = isTRacks ? Colors::trOverlay : Colors::logicOverlay;
+    {
+        const int custom = int (processor.getUiSetting ("refGraphColour", 0));
+        if (custom != 0)
+            overlayCol = juce::Colour (juce::uint32 (custom));
+    }
+    juce::Colour sepGradTop = isTRacks ? Colors::trSepGradTop : Colors::logicSepGradTop;
+    juce::Colour sepGradBot = isTRacks ? Colors::trSepGradBot : Colors::logicSepGradBot;
+
+    // Mix trace (A). Hidden independently from the reference overlay so the
+    // user can look at one graph at a time.
+    if (mixGraphEnabled)
+    {
+    if (shouldUseRta())
+    {
+
+        const auto& centres = rtaLive.getBandCentersHz();
+        const int n = std::min (count, int (centres.size()));
+        const float floorDb = topDb() - rangeDb();
+        const bool fullView = zoom.getSelectedId() == 1;
+        const float viewLo = fullView ? 20.0f : lowHz();
+        const float viewHi = fullView ? 20000.0f : highHz();
+        const int bottomY = int (std::ceil (graph.getBottom()));
+
+        g.saveState();
+        g.reduceClipRegion (graph.toNearestInt());
+
+        const int styleId = plotStyleId();
+        const bool barsStyle = styleId == 1;
+        const bool fillStyle = styleId >= 3;
+        const bool peakOnly = md == 3;
+        const bool both = md == 4;
+        const bool showPeak = peakOnly || both;
+        const bool showRms = ! peakOnly;
+        const float fillAlpha = styleId == 3 ? 0.55f : styleId == 4 ? 0.28f : 0.16f;
+
+        // Detection and spectral smoothing are applied to the display copies;
+        // the engine state and the band table keep their own values.
+        std::vector<float> rmsCurve = displayCurve (bandRmsCurve.data(), n, centres);
+        std::vector<float> peakCurve = displayCurve (bandPeak.data(), n, centres);
+        dimOutsideSolo (rmsCurve, centres);
+        dimOutsideSolo (peakCurve, centres);
+
+        if (barsStyle)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const float center = centres[size_t (i)];
+                if (center < viewLo || center > viewHi) continue;
+                if (! bandAuditionIncludes (center)) continue;
+
+                const float tiltOffset = tiltDbPerOct * std::log2 (center / 1000.0f);
+                // Peak mode shows the peak detector; RMS modes never show the
+                // peak bars, and Peak + RMS shows peak bars plus the RMS line.
+                const float v = (showPeak ? peakCurve[size_t (i)] : rmsCurve[size_t (i)])
+                              + tiltOffset;
+                if (!std::isfinite (v) || v <= floorDb - 0.05f) continue;
+
+                const float f0 = i == 0 ? centres[0] / 1.12f : std::sqrt (centres[size_t (i-1)] * center);
+                const float f1 = i == n-1 ? centres[size_t (n-1)] * 1.12f : std::sqrt (center * centres[size_t (i+1)]);
+                const int slotL = int (std::floor (xForHz (f0)));
+                const int slotR = int (std::floor (xForHz (f1)));
+                const int topY = int (std::floor (yForDb (v)));
+                const int wI = std::max (1, slotR - slotL - 1);
+
+                const juce::Rectangle<int> barI (slotL + 1, topY, wI, std::max (0, bottomY - topY));
+                if (barI.getHeight() > 0)
+                {
+                    g.saveState();
+                    g.reduceClipRegion (barI);
+                    g.setGradientFill (juce::ColourGradient (barGradTop, 0.0f, float (topY), barGradBot, 0.0f, graph.getBottom(), false));
+                    g.fillRect (barI);
+                    g.setColour (barEdge);
+                    g.fillRect (barI.getX(), topY, barI.getWidth(), 1);
+                    g.restoreState();
+                }
+
+                if (!meteringBars.empty())
+                {
+                    const int sepY = std::max (topY, int (meteringBars.back().getY()));
+                    if (sepY < bottomY)
+                    {
+                        g.saveState();
+                        g.reduceClipRegion (juce::Rectangle<int> (slotL, sepY, 1, bottomY - sepY));
+                        g.setGradientFill (juce::ColourGradient (sepGradTop, 0.0f, float (sepY), sepGradBot, 0.0f, graph.getBottom(), false));
+                        g.fillRect (slotL, sepY, 1, bottomY - sepY);
+                        g.restoreState();
+                    }
+                }
+                meteringBars.push_back (barI.toFloat());
+            }
+        }
+        else
+        {
+            // Line / Fill / Half Fill / XRay. Fill closes the trace down to the
+            // graph floor, so the area under the spectrum is shaded.
+            auto drawTrace = [&] (const std::vector<float>& values, juce::Colour colour,
+                                  float alpha, float thickness, bool fill)
+            {
+                juce::Path path = makeCurvePath (values.data(), n, centres, viewLo, viewHi, tiltDbPerOct);
+                if (path.isEmpty()) return;
+
+                if (fill)
+                {
+                    const auto bounds = path.getBounds();
+                    juce::Path filled = path;
+                    filled.lineTo (bounds.getRight(), graph.getBottom());
+                    filled.lineTo (bounds.getX(), graph.getBottom());
+                    filled.closeSubPath();
+                    g.setGradientFill (juce::ColourGradient (colour.withAlpha (alpha), 0.0f, graph.getY(),
+                                                             colour.withAlpha (0.04f), 0.0f, graph.getBottom(), false));
+                    g.fillPath (filled);
+                }
+                g.setColour (colour.withAlpha (0.95f));
+                g.strokePath (path, juce::PathStrokeType (thickness));
+            };
+
+            if (showPeak)
+                drawTrace (peakCurve, barGradTop, fillAlpha, both ? 1.3f : 1.7f, fillStyle);
+            if (showRms)
+                drawTrace (rmsCurve, barGradTop.brighter (0.55f), fillAlpha, 1.7f,
+                           fillStyle && ! both);
+        }
+
+        // Peak hold lines
+        if (hold.getSelectedId() != 1)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                if (centres[size_t (i)] < viewLo || centres[size_t (i)] > viewHi) continue;
+                if (! bandAuditionIncludes (centres[size_t (i)])) continue;
+                const float tiltOffset = tiltDbPerOct * std::log2 (centres[size_t (i)] / 1000.0f);
+                const float db = bandHeld[i] + tiltOffset;
+                if (!std::isfinite (db) || db <= floorDb) continue;
+                const float f0 = i == 0 ? centres[0] / 1.12f : std::sqrt (centres[size_t (i-1)] * centres[size_t (i)]);
+                const float f1 = i == n-1 ? centres[size_t (n-1)] * 1.12f : std::sqrt (centres[size_t (i)] * centres[size_t (i+1)]);
+                const float x = xForHz (f0), x2 = xForHz (f1), hy = yForDb (db);
+                g.setColour (holdLine);
+                g.fillRect (x, hy, std::max (1.0f, x2 - x), 2.0f);
+            }
+        }
+
+        // In bar styles the RMS line rides on top of the bars. In line/fill
+        // styles it was already stroked above.
+        if (barsStyle && showRms)
+        {
+            juce::Path rmsPath = makeCurvePath (rmsCurve.data(), n, centres, viewLo, viewHi, tiltDbPerOct);
+            g.setColour (barGradTop.brighter (0.55f).withAlpha (0.95f));
+            g.strokePath (rmsPath, juce::PathStrokeType (1.6f));
+        }
+
+        g.restoreState();
+
+    }
+    else
+    {
+        // Legacy FFT rendering. Bars keep their old geometry; line/fill styles
+        // draw the same band values as a trace without touching the FFT/peak
+        // maths.
+        const int styleId = plotStyleId();
+        const bool barsStyle = styleId == 1;
+        const bool fillStyle = styleId >= 3;
+        const bool peakOnly = md == 3;
+        const bool both = md == 4;
+        const bool showPeak = peakOnly || both;
+        const bool showRms = ! peakOnly;
+        const float fillAlpha = styleId == 3 ? 0.55f : styleId == 4 ? 0.28f : 0.16f;
+
+        std::vector<float> centres (size_t (count), 0.0f), rmsVals (size_t (count), 0.0f), peakVals (size_t (count), 0.0f);
+        for (int i = 0; i < count; ++i)
+        {
+            float low, high;
+            getBandEdges (i, count, firstBand, divisions, low, high);
+            centres[size_t (i)] = std::sqrt (low * high);
+            rmsVals[size_t (i)] = bandSmoothed[i];
+            peakVals[size_t (i)] = bandPeak[i];
+        }
+        rmsVals = displayCurve (rmsVals.data(), count, centres);
+        peakVals = displayCurve (peakVals.data(), count, centres);
+        dimOutsideSolo (rmsVals, centres);
+        dimOutsideSolo (peakVals, centres);
+
+        if (barsStyle)
+        {
+            juce::Path rmsOverlay;
+            if (both)
+                rmsOverlay = makeCurvePath (rmsVals.data(), count, centres,
+                                            lowHz(), highHz(), tiltDbPerOct);
+
+            for (int i = 0; i < count; ++i)
+            {
+                float low, high;
+                getBandEdges (i, count, firstBand, divisions, low, high);
+                float center = std::sqrt (low * high);
+                if (! bandAuditionIncludes (center)) continue;
+                float tiltOffset = tiltDbPerOct * std::log2 (center / 1000.0f);
+                float rmsDb = showPeak ? peakVals[size_t (i)] + tiltOffset
+                                       : rmsVals[size_t (i)] + tiltOffset;
+                float v = rmsDb;
+                float x = sixth ? xForHz (low) + 0.6f : graph.getX() + i * slot + 0.6f;
+                float barWidth = sixth ? xForHz (high) - xForHz (low) : slot;
+                float y = yForDb (v);
+
+                g.setColour (barGradTop);
+                g.fillRect (x, y, std::max (1.0f, barWidth - 1.2f), graph.getBottom() - y);
+
+                if (hold.getSelectedId() != 1)
+                {
+                    float hy = yForDb (bandHeld[i] + tiltOffset);
+                    g.setColour (holdLine);
+                    g.fillRect (x, hy, std::max (1.0f, barWidth - 1.2f), 2.0f);
+                }
+            }
+
+            if (both && ! rmsOverlay.isEmpty())
+            {
+                g.setColour (barGradTop.brighter (0.55f).withAlpha (0.95f));
+                g.strokePath (rmsOverlay, juce::PathStrokeType (1.4f));
+            }
+        }
+        else
+        {
+            auto drawTrace = [&] (const std::vector<float>& values, juce::Colour colour,
+                                  float alpha, float thickness, bool fill)
+            {
+                juce::Path path = makeCurvePath (values.data(), count, centres,
+                                                 lowHz(), highHz(), tiltDbPerOct);
+                if (path.isEmpty()) return;
+                if (fill)
+                {
+                    const auto bounds = path.getBounds();
+                    juce::Path filled = path;
+                    filled.lineTo (bounds.getRight(), graph.getBottom());
+                    filled.lineTo (bounds.getX(), graph.getBottom());
+                    filled.closeSubPath();
+                    g.setGradientFill (juce::ColourGradient (colour.withAlpha (alpha), 0.0f, graph.getY(),
+                                                             colour.withAlpha (0.04f), 0.0f, graph.getBottom(), false));
+                    g.fillPath (filled);
+                }
+                g.setColour (colour.withAlpha (0.95f));
+                g.strokePath (path, juce::PathStrokeType (thickness));
+            };
+
+            if (showPeak)
+                drawTrace (peakVals, barGradTop, fillAlpha, both ? 1.3f : 1.7f, fillStyle);
+            if (showRms)
+                drawTrace (rmsVals, barGradTop.brighter (0.55f), fillAlpha, 1.7f,
+                           fillStyle && ! both);
+        }
+    }
+    }
+
+    // Grid overlay on bars (RTA mode)
+    if (shouldUseRta() && !meteringBars.empty())
+    {
+        const float floorDb = topDb() - rangeDb();
+        const int top = int (std::ceil (topDb() / 5.0f) * 5.0f);
+        const int bottom = int (std::floor (floorDb / 5.0f) * 5.0f);
+        const int step = (top - bottom) > 80 ? 10 : 5;
+
+        auto gridRow = [top, bottom] (int db, float y)
+        {
+            if (db == bottom) return int (std::floor (y));
+            if (db == top) return int (std::round (y));
+            return int (std::floor (y)) + 1;
+        };
+
+        g.setColour (juce::Colours::black.withAlpha (0.40f));
+        for (const auto& bar : meteringBars)
+        {
+            const int bx = int (std::floor (bar.getX()));
+            const int bw = int (std::round (bar.getRight())) - bx;
+            for (int db = top; db >= bottom; db -= step)
+            {
+                const int row = gridRow (db, yForDb (float (db)));
+                if (float (row) > bar.getBottom() || float (row + 1) < bar.getY()) continue;
+                g.fillRect (bx, row, bw, 1);
+            }
+        }
+    }
+
+    // Reference overlay: the same RtaBank engine as the mix, drawn as bars so
+    // A and B can be compared band by band with identical geometry/ballistics.
+    const bool showReference = referenceGraphEnabled && processor.hasLoadedReference();
+    if (showReference)
+    {
+        const float floorDb = topDb() - rangeDb();
+
+        if (shouldUseRta())
+        {
+            const auto& centres = rtaLive.getBandCentersHz();
+            const int n = std::min (count, int (centres.size()));
+            const bool fullView = zoom.getSelectedId() == 1;
+            const float viewLo = fullView ? 20.0f : lowHz();
+            const float viewHi = fullView ? 20000.0f : highHz();
+            const int bottomY = int (std::ceil (graph.getBottom()));
+
+            g.saveState();
+            g.reduceClipRegion (graph.toNearestInt());
+
+            const int styleId = plotStyleId();
+            const bool barsStyle = styleId == 1;
+            const bool fillStyle = styleId >= 3;
+            const bool peakOnly = md == 3;
+            const bool both = md == 4;
+            const bool showPeak = peakOnly || both;
+            const bool showRms = ! peakOnly;
+            const float fillAlpha = styleId == 3 ? 0.55f : styleId == 4 ? 0.28f : 0.16f;
+
+            std::vector<float> refRms = displayCurve (referenceBandRmsCurve.data(), n, centres);
+            std::vector<float> refPeak = displayCurve (referenceBandPeak.data(), n, centres);
+            dimOutsideSolo (refRms, centres);
+            dimOutsideSolo (refPeak, centres);
+
+            if (barsStyle)
+            {
+                for (int i = 0; i < n; ++i)
+                {
+                    const float center = centres[size_t (i)];
+                    if (center < viewLo || center > viewHi) continue;
+                    if (! bandAuditionIncludes (center)) continue;
+
+                    const float tiltOffset = tiltDbPerOct * std::log2 (center / 1000.0f);
+                    const float v = (showPeak ? refPeak[size_t (i)] : refRms[size_t (i)]) + tiltOffset;
+                    if (! std::isfinite (v) || v <= floorDb - 0.05f) continue;
+
+                    const float f0 = i == 0 ? centres[0] / 1.12f : std::sqrt (centres[size_t (i-1)] * center);
+                    const float f1 = i == n-1 ? centres[size_t (n-1)] * 1.12f : std::sqrt (center * centres[size_t (i+1)]);
+                    const int slotL = int (std::floor (xForHz (f0)));
+                    const int slotR = int (std::floor (xForHz (f1)));
+                    const int topY = int (std::floor (yForDb (v)));
+                    const int wI = std::max (1, slotR - slotL - 1);
+                    const int hI = std::max (0, bottomY - topY);
+
+                    if (hI > 0)
+                    {
+                        const juce::Rectangle<int> barI (slotL + 1, topY, wI, hI);
+                        g.setColour (overlayCol.withAlpha (0.20f));
+                        g.fillRect (barI);
+                        g.setColour (overlayCol.withAlpha (0.95f));
+                        g.fillRect (barI.getX(), topY, barI.getWidth(), 2);
+                        g.setColour (overlayCol.withAlpha (0.55f));
+                        g.drawVerticalLine (barI.getX(), float (topY), float (bottomY));
+                        g.drawVerticalLine (barI.getRight() - 1, float (topY), float (bottomY));
+                    }
+                }
+
+                if (showRms)
+                {
+                    juce::Path path = makeCurvePath (refRms.data(), n, centres, viewLo, viewHi, tiltDbPerOct);
+                    g.setColour (overlayCol.withAlpha (0.95f));
+                    g.strokePath (path, juce::PathStrokeType (1.5f));
+                }
+                else if (showPeak)
+                {
+                    juce::Path path = makeCurvePath (refPeak.data(), n, centres, viewLo, viewHi, tiltDbPerOct);
+                    g.setColour (overlayCol.withAlpha (0.8f));
+                    g.strokePath (path, juce::PathStrokeType (1.1f));
+                }
+            }
+            else
+            {
+                auto drawTrace = [&] (const std::vector<float>& values, float alpha,
+                                      float thickness, bool fill)
+                {
+                    juce::Path path = makeCurvePath (values.data(), n, centres, viewLo, viewHi, tiltDbPerOct);
+                    if (path.isEmpty()) return;
+                    if (fill)
+                    {
+                        const auto bounds = path.getBounds();
+                        juce::Path filled = path;
+                        filled.lineTo (bounds.getRight(), graph.getBottom());
+                        filled.lineTo (bounds.getX(), graph.getBottom());
+                        filled.closeSubPath();
+                        g.setGradientFill (juce::ColourGradient (overlayCol.withAlpha (alpha), 0.0f, graph.getY(),
+                                                                 overlayCol.withAlpha (0.03f), 0.0f, graph.getBottom(), false));
+                        g.fillPath (filled);
+                    }
+                    g.setColour (overlayCol.withAlpha (0.95f));
+                    g.strokePath (path, juce::PathStrokeType (thickness));
+                };
+
+                if (showPeak)
+                    drawTrace (refPeak, fillAlpha, both ? 1.2f : 1.6f, fillStyle);
+                if (showRms)
+                    drawTrace (refRms, fillAlpha, 1.6f, fillStyle && ! both);
+            }
+            g.restoreState();
+        }
+        else
+        {
+            const int styleId = plotStyleId();
+            const bool barsStyle = styleId == 1;
+            const bool fillStyle = styleId >= 3;
+            const bool peakOnly = md == 3;
+            const bool both = md == 4;
+            const bool showPeak = peakOnly || both;
+            const bool showRms = ! peakOnly;
+            const float fillAlpha = styleId == 3 ? 0.55f : styleId == 4 ? 0.28f : 0.16f;
+
+            std::vector<float> centres (size_t (count), 0.0f), rmsVals (size_t (count), 0.0f), peakVals (size_t (count), 0.0f);
+            for (int i = 0; i < count; ++i)
+            {
+                float low, high;
+                getBandEdges (i, count, firstBand, divisions, low, high);
+                centres[size_t (i)] = std::sqrt (low * high);
+                rmsVals[size_t (i)] = referenceBandSmoothed[i];
+                peakVals[size_t (i)] = referenceBandPeak[i];
+            }
+            rmsVals = displayCurve (rmsVals.data(), count, centres);
+            peakVals = displayCurve (peakVals.data(), count, centres);
+            // Same visibility as the mix: a soloed band hides the reference
+            // bands that are not being heard either.
+            dimOutsideSolo (rmsVals, centres);
+            dimOutsideSolo (peakVals, centres);
+
+            if (barsStyle)
+            {
+                for (int i = 0; i < count; ++i)
+                {
+                    float low, high;
+                    getBandEdges (i, count, firstBand, divisions, low, high);
+                    const float center = std::sqrt (low * high);
+                    if (center < lowHz() || center > highHz()) continue;
+                    if (! bandAuditionIncludes (center)) continue;
+
+                    const float tiltOffset = tiltDbPerOct * std::log2 (center / 1000.0f);
+                    const float db = (showPeak ? peakVals[size_t (i)] : rmsVals[size_t (i)]) + tiltOffset;
+                    if (! std::isfinite (db) || db <= floorDb - 0.05f) continue;
+
+                    const float x = sixth ? xForHz (low) + 0.6f : graph.getX() + i * slot + 0.6f;
+                    const float barWidth = sixth ? xForHz (high) - xForHz (low) : slot;
+                    const float y = yForDb (db);
+
+                    g.setColour (overlayCol.withAlpha (0.20f));
+                    g.fillRect (x, y, std::max (1.0f, barWidth - 1.2f), graph.getBottom() - y);
+                    g.setColour (overlayCol.withAlpha (0.95f));
+                    g.fillRect (x, y, std::max (1.0f, barWidth - 1.2f), 2.0f);
+                }
+            }
+            else
+            {
+                auto drawTrace = [&] (const std::vector<float>& values, float alpha,
+                                      float thickness, bool fill)
+                {
+                    juce::Path path = makeCurvePath (values.data(), count, centres,
+                                                     lowHz(), highHz(), tiltDbPerOct);
+                    if (path.isEmpty()) return;
+                    if (fill)
+                    {
+                        const auto bounds = path.getBounds();
+                        juce::Path filled = path;
+                        filled.lineTo (bounds.getRight(), graph.getBottom());
+                        filled.lineTo (bounds.getX(), graph.getBottom());
+                        filled.closeSubPath();
+                        g.setGradientFill (juce::ColourGradient (overlayCol.withAlpha (alpha), 0.0f, graph.getY(),
+                                                                 overlayCol.withAlpha (0.03f), 0.0f, graph.getBottom(), false));
+                        g.fillPath (filled);
+                    }
+                    g.setColour (overlayCol.withAlpha (0.95f));
+                    g.strokePath (path, juce::PathStrokeType (thickness));
+                };
+
+                if (showPeak)
+                    drawTrace (peakVals, fillAlpha, both ? 1.2f : 1.6f, fillStyle);
+                if (showRms)
+                    drawTrace (rmsVals, fillAlpha, 1.6f, fillStyle && ! both);
+            }
+        }
+    }
+
+    // Band view: current mix vs reference vs delta per range. Off by default,
+    // enabled from the front menu.
+    if (bandViewEnabled && shouldUseRta()
+        && ! rtaLive.getBandCentersHz().empty())
+    {
+        const auto& centres = rtaLive.getBandCentersHz();
+        const int n = std::min (512, int (centres.size()));
+        const bool fullView = zoom.getSelectedId() == 1;
+        const float viewLo = fullView ? 20.0f : lowHz();
+        const float viewHi = fullView ? 20000.0f : highHz();
+
+        auto averageInRange = [&] (const std::array<float, 512>& values, float lo, float hi)
+        {
+            double sum = 0.0;
+            int count = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                const float centre = centres[size_t (i)];
+                if (centre < lo || centre >= hi) continue;
+                if (centre < viewLo || centre > viewHi) continue;
+                if (! bandAuditionIncludes (centre)) continue;
+                sum += std::pow (10.0, double (values[size_t (i)]) / 10.0);
+                ++count;
+            }
+            return count > 0 ? float (10.0 * std::log10 (sum / count + 1.0e-12)) : -120.0f;
+        };
+
+        const int rowH = 19;
+        const int panelW = 306;
+        const int panelH = rowH * kBandRangeCount + 34;
+        const int panelX = juce::jmax (int (graph.getX()) + 8, int (graph.getRight()) - panelW - 10);
+        const juce::Rectangle<int> panel (panelX, int (graph.getY()) + 8, panelW, panelH);
+
+        g.setColour (Colors::panelBg.withAlpha (0.88f));
+        g.fillRoundedRectangle (panel.toFloat(), 6.0f);
+        g.setColour (Colors::textDim);
+        g.setFont (11.0f);
+        g.drawText ("Banda            A (mezcla)   B (ref)   Delta",
+                    panel.reduced (10, 3).removeFromTop (18),
+                    juce::Justification::centredLeft);
+
+        g.setFont (11.0f);
+        for (int r = 0; r < kBandRangeCount; ++r)
+        {
+            const float mixDb = averageInRange (bandSmoothed, kBandRangeLow[r], kBandRangeHigh[r]);
+            const float refDb = averageInRange (referenceBandSmoothed, kBandRangeLow[r], kBandRangeHigh[r]);
+            // -120 dB means that side is silent or not playing: show a dash
+            // instead of a meaningless delta against the noise floor.
+            const bool hasMix = mixDb > -100.0f;
+            const bool hasRef = refDb > -100.0f;
+            const float delta = mixDb - refDb;
+            const auto dash = juce::String::fromUTF8 ("\xe2\x80\x94");
+
+            const juce::Colour colour = ! hasMix || ! hasRef ? Colors::textDim
+                                     : delta > 0.5f ? juce::Colour (0xffe8a52e)
+                                     : delta < -0.5f ? juce::Colour (0xff5aa9e6)
+                                                     : Colors::textMain;
+            const int y = panel.getY() + 30 + r * rowH;
+
+            g.setColour (Colors::textMain);
+            g.drawText (bandRangeLabel (r), panel.getX() + 10, y, 88, rowH,
+                        juce::Justification::centredLeft);
+
+            g.setColour (Colors::textDim);
+            g.drawText (hasMix ? juce::String (mixDb, 1) : dash,
+                        panel.getX() + 100, y, 58, rowH,
+                        juce::Justification::centredRight);
+            g.drawText (hasRef ? juce::String (refDb, 1) : dash,
+                        panel.getX() + 164, y, 58, rowH,
+                        juce::Justification::centredRight);
+
+            g.setColour (colour);
+            g.drawText (hasMix && hasRef
+                            ? (delta >= 0.0f ? "+" : "") + juce::String (delta, 1)
+                            : dash,
+                        panel.getX() + 228, y, 68, rowH,
+                        juce::Justification::centredRight);
+        }
+    }
+
+    // Preset markers
+    std::vector<juce::Rectangle<float>> placedPresetLabels;
+    auto placePresetLabel = [&] (float center, float y)
+    {
+        float initial = juce::jlimit (graph.getX() + 52.0f, graph.getRight() - 52.0f, center);
+        for (int step = 0; step < 12; ++step)
+        {
+            int direction = step % 2 ? 1 : -1;
+            float offset = step == 0 ? 0.0f : direction * float ((step + 1) / 2) * 104.0f;
+            float x = juce::jlimit (graph.getX() + 52.0f, graph.getRight() - 52.0f, initial + offset);
+            juce::Rectangle<float> rect (x - 50, y - 17, 100, 34);
+            bool overlap = false;
+            for (const auto& used : placedPresetLabels)
+                if (rect.expanded (2).intersects (used)) { overlap = true; break; }
+            if (!overlap) { placedPresetLabels.push_back (rect); return x; }
+        }
+        placedPresetLabels.emplace_back (initial - 50, y - 17, 100, 34);
+        return initial;
+    };
+
+    int selectedPreset = songs.getSelectedId();
+    if (selectedPreset >= 10000)
+    {
+        const int customIndex = selectedPreset - 10000;
+        selectedPreset = juce::isPositiveAndBelow (customIndex, customPresets.size())
+            ? int (customPresets.get (customIndex).getChildWithName ("PresetContent").getProperty ("baseSong", 1))
+            : 1;
+    }
+
+    int songIndex = selectedPreset - 2;
+    if (songIndex >= 0 && songIndex < int (songPresets.size()))
+    {
+        auto& song = songPresets[size_t (songIndex)];
+
+        for (const auto& m : song.marks)
+        {
+            if (! markMatchesFilter (m)) continue;
+            if (m.high < lowHz() || m.low > highHz()) continue;
+            // Reffrey references are projected onto our RTA scale here, at
+            // paint time only; stored mark values remain the originals.
+            float db = adaptedPresetMarkDb (song, m) + float (displayGain.getValue());
+            if (db < topDb() - rangeDb() || db > topDb()) continue;
+
+            float x1 = xForHz (m.low), x2 = xForHz (m.high), y = yForDb (db);
+            g.setColour (isTRacks ? Colors::trPresetBar : Colors::logicPresetBar);
+            g.drawHorizontalLine (int (y), x1, x2);
+
+            float x = placePresetLabel ((x1 + x2) * 0.5f, y);
+            g.drawHorizontalLine (int (y), std::min (x, (x1 + x2) * 0.5f), std::max (x, (x1 + x2) * 0.5f));
+            g.fillRoundedRectangle (x - 50, y - 17, 100, 34, 8);
+            g.setColour (juce::Colours::white);
+            g.setFont (10.0f);
+            g.drawText (m.name, int (x - 48), int (y - 16), 96, 16, juce::Justification::centred, true);
+            g.setFont (9.0f);
+            g.drawText (juce::String (int (std::round (m.low))) + " - " + juce::String (int (std::round (m.high))) + " Hz",
+                        int (x - 48), int (y), 96, 15, juce::Justification::centred, true);
+        }
+    }
+
+    // Bubbles. Each instrument gets its own stable colour and the label width
+    // follows the stored octave span, so broad sounds can be made wider.
+    // While a built-in song preset is selected the workspace bubbles are hidden.
+    auto paintBubbleHandles = [&] (const Bubble& b)
+    {
+        const auto r = bubbleRect (b);
+        const juce::Colour grip (0xffeea63a);
+        const float s = 8.0f;
+        auto handle = [&] (float cx, float cy)
+        {
+            const juce::Rectangle<float> h (cx - s * 0.5f, cy - s * 0.5f, s, s);
+            g.setColour (juce::Colour (0xff16222d));
+            g.fillRoundedRectangle (h, 2.0f);
+            g.setColour (grip);
+            g.drawRoundedRectangle (h, 2.0f, 1.4f);
+        };
+        handle (r.getX(), r.getCentreY());
+        handle (r.getRight(), r.getCentreY());
+        handle (r.getCentreX(), r.getY());
+        handle (r.getCentreX(), r.getBottom());
+    };
+
+    if (bubblesAllowedForPreset())
+    {
+        for (auto& b : bubbles)
+        {
+            if (! bubbleMatchesFilter (b) || ! bubbleVisibleInZoom (b)) continue;
+            float db = b.db + float (displayGain.getValue());
+            if (db < topDb() - rangeDb() || db > topDb()) continue;
+
+            const auto r = bubbleRect (b);
+            const auto base = b.colour != 0 ? juce::Colour (b.colour)
+                                            : instrumentColourFor (b.name);
+            const auto textColour = base.contrasting (0.92f);
+
+            // More transparent than before so the curve stays readable behind the
+            // labels; the border keeps the bubble identifiable.
+            g.setColour (base.withAlpha (0.52f));
+            g.fillRoundedRectangle (r, 8.0f);
+            g.setColour (base.withAlpha (0.78f));
+            g.drawRoundedRectangle (r, 8.0f, 1.0f);
+
+            g.setColour (textColour.withAlpha (0.92f));
+            g.setFont (10.0f);
+            g.drawText (b.name, r.reduced (5.0f, 1.0f).removeFromTop (17.0f),
+                        juce::Justification::centred, true);
+
+            const auto detail = juce::String (int (std::round (b.hz))) + " Hz  |  "
+                              + juce::String (b.widthOct, 2) + " oct";
+            g.setFont (9.0f);
+            g.drawText (detail, r.reduced (5.0f, 1.0f).removeFromBottom (15.0f),
+                        juce::Justification::centred, true);
+        }
+    }
+
+    const int gripsFor = resizingBubble >= 0 ? resizingBubble : hoverBubble;
+    if (gripsFor >= 0 && juce::isPositiveAndBelow (gripsFor, int (bubbles.size()))
+        && bubblesAllowedForPreset())
+    {
+        const auto& b = bubbles[(size_t) gripsFor];
+        if (bubbleMatchesFilter (b) && bubbleVisibleInZoom (b))
+        {
+            const float db = b.db + float (displayGain.getValue());
+            if (db >= topDb() - rangeDb() && db <= topDb())
+                paintBubbleHandles (b);
+        }
+    }
+
+    // Hand-drawn annotations sit above the bubbles; the inspect tooltip still
+    // wins, so a hovered band keeps its readout readable.
+    paintStrokes (g);
+
+    // Inspect tooltip
+    if (inspecting && graph.contains (inspectPoint))
+    {
+        float hz = hzForX (inspectPoint.x);
+        int selected = -1;
+        float low = 0, high = 0;
+
+        for (int i = 0; i < count; ++i)
+        {
+            getBandEdges (i, count, firstBand, divisions, low, high);
+            if (hz >= low && hz <= high) { selected = i; break; }
+        }
+
+        if (selected >= 0)
+        {
+            float center = std::sqrt (low * high);
+            float tiltOffset = tiltDbPerOct * std::log2 (center / 1000.0f);
+            float db = (md == 3 ? bandPeak[selected] : bandSmoothed[selected]) + tiltOffset;
+
+            double midi = 69.0 + 12.0 * std::log2 (hz / 440.0);
+            int rounded = int (std::round (midi));
+            int cents = int (std::round ((midi - rounded) * 100));
+            const char* names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+            int pc = ((rounded % 12) + 12) % 12;
+            juce::String note = juce::String (names[pc]) + juce::String (int (std::floor (rounded / 12.0)) - 1) + " " + (cents >= 0 ? "+" : "") + juce::String (cents) + " cents";
+
+            float refDb = -120.0f;
+            bool hasRef = referenceGraphEnabled && processor.hasLoadedReference();
+            if (hasRef)
+                refDb = (md == 3 ? referenceBandPower[selected] : referenceBandSmoothed[selected]) + tiltDbPerOct * std::log2 (hz / 1000.0f);
+
+            float bx = juce::jlimit (graph.getX(), graph.getRight() - 160.0f, inspectPoint.x + 12.0f);
+            float by = juce::jlimit (graph.getY(), graph.getBottom() - 110.0f, inspectPoint.y + 12.0f);
+
+            g.setColour (juce::Colour (0xee172a3c));
+            g.fillRoundedRectangle (bx, by, 160, 110, 7);
+            g.setColour (juce::Colour (0xff7093aa));
+            g.drawRoundedRectangle (bx, by, 160, 110, 7, 1);
+            g.setColour (juce::Colours::white);
+            g.setFont (13.0f);
+            g.drawText (juce::String (hz, 1) + " Hz", int (bx + 8), int (by + 6), 144, 18, juce::Justification::centredLeft);
+            g.setFont (11.0f);
+            g.drawText (note, int (bx + 8), int (by + 26), 144, 17, juce::Justification::centredLeft);
+
+            if (mixGraphEnabled)
+                g.drawText ("Mezcla: " + juce::String (db, 1) + " dB", int (bx + 8), int (by + 45), 144, 17, juce::Justification::centredLeft);
+
+            if (hasRef)
+            {
+                g.setColour (overlayCol);
+                g.drawText ("Referencia: " + juce::String (refDb, 1) + " dB", int (bx + 8), int (by + 63), 144, 17, juce::Justification::centredLeft);
+            }
+
+            g.setColour (Colors::textDim);
+            g.drawText ("Banda " + juce::String (int (low)) + "-" + juce::String (int (high)) + " Hz", int (bx + 8), int (by + 84), 144, 17, juce::Justification::centredLeft);
+        }
+    }
+}
+
+//==============================================================================
+// Settings-panel <-> quick-controls bridge
+void SpectrumEditor::setChoiceParam (const char* id, int index)
+{
+    if (auto* p = dynamic_cast<juce::AudioParameterChoice*> (processor.getApvts().getParameter (id)))
+    {
+        index = juce::jlimit (0, p->choices.size() - 1, index);
+        if (p->getIndex() != index)
+            p->setValueNotifyingHost (p->convertTo0to1 (float (index)));
+    }
+}
+
+void SpectrumEditor::setFloatParam (const char* id, float value)
+{
+    if (auto* p = dynamic_cast<juce::AudioParameterFloat*> (processor.getApvts().getParameter (id)))
+    {
+        value = juce::jlimit (p->range.start, p->range.end, value);
+        if (std::abs (p->get() - value) > 1.0e-4f)
+            p->setValueNotifyingHost (p->convertTo0to1 (value));
+    }
+}
+
+void SpectrumEditor::syncEditorFromParams()
+{
+    if (! settingsVisible) return;
+
+    auto& apvts = processor.getApvts();
+    auto readChoice = [&apvts] (const char* id) -> int
+    {
+        if (auto* p = dynamic_cast<juce::AudioParameterChoice*> (apvts.getParameter (id)))
+            return p->getIndex();
+        return -2;
+    };
+
+    const int filt = readChoice (ParamIDs::rtaFiltersPerOct);
+    if (filt != lastFiltersParam)
+    {
+        lastFiltersParam = filt;
+        static const int map[] = { 5, 3, 6 };   // 1/3, 1/6, 1/12
+        if (filt >= 0 && filt < 3 && detail.getSelectedId() != map[filt])
+            detail.setSelectedId (map[filt], juce::dontSendNotification);
+    }
+
+    const int chan = readChoice (ParamIDs::rtaChannelMode);
+    if (chan != lastChannelParam)
+    {
+        lastChannelParam = chan;
+        static const int map[] = { 1, 2, 3 };   // L+R, L, R
+        if (chan >= 0 && chan < 3)
+        {
+            if (channel.getSelectedId() != map[chan])
+                channel.setSelectedId (map[chan], juce::dontSendNotification);
+            // The legacy FFT path reads analysisChannel; keep it aligned with
+            // the panel even though the combo change was silent.
+            processor.analysisChannel.store (chan);
+        }
+    }
+
+    const int tlt = readChoice (ParamIDs::rtaTilt);
+    if (tlt != lastTiltParam)
+    {
+        lastTiltParam = tlt;
+        if (tlt >= 0 && tilt.getSelectedId() != tlt + 1)
+            tilt.setSelectedId (tlt + 1, juce::dontSendNotification);
+    }
+
+    const int hld = readChoice (ParamIDs::rtaHold);
+    if (hld != lastHoldParam)
+    {
+        lastHoldParam = hld;
+        if (hld >= 0 && hold.getSelectedId() != hld + 1)
+        {
+            hold.setSelectedId (hld + 1, juce::dontSendNotification);
+            bandHeld.fill (-120);
+            bandHeldUntil.fill (0);
+        }
+    }
+
+    auto readFloat = [&apvts] (const char* id) -> float
+    {
+        if (auto* p = dynamic_cast<juce::AudioParameterFloat*> (apvts.getParameter (id)))
+            return p->get();
+        return 0.0f;
+    };
+
+    const float magHigh = readFloat (ParamIDs::analyzerMagHigh);
+    const float magLow  = readFloat (ParamIDs::analyzerMagLow);
+
+    static const float tops[]   = { 10.0f, 5.0f, 0.0f, -5.0f };
+    static const float ranges[] = { 40.0f, 60.0f, 80.0f, 100.0f, 50.0f, 90.0f, 130.0f };
+
+    int bestTop = 0;
+    float bestErr = 1.0e9f;
+    for (int i = 0; i < 4; ++i)
+    {
+        const float e = std::abs (tops[i] - magHigh);
+        if (e < bestErr) { bestErr = e; bestTop = i; }
+    }
+    if (top.getSelectedId() != bestTop + 1)
+        top.setSelectedId (bestTop + 1, juce::dontSendNotification);
+
+    const float wantRange = magHigh - magLow;
+    int bestRange = 0;
+    bestErr = 1.0e9f;
+    for (int i = 0; i < 7; ++i)
+    {
+        const float e = std::abs (ranges[i] - wantRange);
+        if (e < bestErr) { bestErr = e; bestRange = i; }
+    }
+    if (range.getSelectedId() != bestRange + 1)
+        range.setSelectedId (bestRange + 1, juce::dontSendNotification);
+}
+
+//==============================================================================
+// Band audition and bubble visibility helpers
+bool SpectrumEditor::bandAuditionActive() const
+{
+    return processor.bandAuditionMode() != 0;
+}
+
+bool SpectrumEditor::bandAuditionIncludes (float hz) const
+{
+    if (! bandAuditionActive())
+        return true;
+
+    const float lo = processor.bandAuditionLow();
+    const float hi = processor.bandAuditionHigh();
+    return hz >= juce::jmin (lo, hi) && hz <= juce::jmax (lo, hi);
+}
+
+juce::String SpectrumEditor::newBubbleElement() const
+{
+    if (bubbleViewElement.isNotEmpty())
+        return bubbleViewElement;
+
+    // "Todos" is a visibility filter, not an instrument. Creating a bubble
+    // while every element is shown keeps the historical default ("Sub") so the
+    // new label never ends up called "Todos".
+    if (element.getSelectedId() == kAllInstrumentsId)
+        return "Sub";
+
+    return element.getText();
+}
+
+bool SpectrumEditor::bubbleMatchesFilter (const Bubble& b) const
+{
+    if (b.genre != genre.getText())
+        return false;
+
+    if (bubbleViewElement.isEmpty())
+        return true;
+
+    if (b.element.isNotEmpty() && b.element.equalsIgnoreCase (bubbleViewElement))
+        return true;
+
+    return bubbleElementName (b.name).equalsIgnoreCase (bubbleViewElement);
+}
+
+bool SpectrumEditor::bubbleVisibleInZoom (const Bubble& b) const
+{
+    const float hzLo = b.hz * std::pow (2.0f, -0.5f * b.widthOct);
+    const float hzHi = b.hz * std::pow (2.0f,  0.5f * b.widthOct);
+    return hzHi >= hzForX (graph.getX()) && hzLo <= hzForX (graph.getRight());
+}
+
+bool SpectrumEditor::markMatchesFilter (const PresetMark& m) const
+{
+    return bubbleViewElement.isEmpty()
+        || markElementName (m).equalsIgnoreCase (bubbleViewElement);
+}
+
+juce::StringArray SpectrumEditor::buildBubbleFilterMenu (juce::PopupMenu& submenu) const
+{
+    juce::StringArray elements;
+    std::vector<int> counts;
+
+    auto addElement = [&] (juce::String name)
+    {
+        name = name.trim();
+        if (name.isEmpty())
+            return;
+
+        const int existing = elements.indexOf (name, true);
+        if (existing >= 0)
+        {
+            ++counts[size_t (existing)];
+            return;
+        }
+
+        elements.add (name);
+        counts.push_back (1);
+    };
+
+    int total = 0;
+    for (const auto& b : bubbles)
+        if (b.genre == genre.getText())
+        {
+            addElement (b.element.isNotEmpty() ? b.element : bubbleElementName (b.name));
+            ++total;
+        }
+
+    int selectedPreset = songs.getSelectedId();
+    if (selectedPreset >= 10000)
+    {
+        const int customIndex = selectedPreset - 10000;
+        selectedPreset = juce::isPositiveAndBelow (customIndex, customPresets.size())
+            ? int (customPresets.get (customIndex)
+                       .getChildWithName ("PresetContent")
+                       .getProperty ("baseSong", 1))
+            : 1;
+    }
+
+    const int songIndex = selectedPreset - 2;
+    if (juce::isPositiveAndBelow (songIndex, int (songPresets.size())))
+        for (const auto& m : songPresets[size_t (songIndex)].marks)
+        {
+            addElement (markElementName (m));
+            ++total;
+        }
+
+    submenu.addItem (30000, scUtf8 ("Todas las burbujas") + " (" + juce::String (total) + ")",
+                     total > 0 || bubbleViewElement.isNotEmpty(), bubbleViewElement.isEmpty());
+    if (! elements.isEmpty())
+        submenu.addSeparator();
+
+    for (int i = 0; i < elements.size(); ++i)
+        submenu.addItem (30001 + i,
+                         scUtf8 ("Solo ") + elements[i] + " (" + juce::String (counts[size_t (i)]) + ")",
+                         true,
+                         bubbleViewElement.equalsIgnoreCase (elements[i]));
+
+    return elements;
+}
+
+void SpectrumEditor::setBubbleViewElement (const juce::String& name)
+{
+    bubbleViewElement = name.trim();
+    if (bubbleViewElement.isEmpty())
+    {
+        // Keep the instrument selector on "Todos" when the graph shows the
+        // whole preset, so the next bubble is not silently tied to the last
+        // isolated element.
+        if (element.getSelectedId() != kAllInstrumentsId)
+        {
+            element.setSelectedId (kAllInstrumentsId, juce::dontSendNotification);
+            processor.setUiSetting ("element", kAllInstrumentsId);
+        }
+
+        status.setText (scUtf8 ("Mostrando todas las burbujas del preset"),
+                        juce::dontSendNotification);
+    }
+    else
+    {
+        status.setText (scUtf8 ("Mostrando solo burbujas de ") + bubbleViewElement
+                            + scUtf8 ("; elige \"Todas\" en Burbujas visibles para ver el preset completo"),
+                        juce::dontSendNotification);
+
+        // Keep the instrument selector in step when the element exists there,
+        // so a new bubble created from the graph belongs to the visible group.
+        for (int i = 0; i < element.getNumItems(); ++i)
+            if (element.getItemText (i).equalsIgnoreCase (bubbleViewElement))
+            {
+                element.setSelectedItemIndex (i, juce::dontSendNotification);
+                processor.setUiSetting ("element", element.getSelectedId());
+                break;
+            }
+    }
+
+    repaint();
+}
+
+//==============================================================================
+// Freehand annotations (brush)
+void SpectrumEditor::setBrushEnabled (bool shouldDraw)
+{
+    brushEnabled = shouldDraw;
+    brushButton.setToggleState (brushEnabled, juce::dontSendNotification);
+
+    if (brushEnabled)
+        status.setText (scUtf8 ("Pincel activo: arrastra sobre el grafico para marcar; "
+                                "Shift dibuja lineas rectas. Clic derecho en el pincel para color, "
+                                "deshacer o borrar"),
+                        juce::dontSendNotification);
+    else
+        status.setText (scUtf8 ("Pincel desactivado"), juce::dontSendNotification);
+
+    repaint();
+}
+
+void SpectrumEditor::showBrushMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader (scUtf8 ("Pincel de anotaciones"));
+    menu.addItem (1, scUtf8 ("Trazo libre a mano alzada"), true, brushTool == BrushTool::freehand);
+    menu.addItem (2, scUtf8 ("Lineas rectas (o Shift al dibujar)"), true, brushTool == BrushTool::line);
+    menu.addSeparator();
+
+    struct ColourEntry { const char* name; juce::uint32 argb; };
+    static const ColourEntry palette[] = {
+        { "Ambar",   0xffeea63a },
+        { "Blanco",  0xfff0f6fa },
+        { "Cian",    0xff6cc0e0 },
+        { "Verde",   0xff63d29a },
+        { "Magenta", 0xffe88fc4 },
+        { "Rojo",    0xffe06c6c }
+    };
+
+    juce::PopupMenu colours;
+    for (int i = 0; i < 6; ++i)
+        colours.addItem (10 + i, scUtf8 (palette[i].name), true, brushColour == palette[i].argb);
+    menu.addSubMenu (scUtf8 ("Color del trazo"), colours);
+
+    menu.addSeparator();
+    menu.addItem (3, scUtf8 ("Deshacer ultimo trazo"), ! strokes.empty());
+    menu.addItem (4, scUtf8 ("Borrar todos los trazos"), ! strokes.empty());
+    menu.addSeparator();
+    menu.addItem (5, brushEnabled ? scUtf8 ("Desactivar pincel") : scUtf8 ("Activar pincel"));
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&brushButton),
+                        [safe] (int choice)
+    {
+        if (safe == nullptr || choice == 0)
+            return;
+
+        if (choice >= 10 && choice < 16)
+        {
+            safe->brushColour = palette[choice - 10].argb;
+            safe->status.setText (scUtf8 ("Color del pincel actualizado"), juce::dontSendNotification);
+            safe->repaint();
+            return;
+        }
+
+        if (choice == 1 || choice == 2)
+        {
+            safe->brushTool = choice == 1 ? BrushTool::freehand : BrushTool::line;
+            if (! safe->brushEnabled)
+                safe->setBrushEnabled (true);
+            safe->status.setText (choice == 1 ? scUtf8 ("Pincel: trazo libre")
+                                              : scUtf8 ("Pincel: lineas rectas"),
+                                  juce::dontSendNotification);
+        }
+        else if (choice == 3)
+            safe->undoLastStroke();
+        else if (choice == 4)
+            safe->clearStrokes();
+        else if (choice == 5)
+            safe->setBrushEnabled (! safe->brushEnabled);
+
+        safe->repaint();
+    });
+}
+
+juce::Point<float> SpectrumEditor::strokePointFor (juce::Point<float> pixel) const
+{
+    const float hz = hzForX (juce::jlimit (graph.getX(), graph.getRight(), pixel.x));
+    const float t = juce::jlimit (0.0f, 1.0f,
+                                  (graph.getBottom() - pixel.y) / juce::jmax (1.0f, graph.getHeight()));
+    const float db = topDb() - rangeDb() + t * rangeDb() - float (displayGain.getValue());
+    return { hz, db };
+}
+
+void SpectrumEditor::beginStroke (juce::Point<float> pos, bool forceLine)
+{
+    if (! canEditSavedPreset())
+    {
+        status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"),
+                        juce::dontSendNotification);
+        return;
+    }
+
+    Stroke s;
+    s.colour = brushColour;
+    s.width = brushWidth;
+    s.points.push_back (strokePointFor (pos));
+    strokeDraft = std::move (s);
+    drawingStroke = true;
+    strokeIsLine = forceLine || brushTool == BrushTool::line;
+    lastStrokePixel = pos;
+    repaint();
+}
+
+void SpectrumEditor::extendStroke (juce::Point<float> pos)
+{
+    if (! drawingStroke || strokeDraft.points.empty())
+        return;
+
+    const auto p = strokePointFor (pos);
+    if (strokeIsLine)
+    {
+        if (strokeDraft.points.size() == 1)
+            strokeDraft.points.push_back (p);
+        else
+            strokeDraft.points.back() = p;
+    }
+    else
+    {
+        // Skip sub-pixel jitter so a long freehand stroke stays compact in the
+        // preset while the curve still follows the pointer.
+        if (pos.getDistanceFrom (lastStrokePixel) < 2.0f)
+            return;
+        strokeDraft.points.push_back (p);
+        lastStrokePixel = pos;
+    }
+
+    repaint();
+}
+
+void SpectrumEditor::endStroke()
+{
+    if (! drawingStroke)
+        return;
+
+    drawingStroke = false;
+    if (! strokeDraft.points.empty())
+    {
+        strokes.push_back (strokeDraft);
+        saveStrokes();
+        status.setText ((strokeIsLine ? scUtf8 ("Linea anadida") : scUtf8 ("Trazo anadido"))
+                            + " (" + juce::String (int (strokes.size()))
+                            + scUtf8 (strokes.size() == 1 ? " marca)" : " marcas)"),
+                        juce::dontSendNotification);
+    }
+
+    strokeDraft = {};
+    strokeIsLine = false;
+    repaint();
+}
+
+void SpectrumEditor::paintStrokes (juce::Graphics& g) const
+{
+    const float visLo = hzForX (graph.getX());
+    const float visHi = hzForX (graph.getRight());
+    const float gain = float (displayGain.getValue());
+
+    auto xOf = [this] (float hz) { return xForHz (hz); };
+    auto yOf = [this, gain] (float db) { return yForDb (db + gain); };
+
+    // The frequency axis is logarithmic: clip each segment in log space so an
+    // annotation drawn before zooming/panning is cut at the plot edge instead
+    // of collapsing onto the border.
+    auto edgePoint = [] (juce::Point<float> a, juce::Point<float> b, float edgeHz)
+    {
+        const float t = (std::log (edgeHz) - std::log (a.x)) / (std::log (b.x) - std::log (a.x));
+        return juce::Point<float> (edgeHz, a.y + (b.y - a.y) * t);
+    };
+
+    auto sideOf = [visLo, visHi] (float hz)
+    {
+        return hz < visLo ? -1 : (hz > visHi ? 1 : 0);
+    };
+
+    g.saveState();
+    g.reduceClipRegion (graph.toNearestInt());
+
+    auto drawOne = [&] (const Stroke& s)
+    {
+        if (s.points.empty())
+            return;
+
+        g.setColour (juce::Colour (s.colour));
+
+        if (s.points.size() == 1)
+        {
+            const auto& p = s.points.front();
+            if (p.x >= visLo && p.x <= visHi)
+                g.fillEllipse (xOf (p.x) - s.width, yOf (p.y) - s.width,
+                               s.width * 2.0f, s.width * 2.0f);
+            return;
+        }
+
+        juce::Path path;
+        bool open = false;
+
+        auto add = [&] (juce::Point<float> p)
+        {
+            if (! open) { path.startNewSubPath (xOf (p.x), yOf (p.y)); open = true; }
+            else         path.lineTo (xOf (p.x), yOf (p.y));
+        };
+
+        for (size_t i = 1; i < s.points.size(); ++i)
+        {
+            const auto a = s.points[i - 1];
+            const auto b = s.points[i];
+            const int sa = sideOf (a.x), sb = sideOf (b.x);
+
+            if (sa == 0 && sb == 0)
+            {
+                add (a);
+                add (b);
+            }
+            else if (sa == 0 && sb != 0)
+            {
+                add (a);
+                add (edgePoint (a, b, sb < 0 ? visLo : visHi));
+                open = false;
+            }
+            else if (sa != 0 && sb == 0)
+            {
+                add (edgePoint (a, b, sa < 0 ? visLo : visHi));
+                add (b);
+            }
+            else if (sa != sb)
+            {
+                add (edgePoint (a, b, sa < 0 ? visLo : visHi));
+                add (edgePoint (a, b, sb < 0 ? visLo : visHi));
+                open = false;
+            }
+            else
+            {
+                open = false; // Both ends outside on the same side.
+            }
+        }
+
+        g.strokePath (path, juce::PathStrokeType (s.width,
+                                                  juce::PathStrokeType::curved,
+                                                  juce::PathStrokeType::rounded));
+    };
+
+    for (const auto& s : strokes)
+        drawOne (s);
+
+    if (drawingStroke)
+        drawOne (strokeDraft);
+
+    g.restoreState();
+}
+
+void SpectrumEditor::saveStrokes()
+{
+    // Only the Stroke children are rewritten: bubbles and any future nodes in
+    // the same Preset tree must survive untouched.
+    for (int i = processor.preset.getNumChildren(); --i >= 0;)
+        if (processor.preset.getChild (i).hasType ("Stroke"))
+            processor.preset.removeChild (i, nullptr);
+
+    for (const auto& s : strokes)
+    {
+        juce::ValueTree n ("Stroke");
+        n.setProperty ("colour", int (s.colour), nullptr);
+        n.setProperty ("width", s.width, nullptr);
+
+        juce::String encoded;
+        for (const auto& p : s.points)
+        {
+            if (encoded.isNotEmpty())
+                encoded << ";";
+            encoded << juce::String (p.x, 2) << " " << juce::String (p.y, 3);
+        }
+
+        n.setProperty ("points", encoded, nullptr);
+        processor.preset.addChild (n, -1, nullptr);
+    }
+}
+
+void SpectrumEditor::loadStrokes()
+{
+    strokes.clear();
+
+    for (auto n : processor.preset)
+    {
+        if (! n.hasType ("Stroke"))
+            continue;
+
+        Stroke s;
+        s.colour = juce::uint32 (int (n.getProperty ("colour", int (0xffeea63a))));
+        s.width = juce::jlimit (0.8f, 12.0f, float (n.getProperty ("width", 2.5)));
+
+        for (const auto& token : juce::StringArray::fromTokens (n["points"].toString(), ";", ""))
+        {
+            const auto coords = juce::StringArray::fromTokens (token.trim(), " ", "");
+            if (coords.size() < 2)
+                continue;
+
+            const float hz = coords[0].getFloatValue();
+            const float db = coords[1].getFloatValue();
+            if (hz > 0.0f)
+                s.points.push_back ({ hz, db });
+        }
+
+        if (! s.points.empty())
+            strokes.push_back (std::move (s));
+    }
+}
+
+void SpectrumEditor::clearStrokes()
+{
+    if (strokes.empty())
+        return;
+
+    if (! canEditSavedPreset())
+    {
+        status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"),
+                        juce::dontSendNotification);
+        return;
+    }
+
+    strokes.clear();
+    saveStrokes();
+    status.setText (scUtf8 ("Trazos borrados"), juce::dontSendNotification);
+    repaint();
+}
+
+void SpectrumEditor::undoLastStroke()
+{
+    if (strokes.empty())
+        return;
+
+    if (! canEditSavedPreset())
+    {
+        status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"),
+                        juce::dontSendNotification);
+        return;
+    }
+
+    strokes.pop_back();
+    saveStrokes();
+    status.setText (scUtf8 ("Ultimo trazo deshecho"), juce::dontSendNotification);
+    repaint();
+}
+
+//==============================================================================
+// Bubble hit testing
+juce::Rectangle<float> SpectrumEditor::bubbleRect (const Bubble& b) const
+{
+    const float db = b.db + float (displayGain.getValue());
+    const float hzLo = b.hz * std::pow (2.0f, -0.5f * b.widthOct);
+    const float hzHi = b.hz * std::pow (2.0f,  0.5f * b.widthOct);
+
+    // Keep a legible minimum, but small enough that narrowing a bubble below
+    // the default 0.5 octave is actually visible on screen.
+    float w = xForHz (hzHi) - xForHz (hzLo);
+    w = juce::jlimit (40.0f, juce::jmax (40.0f, graph.getWidth()), w);
+
+    const float cx = juce::jlimit (graph.getX() + w * 0.5f,
+                                   juce::jmax (graph.getX() + w * 0.5f,
+                                               graph.getRight() - w * 0.5f),
+                                   xForHz (b.hz));
+    const float y = yForDb (db);
+
+    // heightDb == 0 keeps the historical 34 px label; once the user drags a
+    // top/bottom edge the span is stored in dB so it scales with the axis.
+    float h = 34.0f;
+    if (b.heightDb > 0.0f)
+    {
+        const float top = yForDb (db + b.heightDb * 0.5f);
+        const float bottom = yForDb (db - b.heightDb * 0.5f);
+        h = juce::jlimit (22.0f, juce::jmax (22.0f, graph.getHeight()),
+                          std::abs (bottom - top));
+    }
+
+    return { cx - w * 0.5f, y - h * 0.5f, w, h };
+}
+
+int SpectrumEditor::bubbleAt (juce::Point<float> p) const
+{
+    if (! bubblesAllowedForPreset())
+        return -1;
+
+    for (int i = int (bubbles.size()) - 1; i >= 0; --i)
+    {
+        const auto& b = bubbles[(size_t) i];
+        if (! bubbleMatchesFilter (b) || ! bubbleVisibleInZoom (b)) continue;
+
+        const float db = b.db + float (displayGain.getValue());
+        if (db < topDb() - rangeDb() || db > topDb()) continue;
+
+        if (bubbleRect (b).contains (p))
+            return i;
+    }
+    return -1;
+}
+
+int SpectrumEditor::bubbleEdgeAt (juce::Point<float> p, int& edge) const
+{
+    edge = 0;
+    if (! bubblesAllowedForPreset() || brushEnabled)
+        return -1;
+
+    for (int i = int (bubbles.size()) - 1; i >= 0; --i)
+    {
+        const auto& b = bubbles[(size_t) i];
+        if (! bubbleMatchesFilter (b) || ! bubbleVisibleInZoom (b)) continue;
+
+        const float db = b.db + float (displayGain.getValue());
+        if (db < topDb() - rangeDb() || db > topDb()) continue;
+
+        const auto r = bubbleRect (b);
+        const float band = 7.0f;
+        if (! r.expanded (3.0f).contains (p))
+            continue;
+
+        const bool inMiddleX = p.x > r.getX() + band && p.x < r.getRight() - band;
+        const bool inMiddleY = p.y > r.getY() + band && p.y < r.getBottom() - band;
+
+        if (inMiddleY && p.x <= r.getX() + band)      { edge = 1; return i; }
+        if (inMiddleY && p.x >= r.getRight() - band)  { edge = 2; return i; }
+        if (inMiddleX && p.y <= r.getY() + band)      { edge = 3; return i; }
+        if (inMiddleX && p.y >= r.getBottom() - band) { edge = 4; return i; }
+    }
+    return -1;
+}
+
+bool SpectrumEditor::bubblesAllowedForPreset() const
+{
+    // Built-in song presets have their own reference marks. Bubbles created in
+    // the editor are the "Sin preset" workspace, so they disappear while a
+    // built-in song is selected and come back when "Sin preset" is chosen.
+    // Personal presets load their own bubble tree, so they stay visible.
+    const int id = songs.getSelectedId();
+    return id <= 1 || id >= 10000;
+}
+
+bool SpectrumEditor::canEditBubblesNow() const
+{
+    return canEditSavedPreset() && bubblesAllowedForPreset();
+}
+
+bool SpectrumEditor::isOnBarBody (juce::Point<float> p) const
+{
+    if (! graph.contains (p)) return false;
+
+    int count = 0, first = 0;
+    float divisions = 1.0f;
+    getBandLayout (count, first, divisions);
+
+    const float hz = hzForX (p.x);
+    const float floorDb = topDb() - rangeDb();
+    const float tiltDbPerOct = tiltSlope();
+    const int md = mode.getSelectedId();
+
+    for (int i = 0; i < count; ++i)
+    {
+        float low = 0.0f, high = 0.0f;
+        getBandEdges (i, count, first, divisions, low, high);
+        if (hz < low || hz > high) continue;
+
+        const float center = std::sqrt (low * high);
+        float v = shouldUseRta() ? bandSmoothed[i]
+                                 : (md == 3 ? bandPeak[i] : bandSmoothed[i]);
+        v += tiltDbPerOct * std::log2 (center / 1000.0f);
+
+        if (! std::isfinite (v) || v <= floorDb - 0.05f)
+            return false;
+
+        return p.y >= yForDb (v) - 2.0f && p.y <= graph.getBottom();
+    }
+    return false;
+}
+
+//==============================================================================
+// Timer Callback - Main analysis loop
+void SpectrumEditor::timerCallback()
+{
+    initBinState();
+    const double diagnosticStartMs = juce::Time::getMillisecondCounterHiRes();
+    signalMeter.updateValues();
+
+    syncEditorFromParams();
+
+    // Pick up preset files moved, renamed or edited directly in the presets
+    // folder (checked about once per second to keep the render tick cheap).
+    {
+        const double presetNowMs = juce::Time::getMillisecondCounterHiRes();
+        if (presetNowMs - lastPresetFolderCheckMs >= 750.0)
+        {
+            lastPresetFolderCheckMs = presetNowMs;
+            syncCustomPresetsFromDisk();
+        }
+    }
+
+    // The reference menu can toggle the band view; keep the editor in sync.
+    {
+        const bool fromSettings = bool (processor.getUiSetting ("bandViewEnabled", bandViewEnabled));
+        if (fromSettings != bandViewEnabled)
+        {
+            bandViewEnabled = fromSettings;
+            repaint();
+        }
+    }
+
+    const bool useRta = shouldUseRta();
+    if (lastRtaPath != useRta) { resetBandState(); bandSignature = -1; rtaConfigSignature = -1; lastRtaPath = useRta; }
+    prepareRtaIfNeeded();
+
+    const bool hasReference = referenceGraphEnabled && processor.hasLoadedReference();
+    const int h = hold.getSelectedId();
+    const double holdSec = h == 2 ? 1.0 : h == 3 ? 2.0 : h == 4 ? 3.0 : h == 5 ? 10.0 : 1e9;
+    const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+
+    std::array<float, SpectrumProcessor::hop> samples{}, samplesRight{}, samplesRef{}, samplesRefRight{};
+    std::array<float, SpectrumProcessor::hop> samplesRawL{}, samplesRawR{};
+    int processed = 0;
+    bool sameMode = true;
+
+    // 8 hops per 30 Hz tick = 245,760 samples/s, enough for 192 kHz audio.
+    while (processed++ < 8 && processor.popFFT (samples, &samplesRight, &samplesRef, &samplesRefRight,
+                                                &sameMode, &samplesRawL, &samplesRawR))
+    {
+        if (!sameMode) continue;
+
+        if (useRta && !rtaLive.getBandCentersHz().empty())
+        {
+            if (frozen) continue;
+
+            // Feed the filter bank exactly like MeteringClone: raw L/R for the
+            // L+R mode (average of the two envelopes), the selected channel
+            // duplicated for L or R, and the pre-mixed side signal for Side.
+            const int chMode = channel.getSelectedId();
+            const float* rtaL = samplesRawL.data();
+            const float* rtaR = samplesRawR.data();
+            if (chMode == 2)      rtaR = rtaL;                       // L
+            else if (chMode == 3) rtaL = rtaR;                       // R
+            else if (chMode == 5) { rtaL = samples.data(); rtaR = samples.data(); } // Side
+
+            rtaLive.process (rtaL, rtaR, SpectrumProcessor::hop);
+            if (hasReference)
+                rtaReference.process (samplesRef.data(), samplesRef.data(), SpectrumProcessor::hop);
+
+            const auto& vals = rtaLive.getBandLevelsDb();
+            const auto& peaks = rtaLive.getBandPeaksDb();
+            const auto& refVals = rtaReference.getBandLevelsDb();
+            const auto& refPeaks = rtaReference.getBandPeaksDb();
+            const int n = std::min (512, int (vals.size()));
+
+            // RMS curve speed follows TDR Prism's detection timing: Fast
+            // 100 ms, Default 300 ms, Gentle 600 ms, Slow 1 s. Peak + RMS uses
+            // the fast window. Infinite is a running power average over every
+            // hop (integrates the input to infinity), not an exponential one.
+            const int mdSel = mode.getSelectedId();
+            const bool infiniteTiming = mdSel == 7;
+            const float rmsWindowMs = mdSel == 1 ? 1000.0f
+                                    : mdSel == 5 ? 300.0f
+                                    : mdSel == 6 ? 600.0f
+                                    : (mdSel == 2 || mdSel == 4) ? 100.0f
+                                                                 : 0.0f;
+            rmsCurveCoef = 0.0f;
+            if (rmsWindowMs > 0.5f)
+            {
+                const double srNow = juce::jmax (1000.0, processor.getCurrentSampleRate());
+                const float hopSec = float (double (SpectrumProcessor::hop) / srNow);
+                rmsCurveCoef = std::exp (std::log (0.1f) * hopSec / (rmsWindowMs * 0.001f));
+            }
+            if (mdSel != lastRmsMode)
+            {
+                if (mdSel == 7)
+                {
+                    bandInfPower.fill (0.0);
+                    referenceBandInfPower.fill (0.0);
+                    infFrames = 0;
+                }
+                lastRmsMode = mdSel;
+            }
+            auto smoothDb = [this] (float prev, float value) -> float
+            {
+                if (rmsCurveCoef <= 0.0f) return value;
+                const double p = rmsCurveCoef * std::pow (10.0, prev / 10.0)
+                               + (1.0 - rmsCurveCoef) * std::pow (10.0, value / 10.0);
+                return float (10.0 * std::log10 (juce::jmax (1.0e-12, p)));
+            };
+
+            for (int i = 0; i < n; ++i)
+            {
+                bandSmoothed[i] = vals[size_t (i)];
+                bandPower[i] = vals[size_t (i)];
+                bandPeak[i] = i < int (peaks.size()) ? peaks[size_t (i)] : vals[size_t (i)];
+
+                const double pNow = std::pow (10.0, double (vals[size_t (i)]) / 10.0);
+                if (infiniteTiming)
+                {
+                    const double pAvg = (bandInfPower[i] * double (infFrames) + pNow)
+                                      / double (infFrames + 1);
+                    bandRmsCurve[i] = float (10.0 * std::log10 (pAvg + 1.0e-12));
+                    bandInfPower[i] = pAvg;
+                }
+                else
+                {
+                    bandRmsCurve[i] = smoothDb (bandRmsCurve[i], vals[size_t (i)]);
+                }
+
+                if (hasReference && i < int (refVals.size()))
+                {
+                    referenceBandSmoothed[i] = refVals[size_t (i)];
+                    referenceBandPower[i] = i < int (refPeaks.size()) ? refPeaks[size_t (i)] : refVals[size_t (i)];
+                    referenceBandPeak[i] = referenceBandPower[i];
+
+                    const double rNow = std::pow (10.0, double (refVals[size_t (i)]) / 10.0);
+                    if (infiniteTiming)
+                    {
+                        const double rAvg = (referenceBandInfPower[i] * double (infFrames) + rNow)
+                                          / double (infFrames + 1);
+                        referenceBandRmsCurve[i] = float (10.0 * std::log10 (rAvg + 1.0e-12));
+                        referenceBandInfPower[i] = rAvg;
+                    }
+                    else
+                    {
+                        referenceBandRmsCurve[i] = smoothDb (referenceBandRmsCurve[i], refVals[size_t (i)]);
+                    }
+                }
+
+                if (h != 1 && (vals[size_t (i)] >= bandHeld[i] || now > bandHeldUntil[i]))
+                {
+                    bandHeld[i] = vals[size_t (i)];
+                    bandHeldUntil[i] = now + holdSec;
+                }
+            }
+            if (infiniteTiming) ++infFrames;
+            continue;
+        }
+
+        // Legacy FFT processing (non-RTA mode)
+        std::move (history.begin() + SpectrumProcessor::hop, history.end(), history.begin());
+        std::copy (samples.begin(), samples.end(), history.end() - SpectrumProcessor::hop);
+        std::move (historyRight.begin() + SpectrumProcessor::hop, historyRight.end(), historyRight.begin());
+        std::copy (samplesRight.begin(), samplesRight.end(), historyRight.end() - SpectrumProcessor::hop);
+        std::move (historyRef.begin() + SpectrumProcessor::hop, historyRef.end(), historyRef.begin());
+        std::copy (samplesRef.begin(), samplesRef.end(), historyRef.end() - SpectrumProcessor::hop);
+        std::move (historyRefRight.begin() + SpectrumProcessor::hop, historyRefRight.end(), historyRefRight.begin());
+        std::copy (samplesRefRight.begin(), samplesRefRight.end(), historyRefRight.end() - SpectrumProcessor::hop);
+        historySamples = std::min (SpectrumProcessor::size, historySamples + SpectrumProcessor::hop);
+        if (historySamples < SpectrumProcessor::size || frozen) continue;
+
+        std::array<float, SpectrumProcessor::size * 2> d{};
+        std::copy (history.begin(), history.end(), d.begin());
+        window.multiplyWithWindowingTable (d.data(), SpectrumProcessor::size);
+        fft.performFrequencyOnlyForwardTransform (d.data());
+
+        std::array<float, SpectrumProcessor::size * 2> dr{};
+        if (channel.getSelectedId() == 4)
+        {
+            std::copy (historyRight.begin(), historyRight.end(), dr.begin());
+            window.multiplyWithWindowingTable (dr.data(), SpectrumProcessor::size);
+            fft.performFrequencyOnlyForwardTransform (dr.data());
+        }
+
+        std::array<float, SpectrumProcessor::size * 2> refD{}, refR{};
+        if (hasReference)
+        {
+            std::copy (historyRef.begin(), historyRef.end(), refD.begin());
+            window.multiplyWithWindowingTable (refD.data(), SpectrumProcessor::size);
+            fft.performFrequencyOnlyForwardTransform (refD.data());
+            if (channel.getSelectedId() == 4)
+            {
+                std::copy (historyRefRight.begin(), historyRefRight.end(), refR.begin());
+                window.multiplyWithWindowingTable (refR.data(), SpectrumProcessor::size);
+                fft.performFrequencyOnlyForwardTransform (refR.data());
+            }
+        }
+
+        int count, first;
+        float divisions;
+        getBandLayout (count, first, divisions);
+        int sig = detail.getSelectedId() * 10000 + bands.getSelectedId() * 1000 + zoom.getSelectedId() * 100 + count;
+        if (sig != bandSignature) { resetBandState(); bandSignature = sig; }
+
+        double sr = processor.getCurrentSampleRate();
+        const float fftSize = float (SpectrumProcessor::size);
+        const float hop = float (SpectrumProcessor::hop);
+        const float hopSec = hop / sr;
+        const float winGain = 0.5f;
+        const float norm = 2.0f / (fftSize * winGain);
+
+        // RMS modes use a fast attack plus a power-average window:
+        // slow 1 s, default 300 ms, fast 100 ms, gentle 600 ms; infinite uses
+        // a running average over every frame.
+        const int modeId = mode.getSelectedId();
+        const bool fftInfinite = modeId == 7;
+        if (fftInfinite && lastRmsMode != 7)
+        {
+            for (int k = 0; k < kNumBins; ++k)
+            {
+                s_binInfPower[k] = 0.0;
+                s_refBinInfPower[k] = 0.0;
+            }
+            s_binInfFrames = 0;
+        }
+        lastRmsMode = modeId;
+        const float attackMs = modeId == 1 ? 60.0f
+                             : modeId == 5 ? 40.0f
+                             : modeId == 6 ? 50.0f
+                             : modeId == 7 ? 60.0f
+                             : modeId == 2 ? 20.0f
+                                           : 5.0f;
+        static const float releaseMsForRate[10] = { 5000, 1000, 500, 250, 4, 8, 16, 55, 50, 45 };
+        int rateIdx = juce::jlimit (0, 9, rate.getSelectedId() - 1);
+        float releaseMs = releaseMsForRate[rateIdx];
+        const float averagingMs = modeId == 1 ? 1000.0f
+                                : modeId == 5 ? 300.0f
+                                : modeId == 6 ? 600.0f
+                                : modeId == 2 ? 100.0f
+                                              : 0.0f;
+
+        float atkCoef = (float) std::exp (std::log (0.1) * hopSec / (attackMs * 0.001f));
+        float relCoef = (float) std::exp (std::log (0.1) * hopSec / (releaseMs * 0.001f));
+        float avgCoef = 0.0f;
+        if (averagingMs > 0.5f)
+            avgCoef = (float) std::exp (std::log (0.1) * hopSec / (averagingMs * 0.001f));
+
+        float tiltDbPerOct = tiltSlope();
+        const int nBins = kNumBins;
+        const float binWidth = sr / fftSize;
+
+        for (int k = 0; k < nBins; ++k)
+        {
+            float mag = d[size_t (k)] * norm;
+            float db = 20.0f * std::log10 (mag + 1e-9f);
+            float freq = k * binWidth;
+            if (freq > 0.0f && tiltDbPerOct != 0.0f)
+                db += tiltDbPerOct * std::log2 (freq / 1000.0f);
+
+            if (fftInfinite)
+            {
+                const double p = std::pow (10.0, double (db) / 10.0);
+                const double avg = (s_binInfPower[k] * double (s_binInfFrames) + p)
+                                 / double (s_binInfFrames + 1);
+                s_binAveraged[k] = float (10.0 * std::log10 (avg + 1.0e-12));
+                s_binInfPower[k] = avg;
+            }
+            else if (avgCoef > 0.0f)
+                s_binAveraged[k] = avgCoef * s_binAveraged[k] + (1.0f - avgCoef) * db;
+            else
+                s_binAveraged[k] = db;
+
+            float target = s_binAveraged[k];
+            float atkRelCoef = target > s_binSmoothed[k] ? atkCoef : relCoef;
+            s_binSmoothed[k] = atkRelCoef * s_binSmoothed[k] + (1.0f - atkRelCoef) * target;
+
+            if (s_binSmoothed[k] > s_binPeak[k])
+                s_binPeak[k] = s_binSmoothed[k];
+            else
+                s_binPeak[k] -= 0.5f;
+
+            s_binPower[k] = std::max (s_binSmoothed[k], s_binPeak[k]);
+
+            if (h != 1 && (s_binPower[k] >= s_binHeld[k] || now > s_binHeldUntil[k]))
+            {
+                s_binHeld[k] = s_binPower[k];
+                s_binHeldUntil[k] = now + holdSec;
+            }
+
+            if (hasReference)
+            {
+                float rmag = refD[size_t (k)] * norm;
+                float rdb = 20.0f * std::log10 (rmag + 1e-9f);
+                if (freq > 0.0f && tiltDbPerOct != 0.0f)
+                    rdb += tiltDbPerOct * std::log2 (freq / 1000.0f);
+
+                if (fftInfinite)
+                {
+                    const double p = std::pow (10.0, double (rdb) / 10.0);
+                    const double avg = (s_refBinInfPower[k] * double (s_binInfFrames) + p)
+                                     / double (s_binInfFrames + 1);
+                    s_refBinAveraged[k] = float (10.0 * std::log10 (avg + 1.0e-12));
+                    s_refBinInfPower[k] = avg;
+                }
+                else if (avgCoef > 0.0f)
+                    s_refBinAveraged[k] = avgCoef * s_refBinAveraged[k] + (1.0f - avgCoef) * rdb;
+                else
+                    s_refBinAveraged[k] = rdb;
+
+                float rtarget = s_refBinAveraged[k];
+                float rAtkRelCoef = rtarget > s_refBinSmoothed[k] ? atkCoef : relCoef;
+                s_refBinSmoothed[k] = rAtkRelCoef * s_refBinSmoothed[k] + (1.0f - rAtkRelCoef) * rtarget;
+
+                if (s_refBinSmoothed[k] > s_refBinPeak[k])
+                    s_refBinPeak[k] = s_refBinSmoothed[k];
+                else
+                    s_refBinPeak[k] -= 0.5f;
+
+                s_refBinPower[k] = std::max (s_refBinSmoothed[k], s_refBinPeak[k]);
+
+                if (h != 1 && (s_refBinPower[k] >= s_refBinHeld[k] || now > s_refBinHeldUntil[k]))
+                {
+                    s_refBinHeld[k] = s_refBinPower[k];
+                    s_refBinHeldUntil[k] = now + holdSec;
+                }
+            }
+        }
+
+        if (fftInfinite) ++s_binInfFrames;
+
+        for (int i = 0; i < count; ++i)
+        {
+            float low, high;
+            getBandEdges (i, count, first, divisions, low, high);
+            if (low >= sr * 0.5)
+            {
+                bandPeak[i] = -200;
+                bandPower[i] = -200;
+                bandSmoothed[i] = -200;
+                bandAveraged[i] = -200;
+                bandHeld[i] = -200;
+                if (hasReference)
+                {
+                    referenceBandPeak[i] = -200;
+                    referenceBandPower[i] = -200;
+                    referenceBandSmoothed[i] = -200;
+                }
+                continue;
+            }
+
+            int startBin = (int) std::ceil (low / binWidth);
+            int endBin = (int) std::floor (high / binWidth);
+            startBin = juce::jlimit (0, nBins - 1, startBin);
+            endBin = juce::jlimit (0, nBins - 1, endBin);
+
+            double bandPowerSum = 0.0;
+            for (int k = startBin; k <= endBin; ++k)
+                bandPowerSum += std::pow (10.0, s_binPower[k] / 10.0);
+            float db = (bandPowerSum > 0.0) ? float (10.0 * std::log10 (bandPowerSum + 1e-12)) : -200.0f;
+            bandPower[i] = db;
+
+            float bandPeakDb = -200.0f;
+            for (int k = startBin; k <= endBin; ++k)
+                if (s_binPeak[k] > bandPeakDb) bandPeakDb = s_binPeak[k];
+            bandPeak[i] = bandPeakDb;
+
+            double bandSmoothedSum = 0.0;
+            for (int k = startBin; k <= endBin; ++k)
+                bandSmoothedSum += std::pow (10.0, s_binSmoothed[k] / 10.0);
+            bandSmoothed[i] = (bandSmoothedSum > 0.0) ? float (10.0 * std::log10 (bandSmoothedSum + 1e-12)) : -200.0f;
+
+            if (h != 1 && (db >= bandHeld[i] || now > bandHeldUntil[i]))
+            {
+                bandHeld[i] = db;
+                bandHeldUntil[i] = now + holdSec;
+            }
+
+            if (hasReference)
+            {
+                double rBandPowerSum = 0.0;
+                for (int k = startBin; k <= endBin; ++k)
+                    rBandPowerSum += std::pow (10.0, s_refBinPower[k] / 10.0);
+                float rdb = (rBandPowerSum > 0.0) ? float (10.0 * std::log10 (rBandPowerSum + 1e-12)) : -200.0f;
+                referenceBandPower[i] = rdb;
+
+                float rBandPeakDb = -200.0f;
+                for (int k = startBin; k <= endBin; ++k)
+                    if (s_refBinPeak[k] > rBandPeakDb) rBandPeakDb = s_refBinPeak[k];
+                referenceBandPeak[i] = rBandPeakDb;
+
+                double rBandSmoothedSum = 0.0;
+                for (int k = startBin; k <= endBin; ++k)
+                    rBandSmoothedSum += std::pow (10.0, s_refBinSmoothed[k] / 10.0);
+                referenceBandSmoothed[i] = (rBandSmoothedSum > 0.0) ? float (10.0 * std::log10 (rBandSmoothedSum + 1e-12)) : -200.0f;
+            }
+        }
+    }
+
+    diagnosticLastCallbackMs = juce::Time::getMillisecondCounterHiRes() - diagnosticStartMs;
+    diagnosticMaxCallbackMs = std::max (diagnosticMaxCallbackMs, diagnosticLastCallbackMs);
+
+    const int refRev = processor.referenceRevision();
+    if (refRev != lastReferenceRevision)
+    {
+        lastReferenceRevision = refRev;
+        referenceSlots.refresh();
+    }
+
+    repaint();
+}
+
+//==============================================================================
+// Bubble / Preset handling
+void SpectrumEditor::addBubble()
+{
+    if (! canEditBubblesNow())
+    {
+        status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"),
+                        juce::dontSendNotification);
+        return;
+    }
+    checkpointBubbles();
+    const auto name = newBubbleElement();
+    bubbles.push_back ({genre.getText(), name, name, 1000.0f, -30.0f, 0.5f, 0});
+    saveBubbles();
+    repaint();
+}
+
+void SpectrumEditor::mouseMove (const juce::MouseEvent& e)
+{
+    int hover = -1;
+    bool onEdge = false;
+    int edge = 0;
+
+    if (canEditBubblesNow() && graph.contains (e.position))
+    {
+        const int edgeHit = bubbleEdgeAt (e.position, edge);
+        if (edgeHit >= 0)
+        {
+            hover = edgeHit;
+            onEdge = true;
+        }
+        else
+        {
+            hover = bubbleAt (e.position);
+        }
+    }
+
+    if (onEdge)
+        setMouseCursor (edge <= 2 ? juce::MouseCursor::LeftRightResizeCursor
+                                  : juce::MouseCursor::UpDownResizeCursor);
+    else if (hover >= 0)
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+    else
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+
+    if (hover != hoverBubble)
+    {
+        hoverBubble = hover;
+        repaint();
+    }
+}
+
+void SpectrumEditor::mouseExit (const juce::MouseEvent&)
+{
+    // Do not cancel an active resize just because the pointer left the editor.
+    if (resizingBubble < 0)
+    {
+        if (hoverBubble >= 0)
+        {
+            hoverBubble = -1;
+            repaint();
+        }
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+    }
+}
+
+void SpectrumEditor::mouseDown (const juce::MouseEvent& e)
+{
+    dragRecorded = false;
+    inspecting = false;
+    dragging = -1;
+    panPending = false;
+    panningGraph = false;
+
+    // Brush mode takes over the plot: left-drag draws, right-click opens the
+    // brush menu (tool, colour, erase) instead of the bubble menu.
+    if (brushEnabled && graph.contains (e.position))
+    {
+        if (e.mods.isRightButtonDown())
+        {
+            showBrushMenu();
+            return;
+        }
+
+        beginStroke (e.position, e.mods.isShiftDown());
+        return;
+    }
+
+    // Right-click on a bubble deletes it; elsewhere in the graph it opens a
+    // small context menu (create bubble here / graph colour / reset zoom).
+    if (e.mods.isRightButtonDown())
+    {
+        const int hit = bubbleAt (e.position);
+        if (hit >= 0)
+        {
+            if (! canEditBubblesNow())
+            {
+                status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"),
+                                juce::dontSendNotification);
+                return;
+            }
+            checkpointBubbles();
+            bubbles.erase (bubbles.begin() + hit);
+            saveBubbles();
+            status.setText ("Burbuja eliminada", juce::dontSendNotification);
+            repaint();
+            return;
+        }
+
+        if (graph.contains (e.position))
+        {
+            const auto pos = e.position;
+            juce::PopupMenu menu;
+            menu.addItem (1, scUtf8 ("Restablecer zoom del grafico"),
+                          graphZoomLo > 0.0 && graphZoomHi > graphZoomLo);
+            menu.addItem (2, scUtf8 ("Crear burbuja aqui"), canEditBubblesNow());
+            menu.addSeparator();
+            juce::PopupMenu bubbleFilter;
+            const auto elements = buildBubbleFilterMenu (bubbleFilter);
+            menu.addSubMenu (scUtf8 ("Burbujas visibles"), bubbleFilter);
+            menu.addItem (3, scUtf8 ("Color del grafico de referencia..."));
+
+            juce::Component::SafePointer<SpectrumEditor> safe (this);
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                                [safe, pos, elements] (int result)
+            {
+                if (safe == nullptr || result == 0)
+                    return;
+                if (result >= 30000)
+                {
+                    if (result == 30000)
+                        safe->setBubbleViewElement ({});
+                    else if (juce::isPositiveAndBelow (result - 30001, elements.size()))
+                        safe->setBubbleViewElement (elements[result - 30001]);
+                    safe->repaint();
+                    return;
+                }
+                if (result == 1)
+                    safe->resetGraphZoom();
+                else if (result == 2 && safe->canEditBubblesNow())
+                {
+                    const float hz = safe->hzForX (pos.x);
+                    const float y = juce::jlimit (0.0f, 1.0f,
+                                                  (safe->graph.getBottom() - pos.y)
+                                                      / safe->graph.getHeight());
+                    const float db = safe->topDb() - safe->rangeDb() + y * safe->rangeDb()
+                                   - float (safe->displayGain.getValue());
+                    safe->checkpointBubbles();
+                    const auto name = safe->newBubbleElement();
+                    safe->bubbles.push_back ({ safe->genre.getText(), name, name,
+                                               hz, db, 0.5f, 0 });
+                    safe->saveBubbles();
+                }
+                else if (result == 3)
+                    safe->showGraphColourMenu();
+
+                safe->repaint();
+            });
+        }
+        return;
+    }
+
+    // Edge grips take precedence over moving the bubble. They only exist while
+    // the current preset can be edited, so locked presets behave as before.
+    resizingBubble = -1;
+    resizeEdge = 0;
+    if (canEditBubblesNow())
+    {
+        int edge = 0;
+        const int edgeHit = bubbleEdgeAt (e.position, edge);
+        if (edgeHit >= 0)
+        {
+            resizingBubble = edgeHit;
+            resizeEdge = edge;
+            hoverBubble = edgeHit;
+            repaint();
+            return;
+        }
+    }
+
+    dragging = bubbleAt (e.position);
+
+    if (dragging < 0 && graph.contains (e.position))
+    {
+        inspecting = true;
+        inspectPoint = e.position;
+
+        // A plain click inspects; dragging the empty graph pans the zoomed
+        // frequency axis. This works as soon as the user zooms in, no need to
+        // zoom back out first.
+        if (graphZoomLo > 0.0 && graphZoomHi > graphZoomLo)
+        {
+            panPending = true;
+            panStartX = e.position.x;
+            panLastX = e.position.x;
+        }
+
+        repaint();
+    }
+}
+
+void SpectrumEditor::mouseDrag (const juce::MouseEvent& e)
+{
+    if (drawingStroke)
+    {
+        extendStroke (e.position);
+        return;
+    }
+
+    if (resizingBubble >= 0)
+    {
+        if (! canEditBubblesNow()
+            || ! juce::isPositiveAndBelow (resizingBubble, int (bubbles.size())))
+        {
+            resizingBubble = -1;
+            resizeEdge = 0;
+            return;
+        }
+
+        if (! dragRecorded) { checkpointBubbles(); dragRecorded = true; }
+
+        auto& b = bubbles[size_t (resizingBubble)];
+        if (resizeEdge == 1 || resizeEdge == 2)
+        {
+            // Horizontal edges follow the pointer and keep the centre fixed.
+            const float edgeHz = hzForX (e.position.x);
+            if (edgeHz > 0.0f && b.hz > 0.0f)
+            {
+                const float span = 2.0f * std::abs (std::log2 (edgeHz / b.hz));
+                b.widthOct = juce::jlimit (0.05f, 4.0f, span);
+            }
+        }
+        else if (resizeEdge == 3 || resizeEdge == 4)
+        {
+            // Vertical edges store the span in dB so it follows the level axis.
+            const float y = juce::jlimit (0.0f, 1.0f,
+                                          (graph.getBottom() - e.position.y) / graph.getHeight());
+            const float pointerDb = topDb() - rangeDb() + y * rangeDb()
+                                  - float (displayGain.getValue());
+            b.heightDb = juce::jlimit (1.0f, 60.0f, 2.0f * std::abs (pointerDb - b.db));
+        }
+
+        saveBubbles();
+        repaint();
+        return;
+    }
+
+    if (dragging < 0)
+    {
+        if (panPending)
+        {
+            if (! panningGraph && std::abs (e.position.x - panStartX) > 4.0f)
+                panningGraph = true;
+
+            if (panningGraph)
+            {
+                inspecting = false;
+                panGraphByPixels (e.position.x - panLastX);
+                panLastX = e.position.x;
+                repaint();
+                return;
+            }
+        }
+
+        if (inspecting) { inspectPoint = e.position; repaint(); }
+        return;
+    }
+
+    if (! canEditBubblesNow())
+        return;
+
+    if (!dragRecorded) { checkpointBubbles(); dragRecorded = true; }
+
+    auto& b = bubbles[size_t (dragging)];
+    float y = juce::jlimit (0.0f, 1.0f, (graph.getBottom() - e.position.y) / graph.getHeight());
+    b.hz = hzForX (e.position.x);
+    b.db = topDb() - rangeDb() + y * rangeDb() - float (displayGain.getValue());
+    saveBubbles();
+    repaint();
+}
+
+void SpectrumEditor::mouseUp (const juce::MouseEvent&)
+{
+    if (drawingStroke)
+    {
+        endStroke();
+        return;
+    }
+
+    dragging = -1;
+    resizingBubble = -1;
+    resizeEdge = 0;
+    dragRecorded = false;
+    inspecting = false;
+    panPending = false;
+    panningGraph = false;
+    repaint();
+}
+
+void SpectrumEditor::mouseWheelMove (const juce::MouseEvent& e,
+                                     const juce::MouseWheelDetails& wheel)
+{
+    // Wheel over a bubble widens or narrows its frequency span. Ctrl/Shift are
+    // reserved for the graph (reset / pan), so they never resize a bubble.
+    const bool graphModifier = e.mods.isCtrlDown() || e.mods.isCommandDown()
+                            || e.mods.isShiftDown();
+    const int hit = (graphModifier || brushEnabled) ? -1 : bubbleAt (e.position);
+    if (hit >= 0)
+    {
+        if (! canEditBubblesNow())
+        {
+            status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"),
+                            juce::dontSendNotification);
+            return;
+        }
+        checkpointBubbles();
+        auto& b = bubbles[(size_t) hit];
+        const float step = (wheel.deltaY >= 0.0f ? 1.0f : -1.0f) * 0.1f;
+        b.widthOct = juce::jlimit (0.05f, 4.0f, b.widthOct + step);
+        saveBubbles();
+        status.setText ("Ancho de burbuja: " + juce::String (b.widthOct, 2) + " octavas",
+                        juce::dontSendNotification);
+        repaint();
+        return;
+    }
+
+    // Wheel over the spectrum graph zooms the frequency axis around the
+    // pointer. Shift, a horizontal trackpad wheel or a drag on the empty graph
+    // pans when zoomed; Ctrl resets.
+    if (graph.contains (e.position))
+    {
+        if (e.mods.isCtrlDown() || e.mods.isCommandDown())
+        {
+            resetGraphZoom();
+        }
+        else if (e.mods.isShiftDown() || std::abs (wheel.deltaX) > std::abs (wheel.deltaY))
+        {
+            if (std::abs (wheel.deltaX) > std::abs (wheel.deltaY) * 0.5f)
+                panGraphByPixels (-wheel.deltaX * graph.getWidth() * 2.0f);
+            else
+                panGraphZoom (wheel.deltaY >= 0.0f ? -1 : 1);
+        }
+        else
+        {
+            zoomGraphAt (wheel.deltaY >= 0.0f ? 0.82f : 1.22f, e.position.x);
+        }
+
+        repaint();
+        return;
+    }
+
+    juce::Component::mouseWheelMove (e, wheel);
+}
+
+void SpectrumEditor::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (! graph.contains (e.position)) return;
+
+    // Double-clicking while the brush is on would otherwise create a bubble in
+    // the middle of a drawing; the brush owns the plot until it is switched off.
+    if (brushEnabled) return;
+
+    // Double-click on an existing label edits its name and frequency span.
+    if (const int hit = bubbleAt (e.position); hit >= 0)
+    {
+        promptBubbleEdit (hit);
+        return;
+    }
+
+    // Anywhere else inside the graph creates a new bubble. The old build only
+    // reacted over the body of a drawn bar, which made the feature feel gone.
+    if (! canEditBubblesNow())
+    {
+        status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"),
+                        juce::dontSendNotification);
+        return;
+    }
+
+    const float hz = hzForX (e.position.x);
+    const float y = juce::jlimit (0.0f, 1.0f, (graph.getBottom() - e.position.y) / graph.getHeight());
+    const float db = topDb() - rangeDb() + y * rangeDb() - float (displayGain.getValue());
+
+    checkpointBubbles();
+    const auto name = newBubbleElement();
+    bubbles.push_back ({ genre.getText(), name, name, hz, db, 0.5f, 0 });
+    saveBubbles();
+    status.setText ("Burbuja creada: " + juce::String (int (std::round (hz))) + " Hz, "
+                    + juce::String (db, 1) + " dB", juce::dontSendNotification);
+    repaint();
+}
+
+bool SpectrumEditor::keyPressed (const juce::KeyPress& k)
+{
+    // Digits 1-9 and 0 isolate one of the ten fixed bands while the editor has
+    // keyboard focus. Escape leaves solo mode, then exits the graph view.
+    if (auto* focused = juce::Component::getCurrentlyFocusedComponent())
+        if (isParentOf (focused) && dynamic_cast<juce::TextEditor*> (focused) != nullptr)
+            return false;
+
+    const auto mods = k.getModifiers();
+    if (! mods.isCommandDown() && ! mods.isCtrlDown() && ! mods.isAltDown())
+    {
+        if (k.getKeyCode() == 'B')
+        {
+            setBrushEnabled (! brushEnabled);
+            return true;
+        }
+
+        const int code = k.getKeyCode();
+        int index = -1;
+
+        if (code >= '1' && code <= '9')
+            index = code - '1';
+        else if (code == '0')
+            index = 9;
+        else if (code >= juce::KeyPress::numberPad1 && code <= juce::KeyPress::numberPad9)
+            index = code - juce::KeyPress::numberPad1;
+        else if (code == juce::KeyPress::numberPad0)
+            index = 9;
+
+        if (index >= 0)
+        {
+            setSoloBand (index, true);
+            return true;
+        }
+    }
+
+    if (k == juce::KeyPress::escapeKey)
+    {
+        if (processor.bandAuditionMode() != 0)
+        {
+            setSoloBand (-1, false);
+            return true;
+        }
+        if (brushEnabled)
+        {
+            setBrushEnabled (false);
+            return true;
+        }
+        if (graphView)
+        {
+            setGraphView (false);
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void SpectrumEditor::visibilityChanged()
+{
+    if (isVisible())
+        grabKeyboardFocus();
+}
+
+void SpectrumEditor::updateUndoButtons()
+{
+    undoButton.setEnabled (!undoHistory.empty());
+    redoButton.setEnabled (!redoHistory.empty());
+}
+
+void SpectrumEditor::checkpointBubbles()
+{
+    if (undoHistory.size() >= 100) undoHistory.erase (undoHistory.begin());
+    undoHistory.push_back (bubbles);
+    redoHistory.clear();
+    updateUndoButtons();
+}
+
+void SpectrumEditor::undoBubbles()
+{
+    if (undoHistory.empty()) return;
+    if (! canEditSavedPreset())
+    {
+        status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"),
+                        juce::dontSendNotification);
+        return;
+    }
+    redoHistory.push_back (bubbles);
+    bubbles = std::move (undoHistory.back());
+    undoHistory.pop_back();
+    dragging = -1;
+    saveBubbles();
+    updateUndoButtons();
+    repaint();
+}
+
+void SpectrumEditor::redoBubbles()
+{
+    if (redoHistory.empty()) return;
+    if (! canEditSavedPreset())
+    {
+        status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"),
+                        juce::dontSendNotification);
+        return;
+    }
+    undoHistory.push_back (bubbles);
+    bubbles = std::move (redoHistory.back());
+    redoHistory.pop_back();
+    dragging = -1;
+    saveBubbles();
+    updateUndoButtons();
+    repaint();
+}
+
+void SpectrumEditor::saveBubbles()
+{
+    // Preserve the Stroke children: bubbles and brush marks share the same
+    // Preset tree and are saved independently.
+    for (int i = processor.preset.getNumChildren(); --i >= 0;)
+        if (processor.preset.getChild (i).hasType ("Bubble"))
+            processor.preset.removeChild (i, nullptr);
+
+    for (auto& b : bubbles)
+    {
+        juce::ValueTree n ("Bubble");
+        n.setProperty ("genre", b.genre, nullptr);
+        n.setProperty ("element", b.element, nullptr);
+        n.setProperty ("name", b.name, nullptr);
+        n.setProperty ("hz", b.hz, nullptr);
+        n.setProperty ("db", b.db, nullptr);
+        n.setProperty ("widthOct", b.widthOct, nullptr);
+        n.setProperty ("colour", int (b.colour), nullptr);
+        n.setProperty ("heightDb", b.heightDb, nullptr);
+        processor.preset.addChild (n, -1, nullptr);
+    }
+}
+
+void SpectrumEditor::loadBubbles()
+{
+    bubbles.clear();
+    for (auto n : processor.preset)
+    {
+        if (! n.hasType ("Bubble"))
+            continue;
+
+        const float stored = n.hasProperty ("widthOct") ? float (n["widthOct"]) : 0.5f;
+        const float width = juce::jlimit (0.05f, 4.0f, stored > 0.0f ? stored : 0.5f);
+        // Older presets do not store heightDb: 0 keeps the historical 34 px
+        // label, so their layout is unchanged.
+        const float storedHeight = n.hasProperty ("heightDb") ? float (n["heightDb"]) : 0.0f;
+        const float heightDb = storedHeight > 0.0f ? juce::jlimit (0.0f, 60.0f, storedHeight)
+                                                  : 0.0f;
+        const auto name = n["name"].toString();
+        auto elementName = n["element"].toString().trim();
+        if (elementName.isEmpty())
+            elementName = bubbleElementName (name);
+        bubbles.push_back ({n["genre"].toString(), elementName, name,
+                            float (n["hz"]), float (n["db"]), width,
+                            juce::uint32 (int (n.getProperty ("colour", 0))),
+                            heightDb});
+    }
+}
+
+void SpectrumEditor::reportPresetResult (const juce::Result& result)
+{
+    if (result.failed())
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Presets personales", result.getErrorMessage());
+}
+
+void SpectrumEditor::refreshCustomPresets (int selection)
+{
+    songs.clear (juce::dontSendNotification);
+    songs.addItem ("Sin preset", 1);
+    for (int i = 0; i < int (songPresets.size()); ++i)
+    {
+        const auto& sp = songPresets[size_t (i)];
+        songs.addItem (sp.name + (sp.genre.isNotEmpty() ? "  [" + sp.genre + "]" : juce::String()),
+                       i + 2);
+    }
+    for (int i = 0; i < customPresets.size(); ++i)
+    {
+        const auto star = customPresets.isFavoriteAt (i)
+                        ? juce::String::fromUTF8 ("\xE2\x98\x85 ")
+                        : juce::String();
+        songs.addItem (star + customPresets.get (i)["name"].toString()
+                            + "  [" + customPresets.genreAt (i) + "]",
+                       10000 + i);
+    }
+    if (songs.indexOfItemId (selection) >= 0)
+        songs.setSelectedId (selection, juce::dontSendNotification);
+    else if (songs.indexOfItemId (songs.getSelectedId()) < 0)
+        songs.setSelectedId (1, juce::dontSendNotification);
+    updateFavoriteButton();
+}
+
+void SpectrumEditor::syncCustomPresetsFromDisk()
+{
+    // Built-in songs live in Presets\Canciones integradas and can be moved
+    // between genre folders from Explorer just like personal presets.
+    syncBuiltinPresetFiles();
+
+    const int oldId = songs.getSelectedId();
+    juce::String selectedName;
+    if (oldId >= 10000 && juce::isPositiveAndBelow (oldId - 10000, customPresets.size()))
+        selectedName = customPresets.get (oldId - 10000).getProperty ("name").toString();
+
+    if (! customLibraryReady)
+    {
+        const auto result = customPresets.load();
+        if (result.failed())
+            return;
+        customLibraryReady = true;
+        refreshCustomPresets (oldId);
+        repaint();
+        return;
+    }
+
+    if (! customPresets.refreshIfChanged())
+        return;
+
+    // The folder changed on disk (files moved between genre folders, edited,
+    // added or removed). Keep the selected preset pointing at the same entry
+    // by name instead of relying on its old index.
+    int newId = oldId;
+    if (oldId >= 10000)
+    {
+        const int found = selectedName.isNotEmpty() ? customPresets.indexOfName (selectedName) : -1;
+        newId = found >= 0 ? 10000 + found : 1;
+    }
+    refreshCustomPresets (newId);
+    if (newId != oldId)
+        processor.setUiSetting ("songs", newId);
+    repaint();
+}
+
+namespace
+{
+    juce::String computeFolderSignature (const juce::File& dir, const juce::String& extension)
+    {
+        struct Item { juce::String path; juce::int64 size = 0; juce::int64 mtime = 0; };
+        std::vector<Item> items;
+
+        auto collect = [&items, &extension] (const juce::File& d)
+        {
+            const auto files = d.findChildFiles (juce::File::findFiles, false,
+                                                 juce::String ("*") + extension);
+            for (const auto& f : files)
+            {
+                if (f.isHidden() || f.getFileName().startsWith ("."))
+                    continue;
+                items.push_back ({ f.getFullPathName(), f.getSize(),
+                                   f.getLastModificationTime().toMilliseconds() });
+            }
+        };
+
+        if (dir.isDirectory())
+        {
+            collect (dir);
+            for (const auto& sub : dir.findChildFiles (juce::File::findDirectories, false))
+                if (! sub.isHidden() && ! sub.getFileName().startsWith ("."))
+                    collect (sub);
+        }
+
+        std::sort (items.begin(), items.end(), [] (const Item& a, const Item& b)
+        {
+            return a.path.compareIgnoreCase (b.path) < 0;
+        });
+
+        juce::String out;
+        for (const auto& i : items)
+            out << i.path << '|' << i.size << '|' << i.mtime << '\n';
+        return out;
+    }
+
+    juce::File uniquePresetFile (const juce::File& dir, const juce::String& baseName,
+                                 const juce::File& except = {})
+    {
+        const auto cleanBase = baseName.isEmpty() ? juce::String ("Preset") : baseName;
+        for (int n = 1; n < 100000; ++n)
+        {
+            const auto suffix = n == 1 ? juce::String() : " (" + juce::String (n) + ")";
+            const auto candidate = dir.getChildFile (cleanBase + suffix + CustomPresets::presetExtension);
+            if (candidate == except || ! candidate.exists())
+                return candidate;
+        }
+        return dir.getChildFile (cleanBase + " (" + juce::String (juce::Time::currentTimeMillis())
+                                 + ")" + CustomPresets::presetExtension);
+    }
+
+    bool writePresetTree (const juce::File& target, const juce::ValueTree& preset)
+    {
+        if (target.getParentDirectory().createDirectory().failed())
+            return false;
+        auto xml = preset.createXml();
+        if (xml == nullptr)
+            return false;
+        return target.replaceWithText (xml->toString());
+    }
+}
+
+juce::File SpectrumEditor::builtinPresetsFolder() const
+{
+    return customPresets.getBuiltinFolder();
+}
+
+juce::ValueTree SpectrumEditor::makeBuiltinPresetFile (const SongPreset& song, int index,
+                                                       const juce::String& genre,
+                                                       const juce::String& artist)
+{
+    const auto cleanGenre = CustomPresets::normalizeGenre (genre);
+    juce::ValueTree v ("UserPreset");
+    v.setProperty ("name", song.name, nullptr);
+    v.setProperty ("artist", CustomPresets::normalizeArtist (artist), nullptr);
+    v.setProperty ("genre", cleanGenre, nullptr);
+    v.setProperty ("favorite", false, nullptr);
+    v.setProperty ("order", index, nullptr);
+    v.setProperty ("builtin", true, nullptr);
+    v.setProperty ("builtinIndex", index, nullptr);
+    v.setProperty ("builtinType", song.type, nullptr);
+
+    juce::ValueTree content ("PresetContent");
+    content.setProperty ("builtin", true, nullptr);
+    content.setProperty ("builtinType", song.type, nullptr);
+    content.setProperty ("baseSong", 1, nullptr);
+    content.setProperty ("bubbleGain", 0.0, nullptr);
+    content.setProperty ("genre", 1, nullptr);
+    content.setProperty ("element", 1, nullptr);
+    content.setProperty ("anchor", 3, nullptr);
+    // The archived marks below keep the original transcribed Reffrey levels.
+    // The projection onto Ultimate Reference's RTA scale is applied when the
+    // built-in reference is drawn, so the original source data stays intact.
+    content.setProperty ("referenceSource", "Reffrey", nullptr);
+    content.setProperty ("anchorHz", 1000.0, nullptr);
+    content.setProperty ("reffreySuggestedCompensationDbPerOct", 4.5, nullptr);
+    content.setProperty ("reffreyAdaptDefault", kPresetAdaptDefault, nullptr);
+
+    juce::ValueTree preset ("Preset");
+    for (const auto& m : song.marks)
+    {
+        const auto low = juce::jmax (1.0f, m.low);
+        const auto high = juce::jmax (low, m.high);
+        const double hz = std::sqrt (double (low) * double (high));
+        const float widthOct = juce::jlimit (0.05f, 4.0f,
+                                             float (std::log2 (double (high) / double (low))));
+        juce::ValueTree b ("Bubble");
+        b.setProperty ("genre", "General", nullptr);
+        b.setProperty ("element", markElementName (m), nullptr);
+        b.setProperty ("name", m.name, nullptr);
+        b.setProperty ("hz", hz, nullptr);
+        b.setProperty ("db", double (m.db), nullptr);
+        b.setProperty ("widthOct", double (widthOct), nullptr);
+        b.setProperty ("colour", 0, nullptr);
+        b.setProperty ("heightDb", 0.0, nullptr);
+        b.setProperty ("lowHz", double (m.low), nullptr);
+        b.setProperty ("highHz", double (m.high), nullptr);
+        preset.addChild (b, -1, nullptr);
+    }
+    content.addChild (preset, -1, nullptr);
+    v.addChild (content, -1, nullptr);
+    return v;
+}
+
+void SpectrumEditor::syncBuiltinPresetFiles (bool forceRescan)
+{
+    if (songPresets.empty())
+        return;
+
+    const auto root = builtinPresetsFolder();
+    root.createDirectory();
+
+    const auto sig = computeFolderSignature (root, CustomPresets::presetExtension);
+    if (! forceRescan && sig == builtinPresetSignature)
+        return;
+    builtinPresetSignature = sig;
+
+    struct FoundBuiltin { juce::File file; juce::String genre; int index = -1; };
+    std::vector<FoundBuiltin> found;
+    auto scanDir = [&found, this] (const juce::File& dir, const juce::String& genre)
+    {
+        for (const auto& f : dir.findChildFiles (juce::File::findFiles, false,
+                                                 juce::String ("*") + CustomPresets::presetExtension))
+        {
+            if (f.isHidden() || f.getFileName().startsWith ("."))
+                continue;
+            auto xml = juce::XmlDocument::parse (f);
+            if (xml == nullptr || ! xml->hasTagName ("UserPreset"))
+                continue;
+            auto v = juce::ValueTree::fromXml (*xml);
+            if (! v.isValid() || ! v.hasType ("UserPreset"))
+                continue;
+            if (! bool (v.getProperty ("builtin", false)) && ! v.hasProperty ("builtinIndex"))
+                continue;
+            const int idx = int (v.getProperty ("builtinIndex", -1));
+            if (juce::isPositiveAndBelow (idx, int (songPresets.size())))
+                found.push_back ({ f, CustomPresets::normalizeGenre (genre), idx });
+        }
+    };
+
+    scanDir (root, {});
+    for (const auto& sub : root.findChildFiles (juce::File::findDirectories, false))
+    {
+        if (sub.isHidden() || sub.getFileName().startsWith ("."))
+            continue;
+        scanDir (sub, sub.getFileName());
+    }
+
+    std::sort (found.begin(), found.end(), [] (const FoundBuiltin& a, const FoundBuiltin& b)
+    {
+        return a.file.getFullPathName().compareIgnoreCase (b.file.getFullPathName()) < 0;
+    });
+
+    // One file per built-in; if duplicate copies exist prefer the one in the
+    // folder matching the song's current genre.
+    std::vector<int> chosen (songPresets.size(), -1);
+    for (int k = 0; k < int (found.size()); ++k)
+    {
+        const int idx = found[(size_t) k].index;
+        if (chosen[(size_t) idx] < 0)
+        {
+            chosen[(size_t) idx] = k;
+            continue;
+        }
+        const auto currentGenre = CustomPresets::normalizeGenre (songPresets[(size_t) idx].genre);
+        const auto& previous = found[(size_t) chosen[(size_t) idx]];
+        if (found[(size_t) k].genre == currentGenre && previous.genre != currentGenre)
+            chosen[(size_t) idx] = k;
+    }
+
+    bool changed = false;
+    for (int i = 0; i < int (songPresets.size()); ++i)
+    {
+        auto& song = songPresets[(size_t) i];
+        if (juce::isPositiveAndBelow (chosen[(size_t) i], int (found.size())))
+        {
+            const auto& item = found[(size_t) chosen[(size_t) i]];
+            if (song.genre != item.genre)
+            {
+                song.genre = item.genre;
+                processor.setUiSetting (juce::Identifier ("songGenre" + juce::String (i)), song.genre);
+                changed = true;
+            }
+            continue;
+        }
+
+        const auto genre = CustomPresets::normalizeGenre (song.genre);
+        const auto dir = root.getChildFile (genre);
+        if (dir.createDirectory().failed())
+            continue;
+        const auto target = uniquePresetFile (dir, CustomPresets::sanitizeFileName (song.name));
+        const auto tree = makeBuiltinPresetFile (song, i, genre, "Integrada");
+        if (writePresetTree (target, tree))
+            changed = true;
+    }
+
+    // Short readme next to the folders (not part of the library itself).
+    const auto readme = customPresets.getFolder().getChildFile ("LEEME.txt");
+    const juce::String readmeText = scUtf8 (
+        "ULTIMATE REFERENCE - CARPETA LOCAL DE PRESETS\n"
+        "==========================================\n\n"
+        "Cada preset es un archivo .scpreset. La carpeta que lo contiene define\n"
+        "su genero:\n"
+        "  Presets\\<Genero>\\Mi preset.scpreset  -> genero \"<Genero>\"\n"
+        "Mover el archivo a otra carpeta de genero lo recategoriza automaticamente\n"
+        "(tanto presets personales como canciones integradas).\n\n"
+        "Las carpetas de genero de la raiz de Presets son tus presets personales.\n"
+        "La carpeta \"Canciones integradas\" contiene los presets de canciones que\n"
+        "vienen con el plugin, tambien organizados por genero; se pueden abrir,\n"
+        "copiar o mover igual que los personales.\n\n"
+        "Referencias Reffrey: los archivos integrados guardan los niveles originales\n"
+        "transcritos de las capturas. El plugin los adapta solo al dibujarlos en la\n"
+        "escala del RTA de Ultimate Reference (compensacion de pendiente anclada en\n"
+        "1 kHz; por defecto +4,5 dB/oct, ajustable en \"Refs Reffrey\"). Esto no cambia\n"
+        "la medicion ni el audio.\n\n"
+        "Tambien puedes abrir esta carpeta desde el plugin: boton \"...\" del\n"
+        "preset > \"Abrir carpeta de presets (todos)\" o \"Abrir carpeta de canciones\n"
+        "integradas\".\n\n"
+        "No borres .migrated_from_xml: evita reimportar el antiguo UserPresets.xml.\n");
+    if (! readme.existsAsFile() || readme.loadFileAsString() != readmeText)
+        readme.replaceWithText (readmeText);
+
+    builtinPresetSignature = computeFolderSignature (root, CustomPresets::presetExtension);
+    if (changed)
+    {
+        refreshCustomPresets (songs.getSelectedId());
+        repaint();
+    }
+}
+
+void SpectrumEditor::setBuiltinSongGenre (int songIndex, const juce::String& genre)
+{
+    if (! juce::isPositiveAndBelow (songIndex, int (songPresets.size())))
+        return;
+
+    syncBuiltinPresetFiles();
+
+    const auto newGenre = CustomPresets::normalizeGenre (genre);
+    const auto oldGenre = CustomPresets::normalizeGenre (songPresets[(size_t) songIndex].genre);
+    const auto root = builtinPresetsFolder();
+
+    // Locate the exported file for this built-in, preferring the folder that
+    // matches its current genre if there are duplicated copies.
+    juce::File current;
+    auto consider = [&current] (const juce::File& candidate, bool preferred)
+    {
+        if (candidate.existsAsFile() && (preferred || ! current.existsAsFile()))
+            current = candidate;
+    };
+    auto scan = [&] (const juce::File& dir, const juce::String& folderGenre)
+    {
+        const bool preferred = CustomPresets::normalizeGenre (folderGenre) == oldGenre;
+        for (const auto& f : dir.findChildFiles (juce::File::findFiles, false,
+                                                 juce::String ("*") + CustomPresets::presetExtension))
+        {
+            if (f.isHidden() || f.getFileName().startsWith ("."))
+                continue;
+            auto xml = juce::XmlDocument::parse (f);
+            if (xml == nullptr || ! xml->hasTagName ("UserPreset"))
+                continue;
+            auto v = juce::ValueTree::fromXml (*xml);
+            if (v.isValid() && int (v.getProperty ("builtinIndex", -1)) == songIndex)
+                consider (f, preferred);
+        }
+    };
+    scan (root, {});
+    for (const auto& sub : root.findChildFiles (juce::File::findDirectories, false))
+    {
+        if (sub.isHidden() || sub.getFileName().startsWith ("."))
+            continue;
+        scan (sub, sub.getFileName());
+    }
+
+    const auto newDir = root.getChildFile (newGenre);
+    if (newDir.createDirectory().failed())
+        return;
+
+    juce::File target = current.existsAsFile()
+                            ? newDir.getChildFile (current.getFileName())
+                            : uniquePresetFile (newDir, CustomPresets::sanitizeFileName (songPresets[(size_t) songIndex].name));
+    if (target != current && target.existsAsFile())
+        target = uniquePresetFile (newDir, target.getFileNameWithoutExtension());
+
+    if (current.existsAsFile())
+    {
+        auto xml = juce::XmlDocument::parse (current);
+        auto v = xml != nullptr ? juce::ValueTree::fromXml (*xml) : juce::ValueTree();
+        if (v.isValid() && v.hasType ("UserPreset"))
+        {
+            v.setProperty ("genre", newGenre, nullptr);
+            if (target == current)
+            {
+                writePresetTree (current, v);
+            }
+            else if (! writePresetTree (target, v) || ! current.deleteFile())
+            {
+                if (target != current) target.deleteFile();
+                return;
+            }
+        }
+        else if (target != current)
+        {
+            if (! current.moveFileTo (target))
+                return;
+        }
+    }
+    else
+    {
+        const auto tree = makeBuiltinPresetFile (songPresets[(size_t) songIndex], songIndex,
+                                                 newGenre, "Integrada");
+        writePresetTree (target, tree);
+    }
+
+    songPresets[(size_t) songIndex].genre = newGenre;
+    processor.setUiSetting (juce::Identifier ("songGenre" + juce::String (songIndex)), newGenre);
+    syncBuiltinPresetFiles (true);
+    refreshCustomPresets (songs.getSelectedId());
+    repaint();
+}
+
+// Builds the folder-style drop-down: favourites first, then one submenu per
+// genre, plus the built-in song presets. Item IDs match the flat combo list so
+// the selection and the previous/next buttons stay in sync.
+void SpectrumEditor::buildPresetFolderMenu (juce::PopupMenu& menu)
+{
+    // Refresh from disk right before building the folders so moving a preset
+    // file to another genre folder is reflected immediately.
+    syncCustomPresetsFromDisk();
+    const int selected = songs.getSelectedId();
+
+    auto addEntry = [&] (juce::PopupMenu& target, int id, const juce::String& text, bool favourite)
+    {
+        const auto prefix = favourite ? juce::String::fromUTF8 ("\xE2\x98\x85 ") : juce::String();
+        target.addItem (id, prefix + text, true, id == selected);
+    };
+
+    if (customPresets.size() > 0)
+    {
+        menu.addSectionHeader (scUtf8 ("Mis presets"));
+        juce::PopupMenu favourites;
+        int count = 0;
+        for (int i = 0; i < customPresets.size(); ++i)
+            if (customPresets.isFavoriteAt (i))
+            {
+                addEntry (favourites, 10000 + i, customPresets.get (i)["name"].toString(), true);
+                ++count;
+            }
+
+        menu.addSubMenu (scUtf8 ("Favoritos"), favourites, count > 0);
+    }
+
+    if (! songPresets.empty())
+    {
+        if (customPresets.size() > 0)
+            menu.addSeparator();
+        menu.addSectionHeader (scUtf8 ("Canciones integradas"));
+        juce::PopupMenu songsMenu;
+        juce::StringArray songGenres, songKeys;
+
+        for (int i = 0; i < int (songPresets.size()); ++i)
+        {
+            const auto g = songPresets[size_t (i)].genre.isNotEmpty()
+                         ? songPresets[size_t (i)].genre
+                         : juce::String ("General");
+            const auto key = g.toLowerCase();
+            if (! songKeys.contains (key))
+            {
+                songKeys.add (key);
+                songGenres.add (g);
+            }
+        }
+
+        // Group the built-in songs by genre so the folder stays readable as
+        // the library grows. Selecting a song index still uses the same IDs.
+        for (int gi = 0; gi < songGenres.size(); ++gi)
+        {
+            juce::PopupMenu folder;
+            for (int i = 0; i < int (songPresets.size()); ++i)
+            {
+                const auto g = songPresets[size_t (i)].genre.isNotEmpty()
+                             ? songPresets[size_t (i)].genre
+                             : juce::String ("General");
+                if (g.toLowerCase() == songKeys[gi])
+                    addEntry (folder, i + 2, songPresets[size_t (i)].name, false);
+            }
+            songsMenu.addSubMenu (scUtf8 ("Género") + ": " + songGenres[gi], folder);
+        }
+
+        menu.addSubMenu ("Canciones", songsMenu);
+    }
+
+    juce::StringArray genres, genreKeys;
+    for (int i = 0; i < customPresets.size(); ++i)
+    {
+        const auto g = customPresets.genreAt (i);
+        const auto key = g.toLowerCase();
+        if (! genreKeys.contains (key))
+        {
+            genreKeys.add (key);
+            genres.add (g);
+        }
+    }
+
+    for (int gi = 0; gi < genres.size(); ++gi)
+    {
+        juce::PopupMenu folder;
+        for (int i = 0; i < customPresets.size(); ++i)
+            if (customPresets.genreAt (i).toLowerCase() == genreKeys[gi])
+                addEntry (folder, 10000 + i, customPresets.get (i)["name"].toString(),
+                          customPresets.isFavoriteAt (i));
+        menu.addSubMenu (scUtf8 ("Género") + ": " + genres[gi], folder);
+    }
+
+    menu.addSeparator();
+    if (customPresets.size() > 0)
+        menu.addSectionHeader (scUtf8 ("Espacio de trabajo"));
+    menu.addItem (1, "Sin preset", true, selected == 1);
+}
+
+void SpectrumEditor::updateFavoriteButton()
+{
+    const int index = songs.getSelectedId() - 10000;
+    const bool personal = juce::isPositiveAndBelow (index, customPresets.size());
+    const bool favourite = personal && customPresets.isFavoriteAt (index);
+
+    favoriteButton.setEnabled (personal);
+    favoriteButton.setButtonText (favourite ? juce::String::fromUTF8 ("\xE2\x99\xA5")
+                                            : juce::String::fromUTF8 ("\xE2\x99\xA1"));
+    favoriteButton.setTooltip (personal
+        ? (favourite ? scUtf8 ("Quitar de favoritos") : scUtf8 ("Añadir a favoritos"))
+        : scUtf8 ("Selecciona un preset personal para marcarlo como favorito"));
+    favoriteButton.setColour (juce::TextButton::textColourOffId,
+                              favourite ? juce::Colour (0xffffc857) : Colors::textMain);
+    favoriteButton.repaint();
+}
+
+void SpectrumEditor::toggleFavorite()
+{
+    syncCustomPresetsFromDisk();
+    const int index = songs.getSelectedId() - 10000;
+    if (! juce::isPositiveAndBelow (index, customPresets.size()))
+    {
+        updateFavoriteButton();
+        return;
+    }
+
+    const bool next = ! customPresets.isFavoriteAt (index);
+    auto response = customPresets.setFavorite (index, next);
+    reportPresetResult (response);
+    if (response.failed())
+        return;
+
+    refreshCustomPresets (10000 + index);
+    status.setText (next ? "Preset a\xC3\xB1" "adido a favoritos" : "Preset quitado de favoritos",
+                    juce::dontSendNotification);
+    repaint();
+}
+
+bool SpectrumEditor::canEditSavedPreset() const
+{
+    const int id = songs.getSelectedId();
+    const bool personal = id >= 10000
+                       && juce::isPositiveAndBelow (id - 10000, customPresets.size());
+    return ! personal || editMode;
+}
+
+void SpectrumEditor::updateEditButton()
+{
+    editButton.setToggleState (editMode, juce::dontSendNotification);
+    editButton.setColour (juce::TextButton::buttonOnColourId,
+                          editMode ? juce::Colour (0xff4f9d6d) : Colors::panelBg);
+    editButton.setColour (juce::TextButton::textColourOnId,
+                          editMode ? juce::Colours::white : Colors::textMain);
+    editButton.setButtonText (editMode ? "Edit ON" : "Edit");
+    editButton.repaint();
+}
+
+void SpectrumEditor::toggleEditMode()
+{
+    editMode = editButton.getToggleState();
+    processor.setUiSetting ("presetEditMode", editMode);
+    updateEditButton();
+    status.setText (editMode
+                        ? scUtf8 ("Edit activado: puedes modificar presets guardados")
+                        : scUtf8 ("Edit desactivado: los presets guardados están bloqueados"),
+                    juce::dontSendNotification);
+    repaint();
+}
+
+void SpectrumEditor::promptSongGenreEdit()
+{
+    const int id = songs.getSelectedId();
+    const int index = id - 2;
+    if (! juce::isPositiveAndBelow (index, int (songPresets.size())))
+        return;
+
+    auto* dialog = new juce::AlertWindow ("Género de la canción",
+                                          scUtf8 ("Elige la carpeta de género para esta canción."),
+                                          juce::MessageBoxIconType::NoIcon);
+    juce::StringArray known { "General", "Pop", "Rock", "Hip-hop", "House", "Techno",
+                              "Drum & Bass", "Melodic Bass", "Hardstyle", "Reggaeton",
+                              "Trap", "Sin genero" };
+    for (const auto& sp : songPresets)
+        if (sp.genre.isNotEmpty() && ! known.contains (sp.genre))
+            known.add (sp.genre);
+
+    dialog->addComboBox ("genre", known, "Genre (carpeta)");
+    if (auto* genreBox = dialog->getComboBoxComponent ("genre"))
+    {
+        genreBox->setEditableText (true);
+        genreBox->setText (songPresets[size_t (index)].genre, juce::dontSendNotification);
+    }
+    dialog->addButton ("Guardar", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    juce::Component::SafePointer<juce::AlertWindow> safeDialog (dialog);
+    dialog->enterModalState (true, juce::ModalCallbackFunction::create (
+        [safe, safeDialog, index] (int result)
+    {
+        if (result != 1 || safe == nullptr || safeDialog == nullptr)
+            return;
+        auto* genreBox = safeDialog->getComboBoxComponent ("genre");
+        const auto chosen = genreBox != nullptr ? genreBox->getText().trim() : juce::String();
+        if (chosen.isEmpty() || ! juce::isPositiveAndBelow (index, int (safe->songPresets.size())))
+            return;
+
+        safe->setBuiltinSongGenre (index, chosen);
+        safe->status.setText (scUtf8 ("Género actualizado: ") + CustomPresets::normalizeGenre (chosen),
+                              juce::dontSendNotification);
+        safe->repaint();
+    }), true);
+}
+
+void SpectrumEditor::promptPresetMetadata (bool editSelected)
+{
+    if (! customLibraryReady)
+        return;
+
+    syncCustomPresetsFromDisk();
+    const int index = songs.getSelectedId() - 10000;
+    const bool editing = editSelected
+                      && juce::isPositiveAndBelow (index, customPresets.size());
+
+    if (editing && ! editMode)
+    {
+        status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"),
+                        juce::dontSendNotification);
+        return;
+    }
+
+    auto* dialog = new juce::AlertWindow (editing ? "Editar preset personal"
+                                                  : "Crear preset personal",
+                                          scUtf8 ("Song, Artist y Genre. El preset se archiva en la carpeta del género elegido."),
+                                          juce::MessageBoxIconType::NoIcon);
+    dialog->addTextEditor ("name",
+                           editing ? customPresets.get (index)["name"].toString() : juce::String(),
+                           "Song (nombre)");
+    dialog->addTextEditor ("artist",
+                           editing ? customPresets.artistAt (index) : juce::String(),
+                           "Artist");
+
+    juce::StringArray known { "General", "Pop", "Rock", "Hip-hop", "House",
+                              "Techno", "Drum & Bass", "Sin genero" };
+    for (int i = 0; i < customPresets.size(); ++i)
+    {
+        const auto g = customPresets.genreAt (i);
+        if (! known.contains (g))
+            known.add (g);
+    }
+
+    dialog->addComboBox ("genre", known, "Genre (carpeta)");
+    if (auto* genreBox = dialog->getComboBoxComponent ("genre"))
+    {
+        genreBox->setEditableText (true);
+        genreBox->setText (editing ? customPresets.genreAt (index) : genre.getText(),
+                           juce::dontSendNotification);
+    }
+
+    dialog->addButton ("Guardar", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    juce::Component::SafePointer<juce::AlertWindow> safeDialog (dialog);
+    dialog->enterModalState (true, juce::ModalCallbackFunction::create (
+        [safe, safeDialog, editing, index] (int result)
+    {
+        if (result != 1 || ! safe || ! safeDialog)
+            return;
+
+        auto name   = safeDialog->getTextEditorContents ("name").trim();
+        auto artist = safeDialog->getTextEditorContents ("artist").trim();
+        auto folder = juce::String ("Sin genero");
+        if (auto* genreBox = safeDialog->getComboBoxComponent ("genre"))
+        {
+            const auto typed = genreBox->getText().trim();
+            if (typed.isNotEmpty())
+                folder = typed;
+        }
+
+        auto response = editing
+            ? safe->customPresets.setMetadata (index, name, artist, folder)
+            : safe->customPresets.add (name, safe->captureUserPreset(), artist, folder);
+        if (response.failed())
+        {
+            safe->reportPresetResult (response);
+            return;
+        }
+
+        int targetIndex = editing ? index : safe->customPresets.indexOfName (name);
+        if (targetIndex < 0)
+            targetIndex = juce::jmax (0, safe->customPresets.size() - 1);
+        const int id = 10000 + targetIndex;
+        safe->refreshCustomPresets (id);
+        safe->processor.setUiSetting ("songs", id);
+        safe->status.setText (editing ? scUtf8 ("Preset actualizado y archivado en su género")
+                                      : "Preset creado en la carpeta " + folder,
+                              juce::dontSendNotification);
+        safe->repaint();
+    }), true);
+}
+
+void SpectrumEditor::promptBubbleEdit (int index)
+{
+    if (! juce::isPositiveAndBelow (index, int (bubbles.size())))
+        return;
+
+    if (! canEditBubblesNow())
+    {
+        status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"),
+                        juce::dontSendNotification);
+        return;
+    }
+
+    auto& target = bubbles[(size_t) index];
+    auto* dialog = new juce::AlertWindow ("Editar burbuja",
+                                          scUtf8 ("Nombre, zona (Hz y nivel), ancho y color. También puedes arrastrar la burbuja y usar la rueda del ratón."),
+                                          juce::MessageBoxIconType::NoIcon);
+    dialog->addTextEditor ("name", target.name, "Nombre / instrumento");
+    dialog->addTextEditor ("element", target.element, "Elemento (agrupación)");
+    dialog->addTextEditor ("genre", target.genre, "Género / etiqueta");
+    dialog->addTextEditor ("hz", juce::String (target.hz, 1), "Centro (Hz)");
+    dialog->addTextEditor ("db", juce::String (target.db, 1), "Nivel (dB)");
+    dialog->addTextEditor ("width", juce::String (target.widthOct, 2),
+                           "Ancho (octavas, 0.05 - 4.00)");
+    dialog->addComboBox ("colour", { "Automatico", "Azul", "Verde", "Rojo",
+                                     "Amarillo", "Morado", "Rosa" }, "Color");
+    if (auto* colourBox = dialog->getComboBoxComponent ("colour"))
+    {
+        int id = 1;
+        const auto argb = target.colour;
+        if (argb == juce::Colour (0xff5aa9e6).getARGB()) id = 2;
+        else if (argb == juce::Colour (0xff63d29a).getARGB()) id = 3;
+        else if (argb == juce::Colour (0xffe57070).getARGB()) id = 4;
+        else if (argb == juce::Colour (0xffe0b84f).getARGB()) id = 5;
+        else if (argb == juce::Colour (0xffb48df0).getARGB()) id = 6;
+        else if (argb == juce::Colour (0xffe88fc4).getARGB()) id = 7;
+        colourBox->setSelectedId (id, juce::dontSendNotification);
+    }
+    dialog->addButton ("Guardar", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton ("Eliminar", 2);
+    dialog->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    juce::Component::SafePointer<juce::AlertWindow> safeDialog (dialog);
+    dialog->enterModalState (true, juce::ModalCallbackFunction::create (
+        [safe, safeDialog, index] (int result)
+    {
+        if (! safe || ! safeDialog || result == 0)
+            return;
+        if (! juce::isPositiveAndBelow (index, int (safe->bubbles.size())))
+            return;
+
+        safe->checkpointBubbles();
+
+        if (result == 2)
+        {
+            safe->bubbles.erase (safe->bubbles.begin() + index);
+            safe->saveBubbles();
+            safe->status.setText ("Burbuja eliminada", juce::dontSendNotification);
+            safe->repaint();
+            return;
+        }
+
+        auto& b = safe->bubbles[(size_t) index];
+        const auto newName = safeDialog->getTextEditorContents ("name").trim();
+        if (newName.isNotEmpty())
+            b.name = newName;
+
+        const auto newElement = safeDialog->getTextEditorContents ("element").trim();
+        b.element = newElement.isNotEmpty() ? newElement : bubbleElementName (b.name);
+
+        const auto newGenre = safeDialog->getTextEditorContents ("genre").trim();
+        if (newGenre.isNotEmpty())
+            b.genre = newGenre;
+
+        const float hz = safeDialog->getTextEditorContents ("hz").getFloatValue();
+        if (hz > 0.0f)
+            b.hz = juce::jlimit (16.0f, 22000.0f, hz);
+
+        const float db = safeDialog->getTextEditorContents ("db").getFloatValue();
+        if (std::isfinite (db))
+            b.db = juce::jlimit (-160.0f, 30.0f, db);
+
+        const float width = safeDialog->getTextEditorContents ("width").getFloatValue();
+        if (width > 0.0f)
+            b.widthOct = juce::jlimit (0.05f, 4.0f, width);
+
+        if (auto* colourBox = safeDialog->getComboBoxComponent ("colour"))
+            b.colour = bubbleColourOption (colourBox->getSelectedId());
+
+        safe->saveBubbles();
+        safe->status.setText ("Burbuja actualizada: " + b.name + " (" + juce::String (b.widthOct, 2) + " oct)",
+                              juce::dontSendNotification);
+        safe->repaint();
+    }), true);
+}
+
+juce::ValueTree SpectrumEditor::captureUserPreset() const
+{
+    juce::ValueTree content ("PresetContent");
+    content.addChild (processor.preset.createCopy(), -1, nullptr);
+    content.setProperty ("bubbleGain", displayGain.getValue(), nullptr);
+    content.setProperty ("genre", genre.getSelectedId(), nullptr);
+    content.setProperty ("element", element.getSelectedId(), nullptr);
+    content.setProperty ("anchor", anchor.getSelectedId(), nullptr);
+    content.setProperty ("reffreyAdapt", presetAdapt.getSelectedId(), nullptr);
+
+    int id = songs.getSelectedId();
+    if (id >= 10000)
+    {
+        auto item = customPresets.get (id - 10000);
+        auto previous = item.getChildWithName ("PresetContent");
+        id = int (previous.getProperty ("baseSong", 1));
+    }
+    content.setProperty ("baseSong", id, nullptr);
+    return content;
+}
+
+void SpectrumEditor::loadUserPreset (int index)
+{
+    if (! juce::isPositiveAndBelow (index, customPresets.size()))
+    {
+        status.setText (scUtf8 ("Preset personal inválido"), juce::dontSendNotification);
+        return;
+    }
+    auto v = customPresets.get (index).getChildWithName ("PresetContent");
+    if (!v.isValid()) { status.setText (scUtf8 ("Preset personal inválido"), juce::dontSendNotification); return; }
+
+    auto bubbleTree = v.getChildWithName ("Preset");
+    if (!bubbleTree.isValid()) return;
+
+    checkpointBubbles();
+    processor.preset = bubbleTree.createCopy();
+    loadBubbles();
+    loadStrokes();
+
+    genre.setSelectedId (int (v.getProperty ("genre", 1)), juce::sendNotificationSync);
+    element.setSelectedId (int (v.getProperty ("element", 1)), juce::sendNotificationSync);
+    anchor.setSelectedId (int (v.getProperty ("anchor", 3)), juce::sendNotificationSync);
+    displayGain.setValue (double (v.getProperty ("bubbleGain", 0)), juce::sendNotificationSync);
+    // Older personal presets do not carry this key; in that case keep the
+    // current global choice so loading them never resets the user's setting.
+    if (v.hasProperty ("reffreyAdapt"))
+    {
+        const int savedAdapt = int (v.getProperty ("reffreyAdapt"));
+        if (savedAdapt >= kPresetAdaptOriginal && savedAdapt <= kPresetAdapt6)
+            presetAdapt.setSelectedId (savedAdapt, juce::sendNotificationSync);
+    }
+    // Selecting a preset always starts with every bubble visible. The user can
+    // then use the "Burbujas visibles" submenu to isolate one element.
+    bubbleViewElement.clear();
+
+    status.setText ("Preset personal cargado; guarda los cambios con...", juce::dontSendNotification);
+    repaint();
+}
+
+void SpectrumEditor::promptPresetName (bool rename)
+{
+    if (!customLibraryReady) return;
+    syncCustomPresetsFromDisk();
+    int index = songs.getSelectedId() - 10000;
+    if (rename && !juce::isPositiveAndBelow (index, customPresets.size())) return;
+
+    if (rename && ! editMode)
+    {
+        status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"),
+                        juce::dontSendNotification);
+        return;
+    }
+
+    auto* dialog = new juce::AlertWindow (rename ? "Renombrar preset" : "Crear preset personal",
+                                          "Escribe un nombre para el preset.",
+                                          juce::MessageBoxIconType::NoIcon);
+    dialog->addTextEditor ("name", rename ? customPresets.get (index)["name"].toString() : juce::String(), "Nombre");
+    dialog->addButton ("Guardar", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    juce::Component::SafePointer<juce::AlertWindow> safeDialog (dialog);
+    dialog->enterModalState (true, juce::ModalCallbackFunction::create ([safe, safeDialog, rename, index] (int result)
+    {
+        if (result != 1 || !safe || !safeDialog) return;
+        auto name = safeDialog->getTextEditorContents ("name");
+        auto response = rename ? safe->customPresets.rename (index, name) : safe->customPresets.add (name, safe->captureUserPreset());
+        if (response.failed()) { safe->reportPresetResult (response); return; }
+        int targetIndex = rename ? index : safe->customPresets.indexOfName (name);
+        if (targetIndex < 0)
+            targetIndex = juce::jmax (0, safe->customPresets.size() - 1);
+        int id = 10000 + targetIndex;
+        safe->refreshCustomPresets (id);
+        safe->processor.setUiSetting ("songs", id);
+        safe->status.setText ("Preset personal guardado", juce::dontSendNotification);
+        safe->repaint();
+    }), true);
+}
+
+void SpectrumEditor::quickSavePreset()
+{
+    syncCustomPresetsFromDisk();
+    if (! customLibraryReady)
+    {
+        status.setText (scUtf8 ("La biblioteca de presets no esta disponible"),
+                        juce::dontSendNotification);
+        return;
+    }
+
+    const int id = songs.getSelectedId();
+    const int index = id - 10000;
+    if (juce::isPositiveAndBelow (index, customPresets.size()))
+    {
+        // Explicit save: overwrite the selected personal preset and refresh the
+        // library/selection so the action can be repeated.
+        if (overwriteSelectedPreset())
+            status.setText (scUtf8 ("Preset personal actualizado"), juce::dontSendNotification);
+        return;
+    }
+
+    // No personal preset selected: behave like "Crear preset personal".
+    promptPresetName (false);
+}
+
+bool SpectrumEditor::overwriteSelectedPreset()
+{
+    syncCustomPresetsFromDisk();
+    const int id = songs.getSelectedId();
+    const int index = id - 10000;
+    if (! customLibraryReady
+        || ! juce::isPositiveAndBelow (index, customPresets.size()))
+    {
+        status.setText (scUtf8 ("Selecciona un preset personal para sobrescribirlo"),
+                        juce::dontSendNotification);
+        return false;
+    }
+
+    auto response = customPresets.overwrite (index, captureUserPreset());
+    reportPresetResult (response);
+    if (response.failed())
+        return false;
+
+    // Rebuild the selector from the freshly written library, keeping the same
+    // selected preset and the Edit state. Without this refresh the popup could
+    // keep stale data and a second overwrite appeared to be disabled.
+    refreshCustomPresets (id);
+    processor.setUiSetting ("songs", id);
+    updateEditButton();
+    repaint();
+    return true;
+}
+
+void SpectrumEditor::showPresetMenu()
+{
+    syncCustomPresetsFromDisk();
+    juce::PopupMenu menu;
+    const int id = songs.getSelectedId();
+    const int index = id - 10000;
+    const bool personal = juce::isPositiveAndBelow (index, customPresets.size());
+    const bool editable = personal && editMode;
+    const bool favourite = personal && customPresets.isFavoriteAt (index);
+    const int songIndex = id - 2;
+    const bool builtinSong = juce::isPositiveAndBelow (songIndex, int (songPresets.size()));
+
+    menu.addItem (1, "Crear preset personal...", customLibraryReady);
+    menu.addItem (4, "Editar Song, Artist y Genre...", customLibraryReady && editable);
+    menu.addItem (6, scUtf8 ("Editar género de la canción..."), builtinSong);
+    menu.addItem (5, scUtf8 (favourite ? "Quitar de favoritos" : "Añadir a favoritos"),
+                  customLibraryReady && personal, favourite);
+    menu.addSeparator();
+
+    juce::PopupMenu bubbleFilter;
+    const auto bubbleElements = buildBubbleFilterMenu (bubbleFilter);
+    menu.addSubMenu (scUtf8 ("Burbujas visibles"), bubbleFilter);
+
+    juce::PopupMenu reffreyMenu;
+    for (int adaptId = kPresetAdaptOriginal; adaptId <= kPresetAdapt6; ++adaptId)
+        reffreyMenu.addItem (50000 + adaptId, presetAdapt.getItemText (adaptId - 1),
+                             true, presetAdapt.getSelectedId() == adaptId);
+    menu.addSubMenu (scUtf8 ("Refs Reffrey (adaptación)"), reffreyMenu);
+
+    menu.addSeparator();
+    menu.addItem (2, "Sobrescribir preset personal", customLibraryReady && editable);
+    menu.addItem (3, "Renombrar preset personal...", customLibraryReady && editable);
+    menu.addSeparator();
+    menu.addItem (7, scUtf8 ("Abrir carpeta de presets (todos)"), true);
+    menu.addItem (8, scUtf8 ("Abrir carpeta de canciones integradas"), true);
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetActions),
+                        [safe, index, bubbleElements] (int choice)
+    {
+        if (!safe) return;
+        if (choice >= 50001 && choice <= 50004)
+        {
+            safe->setPresetAdaptation (choice - 50000);
+            return;
+        }
+        if (choice >= 30000)
+        {
+            if (choice == 30000)
+                safe->setBubbleViewElement ({});
+            else if (juce::isPositiveAndBelow (choice - 30001, bubbleElements.size()))
+                safe->setBubbleViewElement (bubbleElements[choice - 30001]);
+            return;
+        }
+        if (choice == 1) safe->promptPresetMetadata (false);
+        else if (choice == 4) safe->promptPresetMetadata (true);
+        else if (choice == 6) safe->promptSongGenreEdit();
+        else if (choice == 5) safe->toggleFavorite();
+        else if (choice == 3) safe->promptPresetName (true);
+        else if (choice == 7)
+        {
+            safe->syncBuiltinPresetFiles();
+            auto dir = safe->customPresets.getFolder();
+            dir.createDirectory();
+            dir.revealToUser();
+        }
+        else if (choice == 8)
+        {
+            safe->syncBuiltinPresetFiles();
+            auto dir = safe->builtinPresetsFolder();
+            dir.createDirectory();
+            dir.revealToUser();
+        }
+        else if (choice == 2)
+        {
+            if (! safe->canEditSavedPreset())
+            {
+                safe->status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"),
+                                      juce::dontSendNotification);
+                return;
+            }
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Sobrescribir preset",
+                                                scUtf8 ("Se guardarán las burbujas y ajustes actuales en el preset seleccionado."),
+                                                "Sobrescribir", "Cancelar", safe.getComponent(),
+                                                juce::ModalCallbackFunction::create ([safe] (int result)
+            {
+                if (!safe || result != 1) return;
+                safe->overwriteSelectedPreset();
+            }));
+        }
+    });
+}
+
+//==============================================================================
+// Settings Window (MeteringClone style)
+void SpectrumEditor::showSettings (bool shouldShow)
+{
+    if (settingsVisible == shouldShow &&
+        (settingsWindow == nullptr || settingsWindow->isVisible() == shouldShow))
+        return;
+
+    settingsVisible = shouldShow;
+
+    if (shouldShow)
+    {
+        if (settingsWindow == nullptr && getPeer() != nullptr)
+            createSettingsWindow();
+
+        if (settingsWindow != nullptr)
+        {
+            settingsWindow->setVisible (true);
+            settingsWindow->toFront (true);
+        }
+    }
+    else if (settingsWindow != nullptr)
+    {
+        settingsWindow->setVisible (false);
+    }
+
+    resized();
+    repaint();
+}
+
+// SettingsWindow implementation (inline)
+class SettingsWindow : public juce::DocumentWindow
+{
+public:
+    SettingsWindow (SpectrumEditor& o, MeteringSettingsPanel& panel)
+        : DocumentWindow ("Ajustes de Ultimate Reference",
+                          juce::Colour (0xff1f1e1e),
+                          DocumentWindow::closeButton),
+          owner (o)
+    {
+        setUsingNativeTitleBar (true);
+        setContentNonOwned (&panel, false);
+        setResizable (true, false);
+        setResizeLimits (360, 380, 760, 1400);
+        setSize (450, 700);
+    }
+
+    void closeButtonPressed() override { owner.settingsWindowClosed(); }
+
+private:
+    SpectrumEditor& owner;
+};
+
+void SpectrumEditor::createSettingsWindow()
+{
+    settingsWindow = std::make_unique<SettingsWindow> (*this, settingsPanel);
+
+    const auto ed = getScreenBounds();
+    const auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForRect (ed);
+    const auto area = disp != nullptr ? disp->userArea : juce::Rectangle<int> (0, 0, 1920, 1080);
+
+    const int w = settingsWindow->getWidth();
+    const int h = settingsWindow->getHeight();
+
+    int x = ed.getRight() + 12;
+    if (x + w > area.getRight())
+        x = juce::jmax (area.getX(), ed.getRight() - w - 12);
+
+    const int y = juce::jlimit (area.getY(),
+                                juce::jmax (area.getY(), area.getBottom() - h),
+                                ed.getY() + 40);
+
+    settingsWindow->setTopLeftPosition (x, y);
+}
+
+void SpectrumEditor::settingsWindowClosed()
+{
+    if (settingsWindow != nullptr)
+        settingsWindow->setVisible (false);
+
+    settingsVisible = false;
+    repaint();
+}
+
+//==============================================================================
+// Reference pane (waveform, loop, cues, sync and overlap)
+class ReferenceWindow : public juce::DocumentWindow
+{
+public:
+    ReferenceWindow (SpectrumEditor& o, ReferencePanel& panel)
+        : DocumentWindow ("Referencia - Ultimate Reference",
+                          juce::Colour (0xff15212c),
+                          DocumentWindow::closeButton),
+          owner (o)
+    {
+        setUsingNativeTitleBar (true);
+        setContentNonOwned (&panel, false);
+        setResizable (true, true);
+        setResizeLimits (860, 430, 1700, 980);
+        setSize (1080, 560);
+    }
+
+    void closeButtonPressed() override { owner.referenceWindowClosed(); }
+
+private:
+    SpectrumEditor& owner;
+};
+
+class RangeWindow : public juce::DocumentWindow
+{
+public:
+    RangeWindow (SpectrumEditor& o, ReferenceRangePanel& panel)
+        : DocumentWindow ("Tramo de referencia",
+                          juce::Colour (0xff15212c),
+                          DocumentWindow::closeButton),
+          owner (o)
+    {
+        setUsingNativeTitleBar (true);
+        setContentNonOwned (&panel, false);
+        setResizable (true, false);
+        setResizeLimits (600, 300, 1300, 620);
+        setSize (760, 350);
+    }
+
+    void closeButtonPressed() override { owner.rangeWindowClosed(); }
+
+private:
+    SpectrumEditor& owner;
+};
+
+bool SpectrumEditor::loadReferenceFile (const juce::File& file, int slotIndex)
+{
+    if (! file.existsAsFile())
+        return false;
+
+    juce::String error;
+    const bool ok = slotIndex >= 0
+        ? processor.loadReferenceIntoSlot (file, slotIndex, error)
+        : processor.loadReference (file, error);
+
+    if (! ok)
+    {
+        status.setText (error.isNotEmpty() ? error
+                                           : scUtf8 ("No se pudo cargar la referencia"),
+                        juce::dontSendNotification);
+        return false;
+    }
+
+    rtaReference.reset();
+    rebuildReferenceSelector();
+    referencePanel.refreshFromProcessor();
+    referenceSlots.refresh();
+    status.setText (scUtf8 ("Referencia cargada: ") + file.getFileName()
+                        + scUtf8 (" - elige el tramo para analizar y comparar"),
+                    juce::dontSendNotification);
+    return true;
+}
+
+int SpectrumEditor::firstFreeReferenceSlot() const
+{
+    const int count = juce::jmin (processor.referenceCount(), SpectrumProcessor::maxReferenceSlots);
+    for (int i = 0; i < count; ++i)
+        if (processor.referenceName (i).isEmpty())
+            return i;
+    return -1;
+}
+
+bool SpectrumEditor::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    static const juce::StringArray extensions { "wav", "aif", "aiff", "aifc",
+                                                "mp3", "flac", "m4a", "ogg" };
+    for (const auto& path : files)
+        if (extensions.contains (juce::File (path).getFileExtension()
+                                     .trimCharactersAtStart (".")
+                                     .toLowerCase()))
+            return true;
+    return false;
+}
+
+void SpectrumEditor::filesDropped (const juce::StringArray& files, int x, int y)
+{
+    int slot = -1;
+    if (referenceSlots.isVisible()
+        && referenceSlots.getBounds().contains (x, y))
+        slot = referenceSlots.slotAtPosition (referenceSlots.getLocalPoint (this, juce::Point<int> (x, y)));
+
+    int loaded = 0;
+    static const juce::StringArray extensions { "wav", "aif", "aiff", "aifc",
+                                                "mp3", "flac", "m4a", "ogg" };
+    for (const auto& path : files)
+    {
+        juce::File file (path);
+        const auto ext = file.getFileExtension().trimCharactersAtStart (".").toLowerCase();
+        if (! file.existsAsFile() || ! extensions.contains (ext))
+            continue;
+
+        int target = slot;
+        if (target < 0)
+            target = firstFreeReferenceSlot();
+        if (target < 0)
+            target = juce::jlimit (0, SpectrumProcessor::maxReferenceSlots - 1,
+                                   juce::jmax (0, processor.activeReferenceIndex()));
+
+        if (loadReferenceFile (file, target))
+            ++loaded;
+
+        // Additional files go to the next free slot instead of replacing the
+        // slot under the pointer.
+        slot = -1;
+    }
+
+    if (loaded > 0)
+        status.setText (juce::String (loaded) + scUtf8 (" referencia(s) cargada(s) al arrastrar"),
+                        juce::dontSendNotification);
+    else
+        status.setText (scUtf8 ("No se pudo cargar el archivo arrastrado"),
+                        juce::dontSendNotification);
+}
+
+void SpectrumEditor::chooseReferenceFile (int slotIndex)
+{
+    chooser = std::make_unique<juce::FileChooser> ("Seleccionar referencia", juce::File{},
+                                                   "*.wav;*.aif;*.aiff;*.mp3;*.flac;*.m4a;*.ogg");
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [safe, slotIndex] (const juce::FileChooser& c)
+    {
+        if (!safe) return;
+        auto file = c.getResult();
+        if (!file.existsAsFile()) return;
+
+        if (safe->loadReferenceFile (file, slotIndex))
+            safe->openRangeChooser();
+    });
+}
+
+void SpectrumEditor::rebuildReferenceSelector()
+{
+    refs.clear (juce::dontSendNotification);
+    const int count = processor.referenceCount();
+    for (int i = 0; i < count; ++i)
+    {
+        const auto name = processor.referenceName (i);
+        const auto text = name.isNotEmpty()
+            ? name
+            : ("Ranura " + juce::String (i + 1) + " (vac\xc3\xad" "a)");
+        refs.addItem (text, i + 1);
+    }
+
+    const int activeIndex = processor.activeReferenceIndex();
+    if (activeIndex >= 0)
+        refs.setSelectedId (activeIndex + 1, juce::dontSendNotification);
+    else
+        refs.setSelectedId (0, juce::dontSendNotification);
+
+    referenceSlots.refresh();
+}
+
+void SpectrumEditor::showReferencePane (bool shouldShow)
+{
+    if (referencePaneOpen == shouldShow)
+    {
+        if (referenceWindow != nullptr)
+            referenceWindow->setVisible (shouldShow);
+        referenceSlots.setPaneOpen (shouldShow);
+        return;
+    }
+
+    referencePaneOpen = shouldShow;
+    referenceSlots.setPaneOpen (shouldShow);
+
+    if (shouldShow)
+    {
+        if (referenceWindow == nullptr && getPeer() != nullptr)
+            createReferenceWindow();
+
+        referencePanel.refreshFromProcessor();
+
+        if (referenceWindow != nullptr)
+        {
+            referenceWindow->setVisible (true);
+            referenceWindow->toFront (true);
+        }
+    }
+    else if (referenceWindow != nullptr)
+    {
+        referenceWindow->setVisible (false);
+    }
+
+    repaint();
+}
+
+void SpectrumEditor::createReferenceWindow()
+{
+    referenceWindow = std::make_unique<ReferenceWindow> (*this, referencePanel);
+
+    const auto ed = getScreenBounds();
+    const auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForRect (ed);
+    const auto area = disp != nullptr ? disp->userArea : juce::Rectangle<int> (0, 0, 1920, 1080);
+
+    const int w = referenceWindow->getWidth();
+    const int h = referenceWindow->getHeight();
+
+    int x = ed.getX() - w - 12;
+    if (x < area.getX())
+        x = juce::jlimit (area.getX(), juce::jmax (area.getX(), area.getRight() - w), ed.getCentreX() - w / 2);
+
+    const int y = juce::jlimit (area.getY(),
+                                juce::jmax (area.getY(), area.getBottom() - h),
+                                ed.getY() + 60);
+
+    referenceWindow->setTopLeftPosition (x, y);
+}
+
+void SpectrumEditor::referenceWindowClosed()
+{
+    if (referenceWindow != nullptr)
+        referenceWindow->setVisible (false);
+
+    referencePaneOpen = false;
+    referenceSlots.setPaneOpen (false);
+    repaint();
+}
+
+void SpectrumEditor::openRangeChooser()
+{
+    if (getPeer() == nullptr)
+    {
+        showReferencePane (true);
+        return;
+    }
+
+    rangePanel.refresh();
+
+    if (rangeWindow == nullptr)
+        createRangeWindow();
+
+    if (rangeWindow != nullptr)
+    {
+        rangeWindow->centreWithSize (rangeWindow->getWidth(), rangeWindow->getHeight());
+        rangeWindow->setVisible (true);
+        rangeWindow->toFront (true);
+    }
+}
+
+void SpectrumEditor::createRangeWindow()
+{
+    rangeWindow = std::make_unique<RangeWindow> (*this, rangePanel);
+    rangeWindow->centreWithSize (rangeWindow->getWidth(), rangeWindow->getHeight());
+}
+
+void SpectrumEditor::rangeWindowClosed()
+{
+    if (rangeWindow != nullptr)
+        rangeWindow->setVisible (false);
+
+    // Closing the chooser keeps the full file as the active region.
+    showReferencePane (true);
+}
+
+
+

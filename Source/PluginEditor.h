@@ -1,0 +1,989 @@
+#pragma once
+
+#include "PluginProcessor.h"
+#include "DataDirs.h"
+#include "CustomPresets.h"
+#include "PresetData.h"
+#include "FftAnalyzer.h"
+#include "SettingsPanel.h"
+#include "ReferencePanel.h"
+#include "MeterBallistics.h"
+#include "Parameters.h"
+
+//==============================================================================
+// JUCE 8 treats plain const char* literals as ASCII. Spanish text needs an
+// explicit UTF-8 decode so accents do not turn into mojibake in the UI.
+inline juce::String scUtf8 (const char* text)
+{
+    return juce::String (juce::CharPointer_UTF8 (text));
+}
+
+//==============================================================================
+// Preset selector. The combo keeps the historical flat item list (so the
+// previous/next buttons and saved UI state keep working) but the drop-down is
+// presented as folders: one submenu per genre, plus a favourites folder. The
+// item text also carries the favourite star so the selected preset shows it.
+class PresetComboBox : public juce::ComboBox
+{
+public:
+    std::function<void (juce::PopupMenu&)> buildFolders;
+
+    void showPopup() override
+    {
+        if (buildFolders == nullptr)
+        {
+            juce::ComboBox::showPopup();
+            return;
+        }
+
+        juce::PopupMenu menu;
+        buildFolders (menu);
+
+        juce::Component::SafePointer<PresetComboBox> safe (this);
+        menu.showMenuAsync (juce::PopupMenu::Options()
+                                .withTargetComponent (this)
+                                .withMinimumWidth (juce::jmax (230, getWidth())),
+                            [safe] (int result)
+                            {
+                                if (safe == nullptr)
+                                    return;
+
+                                if (result > 0)
+                                    safe->setSelectedId (result, juce::sendNotificationSync);
+
+                                // ComboBox::showPopupIfNotActive() marked the
+                                // popup active before calling this override; the
+                                // base implementation normally clears it in its
+                                // own finished callback. Do it here too, or the
+                                // combo would stop opening after the first use.
+                                safe->hidePopup();
+                            });
+    }
+};
+
+//==============================================================================
+// Custom UI Components (from UltimateReference)
+class SubtleCombo : public juce::ComboBox
+{
+public:
+    // Optional sectioned menu: when set, the drop-down uses the shared menu
+    // skin and section headers while the combo keeps its plain item list (so
+    // selected text, IDs and saved sessions are unchanged).
+    std::function<void (juce::PopupMenu&)> buildMenu;
+
+    SubtleCombo() { setAlpha (0.58f); }
+    void mouseEnter (const juce::MouseEvent& e) override { setAlpha (1.0f); juce::ComboBox::mouseEnter (e); }
+    void mouseExit  (const juce::MouseEvent& e) override { setAlpha (0.58f); juce::ComboBox::mouseExit (e); }
+
+    void showPopup() override
+    {
+        if (buildMenu == nullptr)
+        {
+            juce::ComboBox::showPopup();
+            return;
+        }
+
+        juce::PopupMenu menu;
+        buildMenu (menu);
+
+        juce::Component::SafePointer<SubtleCombo> safe (this);
+        menu.showMenuAsync (juce::PopupMenu::Options()
+                                .withTargetComponent (this)
+                                .withMinimumWidth (juce::jmax (200, getWidth())),
+                            [safe] (int result)
+                            {
+                                if (safe == nullptr)
+                                    return;
+
+                                if (result > 0)
+                                    safe->setSelectedId (result, juce::sendNotificationSync);
+
+                                // Clear the active flag marked by
+                                // ComboBox::showPopupIfNotActive(); its base
+                                // callback normally does this, but it is
+                                // replaced by the async menu above.
+                                safe->hidePopup();
+                            });
+    }
+};
+
+class GraphViewButton : public juce::TextButton
+{
+public:
+    GraphViewButton() { setTooltip (scUtf8 ("Alternar vista de gráfico")); setTitle (scUtf8 ("Alternar vista de gráfico")); }
+    void paintButton (juce::Graphics& g, bool hover, bool down) override
+    {
+        if (hover || down) { g.setColour (juce::Colour (0xff40566a)); g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2), 4.0f); }
+        g.setColour (juce::Colour (0xffc7d6e1));
+        const float cx = getWidth() * 0.5f, cy = getHeight() * 0.5f, r = 7.0f, l = 4.0f;
+        for (int sx : {-1, 1}) for (int sy : {-1, 1})
+        {
+            float x = cx + sx * r, y = cy + sy * r;
+            g.drawLine (x, y, x - sx * l, y, 1.6f);
+            g.drawLine (x, y, x, y - sy * l, 1.6f);
+        }
+    }
+};
+
+//==============================================================================
+// BluPrint style bottom strip: eight reference slots plus an arrow handle that
+// opens or closes the reference pane. Clicking the loaded slot toggles the
+// pane, clicking another loaded slot switches comparison, and clicking an
+// empty slot loads a file into it.
+class ReferenceSlotBar : public juce::Component,
+                         public juce::TooltipClient
+{
+public:
+    explicit ReferenceSlotBar (SpectrumProcessor& p) : processor (p) {}
+
+    std::function<void (int)> onSelectSlot;
+    std::function<void (int)> onLoadSlot;
+    std::function<void (int)> onRemoveSlot;
+    std::function<void()> onTogglePane;
+
+    void refresh();
+    void setPaneOpen (bool open) { paneOpen = open; repaint(); }
+    int slotAtPosition (juce::Point<int> p) const { return slotAt (p); }
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    juce::String getTooltip() override;
+
+private:
+    juce::Rectangle<int> arrowBounds() const;
+    juce::Rectangle<int> slotBounds (int index) const;
+    int slotAt (juce::Point<int>) const;
+
+    SpectrumProcessor& processor;
+    int hoverSlot = -1;
+    bool hoverArrow = false;
+    bool paneOpen = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ReferenceSlotBar)
+};
+
+class SettingsIconButton : public juce::TextButton
+{
+public:
+    SettingsIconButton() { setTooltip ("Ajustes"); setTitle ("Ajustes"); }
+    void paintButton (juce::Graphics& g, bool hover, bool down) override
+    {
+        if (hover || down) { g.setColour (juce::Colour (0xff40566a)); g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2), 4.0f); }
+        const float x = getWidth() * 0.5f, y = getHeight() * 0.5f;
+        juce::Path gear;
+        gear.addEllipse (x - 6.0f, y - 6.0f, 12.0f, 12.0f);
+        for (int i = 0; i < 8; ++i)
+        {
+            juce::Path tooth;
+            tooth.addRoundedRectangle (x - 2.0f, y - 9.0f, 4.0f, 5.0f, 0.8f);
+            tooth.applyTransform (juce::AffineTransform::rotation (float (i) * juce::MathConstants<float>::pi / 4.0f, x, y));
+            gear.addPath (tooth);
+        }
+        g.setColour (juce::Colour (0xffc7d6e1));
+        g.fillPath (gear);
+        g.setColour (juce::Colour (0xff263746));
+        g.fillEllipse (x - 2.7f, y - 2.7f, 5.4f, 5.4f);
+    }
+};
+
+class GraphActionButton : public juce::TextButton
+{
+public:
+    enum Kind { snowflake, overlay };
+    explicit GraphActionButton (Kind k) : kind (k) {}
+    std::function<void()> onRightClick;
+    void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isRightButtonDown()) { if (onRightClick) onRightClick(); } else juce::TextButton::mouseDown (e); }
+    void mouseUp (const juce::MouseEvent& e) override { if (!e.mods.isRightButtonDown()) juce::TextButton::mouseUp (e); }
+    void paintButton (juce::Graphics& g, bool hover, bool down) override
+    {
+        if (getToggleState() || hover || down)
+        {
+            g.setColour (getToggleState() ? juce::Colour (0xff435f77) : juce::Colour (0xff40566a));
+            g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2), 5.0f);
+        }
+        g.setColour (juce::Colour (0xffc7d6e1));
+        float x = getWidth() * 0.5f, y = getHeight() * 0.5f;
+        if (kind == snowflake)
+        {
+            for (int i = 0; i < 3; ++i)
+            {
+                float a = float (i) * juce::MathConstants<float>::pi / 3.0f;
+                float dx = 8.0f * std::cos (a), dy = 8.0f * std::sin (a);
+                g.drawLine (x - dx, y - dy, x + dx, y + dy, 1.5f);
+                for (int sign : {-1, 1})
+                {
+                    float ex = x + sign * dx, ey = y + sign * dy;
+                    float px = -dy / 8.0f, py = dx / 8.0f;
+                    g.drawLine (ex, ey, ex - sign * dx * 0.35f + px * 2.5f, ey - sign * dy * 0.35f + py * 2.5f, 1.2f);
+                    g.drawLine (ex, ey, ex - sign * dx * 0.35f - px * 2.5f, ey - sign * dy * 0.35f - py * 2.5f, 1.2f);
+                }
+            }
+        }
+        else
+        {
+            juce::Path p;
+            p.addRoundedRectangle (-8.0f, -4.0f, 12.0f, 8.0f, 4.0f);
+            p.addRoundedRectangle (-4.0f, -4.0f, 12.0f, 8.0f, 4.0f);
+            p.applyTransform (juce::AffineTransform::rotation (-juce::MathConstants<float>::pi / 4.0f).translated (x, y));
+            g.strokePath (p, juce::PathStrokeType (1.6f));
+        }
+    }
+private:
+    Kind kind;
+};
+
+// Brush icon used by the freehand annotation tool. It is a normal toggle
+// button painted by hand so it reads like the reference brush glyph (grey
+// handle, pale chisel tip) and turns amber while drawing mode is active.
+class BrushIconButton : public juce::TextButton
+{
+public:
+    BrushIconButton()
+    {
+        setTitle (scUtf8 ("Pincel de anotaciones"));
+        setTooltip (scUtf8 ("Pincel: dibuja sobre el grafico (trazo libre o lineas rectas). "
+                            "Clic derecho: modo, color, deshacer y borrar"));
+    }
+
+    std::function<void()> onRightClick;
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isRightButtonDown())
+        {
+            if (onRightClick) onRightClick();
+            return;
+        }
+        juce::TextButton::mouseDown (e);
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (! e.mods.isRightButtonDown())
+            juce::TextButton::mouseUp (e);
+    }
+
+    void paintButton (juce::Graphics& g, bool hover, bool down) override
+    {
+        const auto r = getLocalBounds().toFloat().reduced (2.0f);
+        if (getToggleState() || hover || down)
+        {
+            g.setColour (getToggleState() ? juce::Colour (0xff57431d)
+                                          : juce::Colour (0xff40566a));
+            g.fillRoundedRectangle (r, 5.0f);
+        }
+        if (getToggleState())
+        {
+            g.setColour (juce::Colour (0xffeea63a).withAlpha (0.9f));
+            g.drawRoundedRectangle (r, 5.0f, 1.2f);
+        }
+
+        const float cx = getWidth() * 0.5f, cy = getHeight() * 0.5f + 1.0f;
+        const auto handleCol = getToggleState() ? juce::Colour (0xffffe2a6)
+                                                : juce::Colour (0xffb9c6d1);
+
+        // Handle: a slightly widened diagonal stick running to the upper right.
+        juce::Path handle;
+        handle.startNewSubPath (cx + 6.8f, cy - 8.2f);
+        handle.lineTo (cx + 8.6f, cy - 6.6f);
+        handle.lineTo (cx - 0.8f, cy + 2.6f);
+        handle.lineTo (cx - 2.6f, cy + 1.0f);
+        handle.closeSubPath();
+        g.setColour (handleCol);
+        g.fillPath (handle);
+
+        // Ferrule separating the handle from the bristles.
+        g.setColour (juce::Colour (0xff7f8b96));
+        g.drawLine (cx - 1.6f, cy + 2.0f, cx + 0.4f, cy + 4.0f, 1.3f);
+
+        // Pale chisel tip pointing down-left, like the reference image.
+        juce::Path tip;
+        tip.startNewSubPath (cx - 2.2f, cy + 1.6f);
+        tip.lineTo (cx + 0.2f, cy + 4.0f);
+        tip.lineTo (cx - 5.2f, cy + 9.0f);
+        tip.lineTo (cx - 7.2f, cy + 5.8f);
+        tip.closeSubPath();
+        g.setColour (juce::Colour (0xffeef3f7));
+        g.fillPath (tip);
+
+        // Thin bristle notch so the silhouette reads as a brush, not a pen.
+        g.setColour (juce::Colour (0xff9aa6b1));
+        g.drawLine (cx - 6.4f, cy + 7.4f, cx - 4.2f, cy + 5.0f, 1.0f);
+    }
+};
+
+class ABButton : public juce::TextButton
+{
+public:
+    ABButton() : juce::TextButton ("A: mezcla") { setTitle ("Alternar A/B"); setTooltip ("A: mezcla / B: referencia"); }
+    void paintButton (juce::Graphics& g, bool hover, bool down) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (2);
+        g.setColour (juce::Colour (0xff172737));
+        g.fillRoundedRectangle (r, 8);
+        g.setColour (juce::Colour (0xff496785));
+        g.drawRoundedRectangle (r, 8, 1);
+        auto half = r.reduced (3);
+        half.setWidth (half.getWidth() * 0.5f);
+        if (getToggleState()) half.translate (half.getWidth(), 0);
+        g.setColour (juce::Colour (hover || down ? 0xff507eae : 0xff385e87));
+        g.fillRoundedRectangle (half, 5);
+        g.setColour (juce::Colour (0xffd1deed));
+        g.setFont (13.0f);
+        g.drawText ("A", 0, 0, getWidth() / 2, getHeight(), juce::Justification::centred);
+        g.drawText ("B", getWidth() / 2, 0, getWidth() / 2, getHeight(), juce::Justification::centred);
+    }
+};
+
+//==============================================================================
+// Quick-save button: the floppy glyph from the reference design. It writes the
+// current workspace into the selected personal preset, or opens the create
+// dialog when no personal preset is selected.
+class SaveIconButton : public juce::TextButton
+{
+public:
+    SaveIconButton()
+    {
+        setTitle (scUtf8 ("Guardar preset"));
+        setTooltip (scUtf8 ("Guardar rapido: sobrescribe el preset personal seleccionado "
+                            "o crea uno nuevo si no hay ninguno"));
+    }
+
+    void paintButton (juce::Graphics& g, bool hover, bool down) override
+    {
+        const auto r = getLocalBounds().toFloat().reduced (2.0f);
+        if (hover || down)
+        {
+            g.setColour (juce::Colour (0xff40566a));
+            g.fillRoundedRectangle (r, 5.0f);
+        }
+        if (getToggleState())
+        {
+            g.setColour (juce::Colour (0xff2f6b4a));
+            g.fillRoundedRectangle (r, 5.0f);
+        }
+
+        const auto col = getToggleState() ? juce::Colour (0xffb7f2cf)
+                                          : juce::Colour (0xffc7d6e1);
+        const float cx = getWidth() * 0.5f;
+        const float cy = getHeight() * 0.5f;
+        const float w = 15.0f, h = 15.0f;
+        const juce::Rectangle<float> body (cx - w * 0.5f, cy - h * 0.5f, w, h);
+
+        g.setColour (col);
+        g.drawRoundedRectangle (body, 2.0f, 1.4f);
+        // Shutter at the top and label at the bottom, like a classic floppy.
+        g.fillRect (cx - 3.5f, body.getY() + 1.0f, 7.0f, 4.5f);
+        g.fillRect (cx - 4.5f, cy + 1.5f, 9.0f, 5.0f);
+        g.setColour (juce::Colour (0xff263746));
+        g.fillRect (cx - 2.0f, body.getY() + 2.0f, 4.0f, 2.5f);
+    }
+};
+
+//==============================================================================
+// Drop-down skin shared by the instrument and preset selectors: dark rounded
+// panels, amber selection accents and folder rows, so both menus read like the
+// same library instead of the stock JUCE popup.
+class ScMenuLookAndFeel : public juce::LookAndFeel_V4
+{
+public:
+    void drawPopupMenuBackground (juce::Graphics& g, int width, int height) override
+    {
+        g.fillAll (juce::Colours::transparentBlack);
+        const juce::Rectangle<float> r (0.5f, 0.5f,
+                                       juce::jmax (1.0f, float (width) - 1.0f),
+                                       juce::jmax (1.0f, float (height) - 1.0f));
+        g.setColour (juce::Colour (0xff16222d));
+        g.fillRoundedRectangle (r, 9.0f);
+        g.setColour (juce::Colour (0xff3e5568));
+        g.drawRoundedRectangle (r, 9.0f, 1.0f);
+        g.setColour (juce::Colour (0x1acfe4f2));
+        g.drawHorizontalLine (1, 13.0f, float (juce::jmax (14, width - 13)));
+    }
+
+    void drawPopupMenuSectionHeader (juce::Graphics& g, const juce::Rectangle<int>& area,
+                                     const juce::String& sectionName) override
+    {
+        g.setColour (juce::Colour (0xff7f95a6));
+        g.setFont (juce::Font (11.0f, juce::Font::bold));
+        g.drawFittedText (sectionName.toUpperCase(),
+                          area.getX() + 14, area.getY() + 2,
+                          area.getWidth() - 20, area.getHeight() - 2,
+                          juce::Justification::bottomLeft, 1);
+    }
+
+    void drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<int>& area,
+                            const bool isSeparator, const bool isActive,
+                            const bool isHighlighted, const bool isTicked,
+                            const bool hasSubMenu, const juce::String& text,
+                            const juce::String& shortcutKeyText,
+                            const juce::Drawable* icon,
+                            const juce::Colour* const textColourToUse) override
+    {
+        if (isSeparator)
+        {
+            auto r = area.reduced (10, 0);
+            r.removeFromTop (juce::roundToInt (float (r.getHeight()) * 0.5f));
+            g.setColour (juce::Colour (0xff334a5c));
+            g.fillRect (r.removeFromTop (1));
+            return;
+        }
+
+        auto r = area.reduced (4, 1);
+        if (isHighlighted && isActive)
+        {
+            g.setColour (juce::Colour (0xff2a465b));
+            g.fillRoundedRectangle (r.toFloat(), 5.0f);
+            g.setColour (juce::Colour (0x40eea63a));
+            g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 5.0f, 1.0f);
+        }
+
+        auto textArea = r.reduced (8, 0);
+        const auto iconArea = textArea.removeFromLeft (18);
+
+        if (isTicked)
+        {
+            g.setColour (juce::Colour (0xffeea63a));
+            g.fillRoundedRectangle (float (r.getX()) + 1.0f, float (r.getY()) + 3.0f,
+                                    3.0f, float (juce::jmax (1, r.getHeight() - 6)), 1.5f);
+            const auto dot = iconArea.withSizeKeepingCentre (7, 7).toFloat();
+            g.fillEllipse (dot);
+        }
+        else if (icon != nullptr)
+        {
+            icon->drawWithin (g, iconArea.toFloat(),
+                              juce::RectanglePlacement::centred | juce::RectanglePlacement::onlyReduceInSize,
+                              1.0f);
+        }
+
+        auto textColour = textColourToUse != nullptr ? *textColourToUse
+                                                     : juce::Colour (0xffd7e3ec);
+        if (! isActive)
+            textColour = juce::Colour (0xff6f8394);
+        else if (isTicked)
+            textColour = juce::Colour (0xffffd98a);
+        else if (isHighlighted)
+            textColour = juce::Colour (0xfff0f6fa);
+
+        g.setColour (textColour);
+        g.setFont (juce::Font (13.0f));
+        g.drawFittedText (text, textArea, juce::Justification::centredLeft, 1);
+
+        if (shortcutKeyText.isNotEmpty())
+        {
+            g.setColour (juce::Colour (0xff8799a7));
+            g.setFont (juce::Font (11.0f));
+            g.drawFittedText (shortcutKeyText, textArea, juce::Justification::centredRight, 1);
+        }
+
+        if (hasSubMenu)
+        {
+            const float h = 9.0f;
+            const float x = float (r.getRight() - 13);
+            const float cy = float (r.getCentreY());
+            juce::Path chevron;
+            chevron.startNewSubPath (x, cy - h * 0.5f);
+            chevron.lineTo (x + h * 0.55f, cy);
+            chevron.lineTo (x, cy + h * 0.5f);
+            g.setColour (isHighlighted ? juce::Colour (0xffeea63a)
+                                       : juce::Colour (0xff7f95a6));
+            g.strokePath (chevron, juce::PathStrokeType (1.8f));
+        }
+    }
+
+    void getIdealPopupMenuItemSize (const juce::String& text, const bool isSeparator,
+                                    int standardMenuItemHeight,
+                                    int& idealWidth, int& idealHeight) override
+    {
+        juce::LookAndFeel_V4::getIdealPopupMenuItemSize (text, isSeparator,
+                                                         standardMenuItemHeight,
+                                                         idealWidth, idealHeight);
+        if (! isSeparator)
+        {
+            idealHeight = 28;
+            idealWidth = juce::jmax (200, idealWidth + 34);
+        }
+    }
+
+    int getPopupMenuBorderSize() override { return 1; }
+};
+
+//==============================================================================
+// Signal Meter (from UltimateReference)
+class SignalMeter : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit SignalMeter (SpectrumProcessor& p) : processor (p)
+    {
+        setTitle ("Medidor de entrada");
+        setTooltip (scUtf8 ("Número superior: pico retenido 1 s y con descenso. Clic arriba: Peak / True Peak; clic en el centro: reiniciar máximos; clic abajo: LUFS S / RMS / LUFS M. Entrada."));
+        showTruePeak = bool (processor.getUiSetting ("meterTruePeak", false));
+        showRms = bool (processor.getUiSetting ("meterShowRms", false));
+        showShortTerm = bool (processor.getUiSetting ("meterLufsShort", true));
+        processor.pendingSamplePeak.exchange (0.0f);
+        processor.pendingTruePeak.exchange (0.0f);
+    }
+
+    bool showTruePeak = false, showRms = false, showShortTerm = true;
+    float peakDb = -120, livePeakDb = -120, levelDb = -120;
+    bool frozen = false;
+
+    void updateValues()
+    {
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+        const double dt = lastUpdateMs > 0 ? (now - lastUpdateMs) / 1000.0 : 0.0;
+        lastUpdateMs = now;
+
+        const float sample = processor.pendingSamplePeak.exchange (0.0f, std::memory_order_relaxed);
+        const float tp = processor.pendingTruePeak.exchange (0.0f, std::memory_order_relaxed);
+
+        if (frozen) return;
+
+        const bool unsupported = showTruePeak && processor.getCurrentSampleRate() >= 192000;
+        const float level = juce::Decibels::gainToDecibels (showTruePeak ? tp : sample, -200.0f);
+        meterDisplay.advance (unsupported ? -200.0f : level, dt);
+        peakDb = unsupported ? -120.0f : meterDisplay.held;
+        livePeakDb = unsupported ? -120.0f : meterDisplay.bar;
+        levelDb = showRms ? juce::Decibels::gainToDecibels (processor.meterRms.load(), -120.0f)
+                          : (showShortTerm ? processor.meterLufsShort.load() : processor.meterLufs.load());
+        repaint();
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.position.y < 42)
+        {
+            showTruePeak = !showTruePeak;
+            resetDisplay();
+            processor.setUiSetting ("meterTruePeak", showTruePeak);
+        }
+        else if (e.position.y > getHeight() - 42)
+        {
+            if (!showRms) { showRms = true; }
+            else if (showShortTerm) { showRms = false; showShortTerm = false; }
+            else { showRms = false; showShortTerm = true; }
+            processor.setUiSetting ("meterShowRms", showRms);
+            processor.setUiSetting ("meterLufsShort", showShortTerm);
+        }
+        else
+        {
+            resetDisplay();
+        }
+        updateValues();
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto b = getLocalBounds().toFloat();
+        g.setColour (juce::Colour (0xff202f3d));
+        g.fillRoundedRectangle (b, 8);
+        g.setColour (juce::Colour (0xffaabac7));
+        g.setFont (7.0f);
+        g.drawText ("v0.4.1", 0, 0, getWidth(), 8, juce::Justification::centred);
+        g.setFont (10.0f);
+        g.drawText (showTruePeak ? "TRUE PEAK" : "PEAK", 0, 8, getWidth(), 14, juce::Justification::centred);
+        g.setFont (15.0f);
+        g.setColour (juce::Colours::white);
+        g.drawText (peakDb <= -119.0f ? "--" : juce::String (peakDb, 1), 0, 23, getWidth(), 20, juce::Justification::centred);
+        g.setFont (10.0f);
+        g.setColour (juce::Colour (0xffaabac7));
+        g.drawText (showRms ? "RMS" : (showShortTerm ? "LUFS S" : "LUFS M"), 0, getHeight() - 19, getWidth(), 16, juce::Justification::centred);
+        g.setFont (15.0f);
+        g.setColour (juce::Colours::white);
+        g.drawText (levelDb <= -119.0f ? "--" : juce::String (levelDb, 1), 0, getHeight() - 39, getWidth(), 20, juce::Justification::centred);
+
+        float top = 49.0f, bottom = float (getHeight() - 44), h = bottom - top;
+        int steps = int (h / 6);
+        float norm = juce::jlimit (0.0f, 1.0f, (livePeakDb + 48.0f) / 48.0f);
+        for (int i = 0; i < steps; ++i)
+        {
+            float y = bottom - (i + 1) * 6.0f;
+            g.setColour ((i + 1) <= norm * steps ? juce::Colour (0xff467fc3) : juce::Colour (0xff344758));
+            g.fillRoundedRectangle (11, y, float (getWidth() - 22), 3.5f, 1.5f);
+        }
+        float py = bottom - h * juce::jlimit (0.0f, 1.0f, (peakDb + 48.0f) / 48.0f);
+        g.setColour (juce::Colour (0xff91bbfb));
+        g.fillRoundedRectangle (10, py, float (getWidth() - 20), 3, 1.5f);
+    }
+
+private:
+    void resetDisplay()
+    {
+        meterDisplay.reset();
+        processor.pendingSamplePeak.exchange (0.0f, std::memory_order_relaxed);
+        processor.pendingTruePeak.exchange (0.0f, std::memory_order_relaxed);
+        processor.resetMeterPeaks.store (true);
+    }
+
+    SpectrumProcessor& processor;
+    MeterBallistics meterDisplay;
+    double lastUpdateMs = 0;
+};
+
+//==============================================================================
+// Main Editor (combines MeteringClone architecture + UltimateReference features)
+class SpectrumEditor : public juce::AudioProcessorEditor,
+                       private juce::Timer,
+                       public juce::FileDragAndDropTarget
+{
+public:
+    static constexpr const char* kUiVersion = "SC 0.9.0";
+    static constexpr int kAllInstrumentsId = 100;
+    static constexpr int kGraphPanelHeight = 118;
+    // Reffrey reference adaptation: compensate the display slope of the
+    // source analyzer (SPAN-like, 4.5 dB/oct by default) when projecting its
+    // transcribed marks onto Ultimate Reference's RTA scale. This is a display
+    // transformation only: the analyzer measurement and audio are untouched.
+    static constexpr int kPresetAdaptOriginal = 1;
+    static constexpr int kPresetAdapt3 = 2;
+    static constexpr int kPresetAdapt45 = 3;
+    static constexpr int kPresetAdapt6 = 4;
+    static constexpr int kPresetAdaptDefault = kPresetAdapt45;
+    struct Bubble;
+    explicit SpectrumEditor (SpectrumProcessor&);
+    ~SpectrumEditor() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void filesDropped (const juce::StringArray& files, int x, int y) override;
+    bool keyPressed (const juce::KeyPress&) override;
+    void visibilityChanged() override;
+
+private:
+    friend struct SpectrumAnalyzerTestAccess;
+
+    // Timer
+    void timerCallback() override;
+
+    // Analyzer profiles (Logic vs T-Racks)
+    void applyAnalyzerProfile (int profileId);
+
+    // Coordinate mapping
+    float xForHz (float) const;
+    float hzForX (float) const;
+    float yForDb (float) const;
+
+    // Frequency-axis zoom menu entry (public zoom helpers live below).
+    void showGraphColourMenu();
+
+    // RTA/FFT engine
+    bool shouldUseRta() const;
+    void prepareRtaIfNeeded();
+    void getBandLayout (int& count, int& first, float& divisions) const;
+    void getBandEdges (int index, int count, int first, float divisions, float& low, float& high) const;
+    void resetBandState();
+
+    // Helpers
+    float tiltSlope() const;
+    float lowHz() const;
+    float highHz() const;
+    float topDb() const;
+    float rangeDb() const;
+    float releaseDb() const;
+    int numBands() const;
+
+    // UI state
+    void updateVisibility();
+    void updateGraphMenuToggle();
+    void updatePeakHoldButton();
+    void showSettingsMenu();
+    void showSettings (bool);
+    void createSettingsWindow();
+    void setGraphLinkEnabled (bool shouldLink);
+    void refreshGraphVisibility();
+    void setBandViewEnabled (bool shouldShow);
+    void setSoloBand (int index, bool enable);
+
+    // Plot presentation: TDR Prism-style styles (bars / line / fill / half
+    // fill / x-ray) and spectral smoothing (raw ... human ERB).
+    int plotStyleId() const;
+    std::vector<float> displayCurve (const float* src, int n,
+                                     const std::vector<float>& centres) const;
+    juce::Path makeCurvePath (const float* db, int n,
+                              const std::vector<float>& centres,
+                              float viewLo, float viewHi,
+                              float tiltDbPerOct) const;
+
+    // Keeps the Metering settings panel and the editor's quick controls in
+    // sync. The panel edits the APVTS; the visible bars read the quick combos.
+    void syncEditorFromParams();
+    void setChoiceParam (const char* id, int index);
+    void setFloatParam (const char* id, float value);
+
+    // Bubble hit testing: rect of the drawn label and whether the point lies on
+    // a drawn bar body (used by the double-click-to-create shortcut).
+    int bubbleAt (juce::Point<float>) const;
+    bool isOnBarBody (juce::Point<float>) const;
+    // Edge hit testing for resizing: returns the bubble index and sets `edge`
+    // to 1=left, 2=right, 3=top, 4=bottom; -1 when no edge is under the point.
+    int bubbleEdgeAt (juce::Point<float>, int& edge) const;
+
+public:
+    void settingsWindowClosed();
+    void setGraphView (bool);
+    void showPresetMenu();
+    void promptPresetName (bool rename);
+    void promptPresetMetadata (bool editSelected = false);
+    void quickSavePreset();
+    // Overwrites the selected personal preset with the current workspace while
+    // keeping Edit mode and the selection intact, so it can be repeated.
+    bool overwriteSelectedPreset();
+    void toggleFavorite();
+    void updateFavoriteButton();
+    void buildPresetFolderMenu (juce::PopupMenu&);
+    void promptBubbleEdit (int index);
+    void promptSongGenreEdit();
+    void toggleEditMode();
+    bool canEditSavedPreset() const;
+    void updateEditButton();
+    juce::ValueTree captureUserPreset() const;
+    void loadUserPreset (int index);
+    void reportPresetResult (const juce::Result& result);
+    void refreshCustomPresets (int selectedId);
+    // Rescans the presets folder when it changed on disk (files moved between
+    // genre folders, renamed, added or removed) and keeps the selected preset
+    // pointing at the same entry by name.
+    void syncCustomPresetsFromDisk();
+    // Built-in songs are also exported as .scpreset files under
+    // Presets\Canciones integradas\<Genero>\ so every preset (personal and
+    // built-in) can be browsed, copied or reorganised from Explorer. Moving a
+    // built-in file to another genre folder re-categorises the song too.
+    juce::File builtinPresetsFolder() const;
+    static juce::ValueTree makeBuiltinPresetFile (const SongPreset& song, int index,
+                                                  const juce::String& genre,
+                                                  const juce::String& artist);
+    void syncBuiltinPresetFiles (bool forceRescan = false);
+    void setBuiltinSongGenre (int songIndex, const juce::String& genre);
+
+    // Reffrey -> Ultimate Reference reference adaptation (public so regression
+    // tests can verify the formula and that relative gaps are preserved).
+    static float presetAdaptSlopeForId (int id);
+    float presetAdaptSlope() const;
+    static float reffreyCompensationDb (float hz, float slopeDbPerOct);
+    float songAnchorBaseDb (const SongPreset& song) const;
+    float adaptedPresetMarkDb (const SongPreset& song, const PresetMark& mark) const;
+    void setPresetAdaptation (int id);
+
+    // Bubble editing (public so tools and regression tests can drive it).
+    void addBubble();
+    void saveBubbles();
+    void loadBubbles();
+    juce::Rectangle<float> bubbleRect (const Bubble&) const;
+    // Workspace bubbles are hidden while a built-in song is selected; Edit mode
+    // and visibility are both required to create, move, resize or delete them.
+    bool bubblesAllowedForPreset() const;
+    bool canEditBubblesNow() const;
+
+    // Frequency-axis zoom for precise bubble placement (public so regression
+    // tests can verify the 20 Hz - 20 kHz limits and the sideways pan).
+    void resetGraphZoom();
+    void zoomGraphAt (float factor, float anchorX);
+    void panGraphZoom (int direction);
+    void panGraphByPixels (float dx);
+
+    // Band audition visibility. While a fixed band is soloed the graph only
+    // shows that band so the picture matches what is being heard.
+    bool bandAuditionActive() const;
+    bool bandAuditionIncludes (float hz) const;
+
+    // Bubble/mark visibility. An empty filter shows every bubble and mark in
+    // the current genre/preset; a non-empty filter shows only that element.
+    bool bubbleMatchesFilter (const Bubble&) const;
+    bool markMatchesFilter (const PresetMark&) const;
+    // A bubble is only drawn/clickable when its octave span overlaps the
+    // visible frequency window; otherwise it would pile up on the plot edge.
+    bool bubbleVisibleInZoom (const Bubble&) const;
+    juce::StringArray buildBubbleFilterMenu (juce::PopupMenu&) const;
+    void setBubbleViewElement (const juce::String& element);
+    juce::String newBubbleElement() const;
+
+    // Hand-drawn annotations (brush). Each stroke keeps its points as
+    // {frequency, level} pairs so it stays glued to the spectrum while the
+    // frequency axis is zoomed or panned. Strokes live in the same Preset tree
+    // as the bubbles, so they travel with personal presets and saved sessions.
+    struct Stroke
+    {
+        juce::uint32 colour = 0xffeea63a;
+        float width = 2.5f;
+        std::vector<juce::Point<float>> points; // x = Hz, y = dB (pre display gain)
+    };
+    enum class BrushTool { freehand, line };
+
+    void setBrushEnabled (bool);
+    void showBrushMenu();
+    void beginStroke (juce::Point<float> pos, bool forceLine);
+    void extendStroke (juce::Point<float> pos);
+    void endStroke();
+    juce::Point<float> strokePointFor (juce::Point<float> pixel) const;
+    void paintStrokes (juce::Graphics&) const;
+    void saveStrokes();
+    void loadStrokes();
+    void clearStrokes();
+    void undoLastStroke();
+
+    // Undo/Redo for bubbles
+    void checkpointBubbles();
+    void undoBubbles();
+    void redoBubbles();
+    void updateUndoButtons();
+
+    // Processor reference
+    SpectrumProcessor& processor;
+
+    // Shared popup skin for the instrument and preset libraries. Declared
+    // before the components so it outlives every control that points at it.
+    ScMenuLookAndFeel menuLookAndFeel;
+
+    // UI Components (UltimateReference style)
+    SignalMeter signalMeter { processor };
+
+    // MeteringClone's recovered fractional-octave filter bank. This is the
+    // actual bar-measurement engine: 20 kHz-anchored grid, prewarped 4th-order
+    // Butterworth bands, per-band attack/release and peak hold.
+    RtaBank rtaLive, rtaReference;
+
+    // RTA state
+    bool rtaEnabled = true, lastRtaPath = false;
+    int rtaConfigSignature = -1;
+    double rtaConfiguredRate = 0.0;
+
+    // Legacy FFT for non-RTA mode
+    juce::dsp::FFT fft { SpectrumProcessor::order };
+    juce::dsp::WindowingFunction<float> window { SpectrumProcessor::size, juce::dsp::WindowingFunction<float>::hann };
+    std::array<float, SpectrumProcessor::bins> power{}, peakTrace{}, held{};
+    std::array<float, 512> bandPower{}, bandPeak{}, bandHeld{},
+                           referenceBandPower{}, referenceBandPeak{}, referenceBandSmoothed{};
+    std::array<float, 512> bandSmoothed{}, bandAveraged{};
+    // RMS curve (fast / medium / slow) drawn as a line over the bars.
+    std::array<float, 512> bandRmsCurve{}, referenceBandRmsCurve{};
+    // Infinite timing: running power average over every processed hop.
+    std::array<double, 512> bandInfPower{}, referenceBandInfPower{};
+    int infFrames = 0;
+    float rmsCurveCoef = 0.0f;
+    int lastRmsMode = -1;
+    std::array<double, 512> bandHeldUntil{};
+    float coefAttack = 0, coefRelease = 0, coefAverage = 0;
+    int bandSignature = -1;
+    std::array<float, SpectrumProcessor::size> history{}, historyRight{}, historyRef{}, historyRefRight{};
+    int historySamples = 0;
+    std::array<double, SpectrumProcessor::bins> heldUntil{};
+    double diagnosticLastCallbackMs = 0.0, diagnosticMaxCallbackMs = 0.0;
+
+    // Preset marks and bubbles (defined in PresetData.h). `element` groups
+    // several bubbles that describe the same instrument (for example the low,
+    // mid and high hits of a kick) so the graph can show one element at a time.
+    struct Bubble { juce::String genre, element, name; float hz, db; float widthOct = 0.5f; juce::uint32 colour = 0; float heightDb = 0.0f; };
+
+    // UI Controls
+    juce::ComboBox analyzerProfile, mode, hold, refs, bands, top, range, rate, tilt, anchor, zoom, detail, channel, axis, graphHeight, plotStyle, smoothing, presetAdapt;
+    PresetComboBox songs;
+    SubtleCombo genre, element;
+    juce::TextButton load{"Cargar referencia"}, add{"+ Burbuja"}, clear{"Limpiar"}, reset{"Reset"},
+                     presetPrev{"<"}, presetNext{">"}, presetActions{"..."},
+                     favoriteButton{juce::String::fromUTF8("\xE2\x99\xA1")},
+                     undoButton{juce::String::fromUTF8("\xe2\x86\xb6")},
+                     redoButton{juce::String::fromUTF8("\xe2\x86\xb7")},
+                     editButton{"Edit"},
+                     graphMenuToggle{juce::String::fromUTF8("\xE2\x96\xB2")},
+                     peakHoldButton{"Hold"},
+                     stereoButton{scUtf8 ("Estéreo")}, monoButton{"Mono"}, sideButton{"Side"};
+    SaveIconButton saveButton;
+    ABButton ab;
+    GraphViewButton graphOnly;
+    SettingsIconButton settings;
+    GraphActionButton freezeButton{GraphActionButton::snowflake}, overlayButton{GraphActionButton::overlay};
+    BrushIconButton brushButton;
+    // Link toggle (chain icon): when on, mix A and reference B are drawn
+    // together; when off, only the selected A/B curve is drawn.
+    bool frozen = false, graphLinkEnabled = true,
+         mixGraphEnabled = true, referenceGraphEnabled = true,
+         infiniteByButton = false,
+         bandViewEnabled = false,
+         editMode = false,
+         graphMenuExpanded = false,
+         brushEnabled = false;
+    // Frequency zoom override for the graph (0/0 means no zoom).
+    double graphZoomLo = 0.0, graphZoomHi = 0.0;
+    // Empty means "every bubble/mark in the current genre/preset". A name
+    // limits the graph to the bubbles and preset marks of that element.
+    juce::String bubbleViewElement;
+    // Empty-graph drag-to-pan while the frequency axis is zoomed.
+    bool panPending = false, panningGraph = false;
+    float panStartX = 0.0f, panLastX = 0.0f;
+    int holdBeforeInfinite = 1;
+    juce::Label status;
+    juce::Slider displayGain;
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::Rectangle<float> graph;
+
+    // State
+    std::vector<Bubble> bubbles;
+    std::vector<Stroke> strokes;
+    Stroke strokeDraft;
+    bool drawingStroke = false, strokeIsLine = false;
+    juce::Point<float> lastStrokePixel;
+    BrushTool brushTool = BrushTool::freehand;
+    juce::uint32 brushColour = 0xffeea63a;
+    float brushWidth = 2.5f;
+    std::vector<std::vector<Bubble>> undoHistory, redoHistory;
+    bool dragRecorded = false, inspecting = false;
+    juce::Point<float> inspectPoint;
+    int dragging = -1;
+    int hoverBubble = -1, resizingBubble = -1, resizeEdge = 0;
+    int holdBeforeOff = 3;
+    double lastFrame = 0;
+
+    // One .scpreset file per preset, arranged in genre sub-folders, so the
+    // library can be reorganised directly from Explorer (moving a file to a
+    // genre folder re-categorises it).
+    CustomPresets customPresets { getUltimateReferenceDataDir().getChildFile ("Presets") };
+    bool customLibraryReady = false;
+    double lastPresetFolderCheckMs = 0.0;
+    juce::String builtinPresetSignature { "<uninitialized>" };
+    std::vector<SongPreset> songPresets;
+    bool graphView = false, settingsOpen = false;
+
+    // Settings Panel (from MeteringClone)
+    MeteringSettingsPanel settingsPanel;
+    std::unique_ptr<juce::DocumentWindow> settingsWindow;
+    bool settingsVisible = false;
+    int lastFiltersParam = -2, lastChannelParam = -2, lastTiltParam = -2, lastHoldParam = -2;
+
+    // Reference pane: waveform, loop, cues, sync and overlap.
+    juce::TextButton refEditor {"Ref"};
+    ReferencePanel referencePanel { processor };
+    ReferenceSlotBar referenceSlots { processor };
+    std::unique_ptr<juce::DocumentWindow> referenceWindow;
+    bool referencePaneOpen = false;
+
+    // Range chooser shown right after loading a reference.
+    ReferenceRangePanel rangePanel { processor };
+    std::unique_ptr<juce::DocumentWindow> rangeWindow;
+    int lastReferenceRevision = -1;
+
+    void showReferencePane (bool shouldShow);
+    void createReferenceWindow();
+    void referenceWindowClosed();
+    void openRangeChooser();
+    void createRangeWindow();
+    void rangeWindowClosed();
+
+    // Loads into a specific BluPrint-style slot (-1 appends) and refreshes the
+    // selector, the slot strip and the pane.
+    void chooseReferenceFile (int slotIndex);
+    bool loadReferenceFile (const juce::File&, int slotIndex);
+    int firstFreeReferenceSlot() const;
+    void rebuildReferenceSelector();
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpectrumEditor)
+};

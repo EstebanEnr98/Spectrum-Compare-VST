@@ -1,0 +1,6 @@
+NOVEDADES
+- Selector de rango: espectro completo, 16-250 Hz o 16-500 Hz. El eje logaritmico, barras, presets y referencias siguen el rango seleccionado. El zoom amplifica la visualizacion, no el audio.
+- Detalle visual alto: 255 barras interpoladas/agrupadas con la FFT existente de 8192 muestras. No aumenta la resolucion fisica de frecuencia: a 44,1 kHz la separacion FFT es aprox. 5,38 Hz y a 48 kHz aprox. 5,86 Hz. En particular, los graves no tienen 255 mediciones independientes. Para mayor resolucion real haria falta una ventana FFT mayor o un banco de filtros y calibracion, lo cual no se implemento.
+- Tilt visual predeterminado ahora 0 dB/oct. A +4,5 dB/oct y 50 Hz se aplica visualmente 4,5*log2(50/1000) = -19,45 dB; esa diferencia puede explicar gran parte del cambio visto en el kick. Tilt no modifica la senal. El valor predeterminado real en Logic no se ha comprobado.
+- No hay calibracion o verificacion cruzada con Logic; ventanas, bandas, normalizacion, canales y medicion Peak/RMS pueden producir diferencias. No se aplico una ganancia arbitraria para forzar coincidencia.
+- Version no compilada ni probada en Windows. Requiere la actualizacion anterior instalada, incluido SongPresets.h y PluginProcessor.cpp con ventanas solapadas.

@@ -1,0 +1,489 @@
+#pragma once
+
+#include <JuceHeader.h>
+#include <array>
+#include <atomic>
+#include <memory>
+#include <vector>
+#include "../third_party/libebur128/ebur128.h"
+
+#include "Parameters.h"
+#include "FftAnalyzer.h"
+#include "RtaBank.h"
+#include "Spectrogram.h"
+#include "Loudness.h"
+#include "DynamicRange.h"
+#include "PhaseScope.h"
+#include "VuPpm.h"
+#include "PeakMeter.h"
+#include "Biquad.h"
+
+class SpectrumProcessor : public juce::AudioProcessor
+{
+public:
+    // SpectrumProcessor constants (for reference track FFT)
+    static constexpr int order = 12;
+    static constexpr int size = 1 << order;
+    static constexpr int bins = size / 2;
+    static constexpr int hop = size / 4;
+
+    // Metric AB keeps five fixed cue slots, each with its own loop frame.
+    // A negative loop end means "no loop frame stored"; active is false for an
+    // empty slot. Slots never renumber when a cue is moved or removed.
+    static constexpr int maxReferenceCues = 5;
+    static constexpr int maxReferenceSlots = 8;
+    static constexpr int referenceLoopPoints = 4;
+
+    struct Cue
+    {
+        double seconds = 0.0;
+        double loopEndSec = -1.0;
+        bool loop = false;
+        bool active = false;
+        juce::String name;
+    };
+
+    // Metric AB playback methods: Manual, Latch, Cue and Sync.
+    enum class RefPlaybackMode { Manual = 0, Latch = 1, Cue = 2, Sync = 3 };
+
+    // Metric AB loudness matching modes.
+    enum class LoudnessMatchMode { ToA = 0, ToB = 1, ToLowest = 2, ToLufs = 3 };
+
+    // BluPrint style saved loops: four recallable loop regions per reference.
+    struct LoopPoint
+    {
+        double startSec = -1.0;
+        double endSec = -1.0;
+        bool set = false;
+    };
+
+    struct Reference
+    {
+        juce::String name, path;
+        juce::AudioBuffer<float> audio;
+        double sampleRate = 44100;
+        std::array<float, bins> spectrum{};
+
+        // Waveform overview for the reference pane (min/max per bucket).
+        std::vector<float> waveMin, waveMax;
+        // Fixed five-slot cue bank (Metric AB). Empty slots keep active=false.
+        std::array<Cue, maxReferenceCues> cues{};
+        // Selected region of the file (the part the user chose to work with).
+        double regionStartSec = 0.0, regionEndSec = 0.0;
+        // Tempo used to snap cue points to the beat grid. Zero means "use the
+        // host tempo, or 120 BPM when no host tempo is available".
+        double bpm = 0.0;
+
+        // Per-reference trim so every slot can be loudness matched.
+        float gainDb = 0.0f;
+        // Cached mean level of the decoded file (dBFS), computed once on load.
+        float levelDb = -120.0f;
+        // Cached Integrated LUFS of the complete file (BS.1770 gated). Used by
+        // Match when no region is marked, so a reference can be matched from
+        // its full-song loudness instead of its peak/RMS level.
+        float integratedLufsDb = -120.0f;
+
+        // ---- Fingerprint (cached on load, comparable without the audio) ----
+        // Crest factor = true-ish peak minus RMS, in dB.
+        float crestDb = 0.0f;
+        // Mid/side width in 0..1 (sqrt(side / (mid + side))).
+        float stereoWidth = 0.0f;
+        // L/R correlation in -1..1.
+        float correlation = 1.0f;
+        // Highest absolute sample value of the file.
+        float peakDb = -120.0f;
+
+        // Four saved loops (I-IV) and the last recalled one.
+        std::array<LoopPoint, referenceLoopPoints> loopPoints{};
+        int activeLoopPoint = -1;
+        // Metric AB remembers the selected cue per reference track.
+        int selectedCue = -1;
+
+        double durationSec() const noexcept
+        {
+            return sampleRate > 0.0 ? double (audio.getNumSamples()) / sampleRate : 0.0;
+        }
+    };
+
+    SpectrumProcessor();
+    ~SpectrumProcessor() override;
+
+    // AudioProcessor overrides
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override;
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return "Ultimate Reference"; }
+    bool acceptsMidi()  const override { return false; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    // Reference track management
+    bool loadReference (const juce::File&, juce::String& error);
+    // Loads into a specific slot (replaces it if occupied, otherwise appends).
+    bool loadReferenceIntoSlot (const juce::File&, int slotIndex, juce::String& error);
+    void selectReference (int index);
+    void selectNextReference (int direction = 1);
+    bool removeReference (int index);
+    void clearReferences();
+    int referenceCount() const;
+    // True when at least one slot holds a decoded reference (holes do not count).
+    bool hasLoadedReference() const;
+    juce::String referenceName (int index) const;
+    juce::String activeReferenceName() const;
+    int activeReferenceIndex() const;
+    std::array<float, bins> referenceSpectrum() const;
+    double referenceSampleRate() const;
+
+    // ---- Reference transport -------------------------------------------
+    // The active region is the part of the file the user chose at load time
+    // (or selected later in the reference pane). Playback is always confined
+    // to it; Loop wraps inside it, otherwise playback stops at its end.
+    double referenceDuration() const;
+    double referencePosition() const;
+    void   setReferencePosition (double seconds);
+
+    void   setReferenceRegion (double startSeconds, double endSeconds);
+    double referenceRegionStart() const;
+    double referenceRegionEnd() const;
+
+    void setReferenceLoop (bool shouldLoop);
+    bool isReferenceLoop() const;
+    void setReferencePlaying (bool shouldPlay);
+    bool isReferencePlaying() const;
+
+    // Tempo used to quantize cue points onto the beat grid. When the loaded
+    // reference has no explicit BPM, the host tempo is used, then 120 BPM.
+    double referenceBpm() const;
+    void   setReferenceBpm (double bpm);
+    double quantizeReferenceTime (double seconds) const;
+
+    // Follows the host transport with a user offset (reference = host - offset).
+    void setReferenceSync (bool shouldSync);
+    bool isReferenceSync() const;
+    void setReferenceSyncOffset (double seconds);
+    double referenceSyncOffset() const;
+
+    // Overlap: add the reference to the plugin output so both can be heard.
+    // Metric AB calls this the A+B stream. The blend defaults to 0 (A or B
+    // only) and can be raised later.
+    void setReferenceOverlap (bool shouldOverlap);
+    bool isReferenceOverlap() const;
+    void setReferenceOverlapGain (float gain);
+    float referenceOverlapGain() const;
+
+    // Metric AB stream faders (A = DAW/mix, B = all reference tracks).
+    void setMixGainDb (float decibels);
+    float mixGainDb() const;
+    void setReferenceStreamGainDb (float decibels);
+    float referenceStreamGainDb() const;
+
+    // Monitor utilities.
+    void setMonoOperation (bool shouldBeMono);
+    bool isMonoOperation() const;
+    // Sample alignment for the A+B stream (Metric AB PDC / sample trim).
+    void setReferenceSampleOffset (int samples);
+    int referenceSampleOffset() const;
+
+    // Loudness matching (Metric AB Match menu).
+    void setLoudnessMatchMode (LoudnessMatchMode mode);
+    LoudnessMatchMode loudnessMatchMode() const;
+    void setLoudnessTargetLufs (float lufs);
+    float loudnessTargetLufs() const;
+    bool matchReferenceLevel (LoudnessMatchMode mode = LoudnessMatchMode::ToA);
+    bool matchAllReferences (LoudnessMatchMode mode = LoudnessMatchMode::ToA);
+    // Integrated LUFS of the active reference over its marked region. When the
+    // region covers the whole file (or is too short to measure), the cached
+    // full-song Integrated LUFS is returned instead.
+    float referenceRegionLufs() const;
+    // Integrated LUFS of the DAW/mix captured during this session (falls back
+    // to the 5 s smoothed RMS level while the first blocks accumulate).
+    float mixIntegratedLufs() const;
+
+    // Waveform overview and cues (message thread).
+    std::vector<float> referenceWaveMin() const;
+    std::vector<float> referenceWaveMax() const;
+    // Fixed Metric AB cue bank. Inactive slots are skipped by navigation.
+    int referenceCueCount() const;
+    bool referenceCueActive (int index) const;
+    int referenceCueSlotCount() const { return maxReferenceCues; }
+    double referenceCueTime (int index) const;
+    juce::String referenceCueName (int index) const;
+    void addReferenceCue (double seconds, const juce::String& name);
+    void setReferenceCue (int slot, double seconds, const juce::String& name);
+    void removeReferenceCue (int index);
+    void clearReferenceCues();
+    void renameReferenceCue (int index, const juce::String& name);
+
+    // Metric AB style cue slots: each cue carries its own loop frame, the
+    // selected cue jumps the playhead and confines loop playback to
+    // [cue, cueLoopEnd]. Cue operations are safe to call from the UI thread.
+    int  referenceSelectedCue() const;
+    void selectReferenceCue (int index, bool startPlayback = true);
+    void selectAdjacentReferenceCue (int direction);
+    void clearReferenceCueSelection();
+    double referenceCueLoopEnd (int index) const;
+    bool referenceCueLoopEnabled (int index) const;
+    bool referenceCueLoopSet (int index) const;
+    void setReferenceCueLoopEnd (int index, double seconds);
+    void setReferenceCueLoopEnabled (int index, bool shouldLoop);
+    void moveReferenceCue (int index, double seconds);
+
+    // Loop region helpers. Reset restores the full track as loop region;
+    // delete removes the marker (and the per-cue loop frame).
+    void resetReferenceLoop();
+    void deleteReferenceLoopMarker();
+    // Metric AB loop editing tools (work on the selected cue or the region).
+    void doubleReferenceLoop();
+    void halveReferenceLoop();
+    void moveReferenceLoop (int direction);
+    bool referenceLoopIsFullTrack() const;
+
+    // Four saved loops per reference (BluPrint style Loop point I-IV).
+    bool referenceLoopPointSet (int point) const;
+    double referenceLoopPointStart (int point) const;
+    double referenceLoopPointEnd (int point) const;
+    int referenceActiveLoopPoint() const;
+    void storeReferenceLoopPoint (int point);
+    void applyReferenceLoopPoint (int point);
+    void clearReferenceLoopPoint (int point);
+
+    // Per-reference output trim and a 5 second loudness match against the mix.
+    float referenceGainDb (int index = -1) const;
+    void setReferenceGainDb (float decibels, int index = -1);
+    float mixLevelDb() const;
+    float referenceLevelDb() const;
+
+    // ---- Reference fingerprint (cached at load time) -------------------
+    // These values are cheap to read from the UI and can be stored in a
+    // reference set preset so profiles can be compared without audio.
+    float referenceCrestDb (int index = -1) const;
+    float referenceStereoWidth (int index = -1) const;
+    float referenceCorrelation (int index = -1) const;
+    float referencePeakDb (int index = -1) const;
+    juce::String referenceFingerprintText (int index = -1) const;
+
+    // ---- Band audition (solo / mix-minus-reference) --------------------
+    // mode 0 = off, 1 = isolate the band, 2 = difference (filtered A - B).
+    void setBandAudition (int mode, float lowHz, float highHz);
+    int   bandAuditionMode() const;
+    float bandAuditionLow() const;
+    float bandAuditionHigh() const;
+
+    // ---- Automatic latency compensation --------------------------------
+    // Estimates the sample delay between the DAW/mix and the reference by
+    // cross-correlating the live ring buffers. Returns the lag in samples
+    // (positive = reference arrives later) and applies it as sample trim.
+    int estimateReferenceLatency (int maxLagSamples = 1024);
+    // Normalised correlation score of the last estimate (0..1). Values below
+    // ~0.35 mean the material differed and the offset was left untouched.
+    float lastLatencyScore() const { return lastLatencyScoreValue.load(); }
+    // Convenience wrapper used by the reference menu.
+    int autoCompensateLatency() { return estimateReferenceLatency(); }
+
+    // ---- Reference set serialization -----------------------------------
+    // Reusable tree of Reference nodes (paths, regions, cues, loops, gains,
+    // fingerprints). Used by getStateInformation and by saved sets.
+    juce::ValueTree serializeReferences() const;
+    bool restoreReferences (const juce::ValueTree& root, juce::String& error);
+
+    // Playback method (Manual / Latch / Cue / Sync).
+    void setReferencePlaybackMode (RefPlaybackMode mode);
+    RefPlaybackMode referencePlaybackMode() const;
+
+    // Captures the DAW playhead as the sync start ("Set" in Metric AB) and
+    // exposes the last host time for the UI.
+    void setReferenceSyncFromHost();
+    double lastHostTime() const;
+
+    // Bumped whenever the reference list / region / cues change, so the pane
+    // knows when to refresh its cached waveform.
+    int referenceRevision() const;
+
+    // Analysis FIFO for editor (reference track FFT)
+    bool popFFT (std::array<float, hop>& dst,
+                 std::array<float, hop>* second = nullptr,
+                 std::array<float, hop>* refLeft = nullptr,
+                 std::array<float, hop>* refRight = nullptr,
+                 bool* matchesCurrentMode = nullptr,
+                 std::array<float, hop>* rawLeft = nullptr,
+                 std::array<float, hop>* rawRight = nullptr);
+
+    // Atomic state for editor (lock-free readouts)
+    std::atomic<bool> audition{false};
+    std::atomic<int> analysisChannel{0};
+    std::atomic<bool> resetMeterPeaks{false};
+
+    // Meter readouts (updated from audio thread)
+    std::atomic<float> inPeak{0}, inRms{0}, inWidth{0};
+    std::atomic<float> mixRmsDb{-120.0f};   // 5 s smoothed mix level for matching
+    std::atomic<float> meterPeak{0}, meterTruePeak{0};
+    std::atomic<float> meterPeakMax{0}, meterTruePeakMax{0};
+    std::atomic<float> meterRms{0};
+    std::atomic<float> meterLufs{-120}, meterLufsShort{-120}, meterLufsIntegrated{-120};
+    std::atomic<float> pendingSamplePeak{0}, pendingTruePeak{0};
+
+    double getCurrentSampleRate() const { return sampleRate.load(); }
+
+    // Diagnostic snapshots
+    int analysisQueueSamples() const noexcept { return fifo.getNumReady(); }
+    unsigned long long analysisDroppedSamples() const noexcept { return analysisDropped.load(std::memory_order_relaxed); }
+
+    // UI settings persistence (ValueTree for non-APVTS settings)
+    juce::ValueTree preset{"Preset"};          // Bubbles, custom presets
+    juce::ValueTree uiSettings{"UiSettings"};  // Editor UI state
+
+    void setUiSetting (const juce::Identifier&, const juce::var&);
+    juce::var getUiSetting (const juce::Identifier&, const juce::var&) const;
+
+    // Access to DSP objects for editor
+    FftAnalyzer& getAnalyzer() { return analyzer; }
+    RtaBank& getRta() { return rta; }
+    Spectrogram& getSpectrogram() { return spectrogram; }
+    Loudness& getLoudness() { return loudness; }
+    DynamicRange& getDynamicRange() { return dr; }
+    PhaseScope& getPhaseScope() { return phaseScope; }
+    VuPpm& getVuPpm() { return vuPpm; }
+    PeakMeter& getPeakMeter() { return peakMeter; }
+    juce::AudioProcessorValueTreeState& getApvts() { return apvts; }
+
+private:
+    // ---- DSP Objects (MeteringClone architecture) ----
+    juce::AudioProcessorValueTreeState apvts;
+
+    FftAnalyzer   analyzer;      // Shared FFT engine for both Logic and T-Racks modes
+    Spectrogram   spectrogram;
+    Loudness      loudness;
+    DynamicRange  dr;
+    PhaseScope    phaseScope;
+    VuPpm         vuPpm;
+    PeakMeter     peakMeter;
+    RtaBank       rta;
+
+    // ---- Reference Track Handling (UltimateReference) ----
+    std::atomic<unsigned long long> analysisDropped{0};
+    mutable juce::CriticalSection uiLock;
+    mutable juce::CriticalSection refsLock;
+    std::vector<std::shared_ptr<Reference>> references;
+    std::shared_ptr<Reference> active;
+    double refPosition = 0;
+    float mixMeanSquare = 0.0f;
+    // Last transport state seen from the host (audio thread only) to detect
+    // the play -> pause edge and follow it with the reference transport.
+    bool lastHostPlaying = false;
+    bool lastHostTransportKnown = false;
+
+    // Decodes a file and builds its spectrum/waveform cache. Caller inserts it
+    // into the slot list under refsLock.
+    std::shared_ptr<Reference> createReferenceFromFile (const juce::File&, juce::String& error);
+
+    // Lock-free transport state shared with the reference pane.
+    std::atomic<double> refPlayheadSec{0.0};
+    std::atomic<double> refSeekSec{-1.0};
+    std::atomic<double> refRegionStartSec{0.0};
+    std::atomic<double> refRegionEndSec{-1.0};
+    std::atomic<double> refDurationSec{0.0};
+    std::atomic<bool>   refLoopEnabled{true};
+    std::atomic<bool>   refPlaying{true};
+    // True when the reference was paused because the DAW transport stopped, so
+    // it can resume by itself when the DAW plays again.
+    std::atomic<bool>   refAutoPausedByHost{false};
+    std::atomic<bool>   refSyncEnabled{false};
+    std::atomic<double> refSyncOffsetSec{0.0};
+    std::atomic<bool>   refOverlapEnabled{false};
+    std::atomic<float>  refOverlapGain{0.0f};
+    std::atomic<float>  refGainDb{0.0f};
+    std::atomic<float>  mixGainDbValue{0.0f};
+    std::atomic<float>  refStreamGainDbValue{0.0f};
+    std::atomic<bool>   monoOperation{false};
+    std::atomic<int>    refSampleOffsetValue{0};
+    std::atomic<int>    loudnessMatchModeValue{0};
+    std::atomic<float>  loudnessTargetLufsValue{-14.0f};
+    std::atomic<double> lastHostTimeSec{-1.0};
+    std::atomic<double> hostBpmValue{0.0};
+    std::atomic<int>    refActiveLoopPoint{-1};
+    std::atomic<int>    refSelectedCue{-1};
+    std::atomic<int>    refPlaybackMode{0};
+    std::atomic<int>    refRevision{0};
+
+    // ---- Band audition -------------------------------------------------
+    std::atomic<int>    bandAuditionModeValue{0};
+    std::atomic<float>  bandAuditionLowHz{20.0f};
+    std::atomic<float>  bandAuditionHighHz{20000.0f};
+    std::atomic<bool>   bandAuditionDirty{false};
+    // Two cascaded band-pass biquads per channel for the mix and reference.
+    // Index 0/1 = mix L/R first/second stage, 2/3 = reference L/R.
+    std::array<Biquad, 8> bandAuditionFilters{};
+    void rebuildBandAuditionFilters (double sr);
+
+    // ---- Automatic latency compensation --------------------------------
+    // Heap buffers keep SpectrumProcessor small enough to stay on the stack
+    // in tests and avoid a large per-instance footprint.
+    static constexpr int latencyWindow = 4096;
+    static constexpr int latencyBlockMax = 8192;
+    std::vector<float> latencyMix, latencyRef;       // window rings
+    std::vector<float> latencyBlockMix, latencyBlockRef; // per-block scratch
+    std::atomic<int> latencyWritePos{0};
+    std::atomic<float> lastLatencyScoreValue{0.0f};
+    mutable juce::SpinLock latencyLock;
+    void ensureLatencyBuffers();
+
+    void resetReferenceTransport (const Reference& r);
+
+    ebur128_state* loudnessState = nullptr;
+    int loudnessChannels = 2;
+    std::vector<float> rmsHistory;
+    size_t rmsIndex = 0, rmsCount = 0;
+    double rmsSum = 0;
+    float peakEnvelope = 0, truePeakEnvelope = 0;
+    double peakHoldRemaining = 0, truePeakHoldRemaining = 0;
+    size_t loudnessSamples = 0;
+    std::atomic<double> sampleRate{44100};
+
+    // Analysis FIFO (shared audio clock for mix + reference)
+    juce::AbstractFifo fifo{size * 8};
+    std::array<float, size * 8> fifoData{}, fifoDataRight{}, fifoRef{}, fifoRefRight{};
+    // Unmixed input pair. The RTA filter bank needs the real L/R so its L+R
+    // mode averages the two envelopes exactly like MeteringClone (averaging
+    // the mono mix instead cancels uncorrelated stereo content).
+    std::array<float, size * 8> fifoRawLeft{}, fifoRawRight{};
+    std::array<unsigned char, size * 8> fifoMode{};
+
+    // Cached parameter snapshots to avoid unnecessary DSP reconfig
+    struct Snapshot
+    {
+        int  fftSize = -1, fftWindow = -1, fftOverlap = -1, fftChannel = -1, numBars = -1;
+        int  timeMode = -1, displayMode = -1;
+        float tilt = -1.0f;
+        float averaging = -1.0f, aRelease = -1.0f;
+        bool  storePeak = false, storePeakSet = false;
+        int  filtersPerOct = -1;
+        float attack = -1.0f, release = -1.0f, hold = -1.0f, overlap = -1.0f;
+        float freqLow = -1.0f, freqHigh = -1.0f;
+        float rtaTilt = -1.0f;
+    } snap;
+
+    // Helper methods
+    float param (const char* id) const;
+    int   choice (const char* id) const;
+    bool  flag (const char* id) const;
+
+    void syncConfigs (double sampleRate);
+    void syncAnalyzerConfig (double sampleRate, bool forceRebuild = false);
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpectrumProcessor)
+};

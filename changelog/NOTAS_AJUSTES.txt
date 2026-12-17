@@ -1,0 +1,7 @@
+AJUSTES
+- El boton de engranaje abre y cierra una seccion de opciones. Alli estan canal, Peak Hold, Return Rate, eje X, filtro/detalle, Top, Range y Tilt visual. La distribucion de bandas de octava, 1/3, 1/6 y 1/12 usa bordes logaritmicos de bandas FFT; no replica un banco de filtros propio de T-RackS y la baja resolucion en graves limita las bandas finas.
+- Canal L+R = (L+R)/2 en el dominio temporal; L y R seleccionan cada canal. Esto puede cancelar material fuera de fase; no esta verificado que T-RackS use el mismo algoritmo. No altera la salida de audio.
+- Return Rate incluye 250, 500, 1000 ms como convencion de descenso lineal de 60 dB en ese tiempo (240/120/60 dB por segundo). No se conoce la definicion interna de release de T-RackS y estas opciones no garantizan equivalencia. 1 s no implica que decaiga automaticamente hasta -inf.
+- Peak Hold: apagado, 1, 2, 3, 10 segundos e infinito. Top y Range son independientes: para el rango -50 a 0 dB selecciona Top 0 y Range 50.
+- Eje X Logic o T-RackS cambia solo las marcas y etiquetas, no las frecuencias analizadas ni la escala logaritmica.
+- Configuraciones aun no persistentes. No compilado ni probado en Windows. La vista de solo grafico oculta ajustes; salir de ella para modificarlos. Mantiene la version previa de presets y limitaciones de LUFS.

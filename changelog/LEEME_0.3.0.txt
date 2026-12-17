@@ -1,0 +1,20 @@
+SPECTRUM COMPARE 0.3.0 — MEDIDORES Y ESTÉREO
+
+CONTENIDO: proyecto fuente, no VST3 Windows compilado. Probado en Linux; no validado en Windows/FL Studio. Las diferencias con T-RackS no se han corregido en esta revisión.
+
+CÓMO USARLO
+- Estéreo: potencia espectral media de L y R; Mono: (L+R)/2; Side: (L−R)/2. L y R aislados están en Ajustes > Canal. Los botones cambian únicamente el análisis; no el audio. Al cambiar de modo se descartan muestras viejas de la cola de visualización.
+- Clic en la parte superior del medidor: Peak / True Peak. Clic en la parte inferior: LUFS M / RMS. Se guarda la selección. El medidor es de la mezcla de ENTRADA estéreo (o mono si el bus es mono), no cambia al elegir Side y no muestra la referencia B.
+- Peak: pico de muestras, decaimiento 300 ms. True Peak: estimación por libebur128, 4x a menos de 96 kHz y 2x entre 96 y menos de 192 kHz; a 192 kHz o más muestra --. No es máximo integrado.
+- LUFS M: sonoridad momentánea de 400 ms, con ponderación K; no es LUFS integrado. RMS: RMS de 400 ms, promedio de potencia de canales estéreo (un tono estéreo dual mono a −20 dBFS pico da −23,01 dBFS RMS).
+- B de A/B sustituye la salida con la referencia sin normalizar y puede quedar impresa en la exportación. Bajar monitoreo y volver a A antes de exportar. La referencia corre en bucle y no se sincroniza al transporte del DAW.
+
+COMPILAR WINDOWS
+1. Cerrar FL Studio. Abrir Developer PowerShell de Visual Studio.
+2. Descomprimir este ZIP en una carpeta NUEVA y entrar a su carpeta SpectrumCompare.
+3. Ejecutar (necesita conexión para descargar JUCE la primera vez):
+cmake -S . -B build -A x64
+cmake --build build --config Release --target SpectrumCompare_VST3
+4. Respaldar la versión anterior, copiar la carpeta Spectrum Compare.vst3 completa desde build\SpectrumCompare_artefacts\Release\VST3 a C:\Program Files\Common Files\VST3 y reescanear en FL Studio. La copia puede requerir permisos de administrador.
+
+Los resultados y limitaciones están en INFORME_PRUEBAS.md. Incluye libebur128 bajo MIT, con licencia en third_party/libebur128/COPYING.

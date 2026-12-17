@@ -1,0 +1,616 @@
+SPECTRUM COMPARE - MOTOR DE BARRAS RTA DE METERING (T-RackS 6)
+Fecha: 2026-12-04
+Version del plugin: 0.4.0
+
+OBJETIVO
+--------
+Que la medicion de barras de Spectrum Compare sea la misma que la de
+MeteringClone. La version anterior aproximaba las barras sumando bins de un
+FFT; eso dejaba diferencias de forma y de nivel, sobre todo en los graves y en
+la octava superior. Ahora las barras las mide el banco de filtros RtaBank
+recuperado de Metering v6, que es exactamente el mismo motor que usa
+MeteringClone.
+
+ARCHIVOS ACTIVOS
+----------------
+Source/RtaBank.h / Source/RtaBank.cpp   banco de filtros fraccional (motor real)
+Source/PluginEditor.h / .cpp            rtaLive / rtaReference y dibujo
+Source/PluginProcessor.h / .cpp         FIFO de audio, L/R sin mezclar
+tests/rta_response.cpp                  ley del banco, tono, L+R y rejilla
+tests/rta_render.cpp                    captura determinista del editor
+docs/spectrum-rta-white.png             ruido blanco 0.1 FS
+docs/spectrum-rta-white-20dbfs.png      ruido blanco -20 dBFS RMS
+
+`Source/FftAnalyzer.*` sigue existiendo para el espectrograma y los modos
+Normal/Alta; `Source/ImportedFft` y `Source/ImportedRta` son copias historicas
+de referencia y no se compilan en la ruta RTA.
+
+INTEGRACION EN EL EDITOR
+------------------------
+- `SpectrumEditor` declara `RtaBank rtaLive, rtaReference` y los configura en
+  `prepareRtaIfNeeded()` para los detalles 1/3, 1/6, 1/12 y 1 octava.
+- La configuracion es la de MeteringClone: 20 Hz - 20 kHz, grilla anclada en
+  20 kHz (la banda superior es 20 kHz), filtros Butterworth prewarped de 4o
+  orden, ataque 0 ms, release 1000 ms, overlap 1.0 y tilt 0.
+- El motor se alimenta desde `popFFT` en `timerCallback()` con el par L/R sin
+  mezclar. El modo L+R promedia las dos envolventes, igual que MeteringClone;
+  mezclar antes a mono cancelaria contenido estereo descorrelacionado y bajaria
+  las barras hasta 3 dB. Los modos L y R duplican el canal elegido; Side usa
+  (L-R)/2.
+- La rejilla de barras es independiente del zoom; el zoom solo recorta la
+  visualizacion. En vista completa se dibuja de 20 Hz a 20 kHz.
+- La barra RTA es la envolvente del banco (`getBandLevelsDb()`), no la traza de
+  pico. El combo Mode sigue gobernando solo el camino FFT legacy.
+- El hold y las burbujas siguen usando el estado propio del editor.
+
+CALIBRACION Y LEY DEL BANCO
+---------------------------
+Cada banda es un pasa-banda Butterworth de 4o orden con bordes -3 dB en
+fc/2^(1/12) .. fc*2^(1/12) para 1/6 de octava. Los bordes se prewarped con
+tan(pi*f/sr), por lo que la respuesta no cae en la octava superior. La grilla
+se ancla en 20 kHz: 60 bandas de 1/6 desde 21.92 Hz hasta 20 kHz.
+
+Con ruido blanco el banco sube +3 dB/oct porque cada banda integra una porcion
+mas ancha del espectro. El detector por defecto (ataque 0 ms, release 1000 ms)
+agrega una pequena inclinacion extra en agudos: la pendiente medida sobre
+100 Hz - 16 kHz es +3.57 dB/oct, con residuo maximo 0.85 dB y octava superior
+plana (residuo -0.69 dB). Un tono de 1 kHz a -20 dBFS lee -20.02 dB.
+
+VALORES POR DEFECTO (PERFIL T-RACKS)
+------------------------------------
+Filtro 1/6, magnitud -50...0 dB, peak hold off, release 1000 ms, tilt 0,
+canal L+R. Las barras usan la geometria recuperada: separador de 1 px a la
+izquierda, degradado cian #00e8ff -> #0069be, remate teal #107783 de 1 px.
+La rejilla vertical se pinta antes de las barras; las lineas horizontales de
+5 dB se pintan encima con negro al 40 %.
+
+RESULTADOS DE LAS PRUEBAS (48 kHz)
+----------------------------------
+- 60 barras de 1/6, de 21.92 Hz a 20.00 kHz.
+- Ruido blanco 0.1 FS: pendiente +3.57 dB/oct, residuo maximo 0.85 dB,
+  octava superior -0.69 dB; barra superior -24.11 dB.
+- Ruido blanco estereo independiente a -20 dBFS RMS: barra superior -19.34 dB,
+  el mismo nivel que la captura de referencia de MeteringClone.
+- Tono de 1 kHz a -20 dBFS: -20.02 dB.
+- 1/12 de octava: 120 barras.
+- Editor vs RtaBank standalone con el mismo ruido estereo: diferencia maxima
+  0.04 dB (valida el envio L/R sin mezclar).
+- Zoom y cambio de modo: la rejilla de barras no cambia.
+- Capturas: docs/spectrum-rta-white.png y docs/spectrum-rta-white-20dbfs.png
+  (1040x780).
+- El resto de pruebas (peak hold, analyzer measure, metering reference, tone
+  calibration y tilt convention) termina con codigo 0.
+
+CARACTERISTICAS CONSERVADAS
+---------------------------
+Burbujas, presets, pantalla completa, medidores, A/B, freeze, hold, inspector
+y zoom. El inspector usa el centro real de banda y la conversion inversa del
+eje; el arrastre de burbujas usa `hzForX()`.
+
+NOTA SOBRE EL COMBO DE RANGO
+----------------------------
+El combo conserva su texto historico "Completo: 16 Hz - 22 kHz" (es el preset
+de zoom del plugin). En los modos de banda el eje real dibujado es 20 Hz -
+20 kHz; no se cambio el texto para no alterar la seleccion guardada.
+
+COMPILACION E INSTALACION
+-------------------------
+CMake 4.3.1 + Visual Studio 18 2026, JUCE cacheado en
+C:\Users\locop\Downloads\SpectrumCompare\build\_deps\juce-src:
+
+  cmake -S . -B build-rta -G "Visual Studio 18 2026" -A x64 ^
+    -DFETCHCONTENT_SOURCE_DIR_JUCE=<ruta_juce> -DSPECTRUM_BUILD_TESTS=ON
+  cmake --build build-rta --config Release --target SpectrumCompare_VST3
+  build-rta\...\VST3\Spectrum Compare.vst3 -> C:\Program Files\Common Files\VST3
+
+Instalado: C:\Program Files\Common Files\VST3\Spectrum Compare.vst3
+Binario:   7.905.280 B
+SHA-256:   9482516E31C5F9F430B76C06419719BEF4EB268118BB9CD451BC6403ACF4FD6C
+
+ZIP de distribucion: C:\Users\locop\OneDrive\Escritorio\Spectrum Compare VST3.zip
+Tamano: 3.273.337 B
+SHA-256: 769B17EBF1B9CA71369E5DDE53814BA2BA01C21C70CC7B9DF2A3A182AB0B5A95
+
+SOBRE LA DIFERENCIA DE 3-4 dB EN LAS CAPTURAS
+--------------------------------------------
+Durante la validacion se midio una barra superior 3-4 dB mas baja que el valor
+del banco. El render en memoria ya dibujaba la barra en y=226 para -19.34 dB
+(yForDb exacto), pero el PNG de docs/ se escribia a un archivo que quedaba
+bloqueado/en cache (visor o OneDrive) y conservaba la captura anterior. Al
+escribir en un temporal y reemplazar el destino, la captura coincide con el
+banco. No habia error de dibujo: `paint()` usa `bandSmoothed[i]`, que el timer
+copia directamente de `rtaLive.getBandLevelsDb()`.
+
+Comparacion corregida contra docs/clone-ui.png de MeteringClone (ruido blanco
+estereo, mismas geometrias normalizadas a dB): la diferencia tipica es
+0.5-1.4 dB, atribuible al nivel exacto de la captura y al instante de la
+instantanea, no al motor. El banco es identico a MeteringClone y la geometria
+de barra (slotL/slotR, hueco de 1 px, tope teal, separador y gradiente) es la
+misma que `paintRta()`.
+
+ACTUALIZACION 2026-12-04: PANEL DE AJUSTES Y BURBUJAS POR RATON
+-------------------------------------------------------------
+El boton de engranaje ya no abre el PopupMenu compacto. Ahora muestra el
+MeteringSettingsPanel recuperado de MeteringClone (Source/SettingsPanel.*) en
+una DocumentWindow flotante, con las pestanas Analyzer, RTA, Meters, Loudness,
+Phase, VU y Spectrogram. El popup anterior queda solo como respaldo cuando el
+editor no tiene peer (offscreen/pruebas).
+
+Sincronizacion:
+- Filtro / detalle (1/3, 1/6, 1/12) <-> rtaFiltersPerOct.
+- Canal (L+R, L, R) <-> rtaChannelMode.
+- Tilt y Hold <-> rtaTilt / rtaHold.
+- Top y Range <-> analyzerMagHigh / analyzerMagLow (el panel edita esas mismas
+  magnitudes en su pagina Analyzer, igual que MeteringClone).
+- Attack, Release, Peak hold, Overlap y Freq low/high del panel alimentan
+  directamente el RtaBank.
+
+Burbujas:
+- Doble clic sobre el cuerpo de una barra crea una burbuja en la frecuencia y
+  nivel del punto (solo si el punto cae dentro de una barra dibujada).
+- Clic derecho sobre una burbuja la elimina (con checkpoint de undo).
+- El hit test usa el rectangulo real de la etiqueta (100x34) y el mismo
+  desplazamiento por displayGain que el dibujo.
+
+Instalado: C:\Program Files\Common Files\VST3\Spectrum Compare.vst3
+Binario:   7.922.688 B
+SHA-256:   A49306B81EF09E2FD3E5E607DC505F10F504095B5732DC55E2325C6B4C08241E
+Version UI: SC 0.4.1
+
+ZIP de distribucion: C:\Users\locop\OneDrive\Escritorio\Spectrum Compare VST3.zip
+Tamano: 3.278.802 B
+SHA-256: BFBE440F38413BAAFCEAF81BEA3DB7B43C5852C1150F3763B3910BBE9BDEBD55
+
+================================================================================
+ACTUALIZACION 0.4.2 - 2026-12-05: PANEL DE REFERENCIA (TRAMO, LOOP, CUES,
+SYNC Y OVERLAP)
+================================================================================
+
+OBJETIVO
+--------
+Adoptar el flujo de trabajo de referencias de BluPrint (Big Z) y Metric AB
+(ADPTR): cargar una pista de referencia, elegir que parte suena, recorrerla,
+marcar cues, crear zonas de loop, sincronizarla con el transporte del DAW y
+superponerla a la mezcla original. Se reimplementa el comportamiento; no se
+incluyen nombres, logos ni recursos extraidos de esos productos.
+
+ARCHIVOS NUEVOS
+---------------
+Source/ReferencePanel.h / .cpp   waveform, transporte, cues, loop, sync y
+                                 selector de tramo
+tests/reference_edit.cpp         tramo, loop, cues, sync, overlap y estado
+tests/reference_live.cpp         referencia viva, estereo, avance y A/B
+
+FLUJO DE USO
+------------
+1. "Cargar referencia" abre el selector de archivo. Al terminar de cargar se
+   abre la ventana "Elegir tramo de la referencia" con la waveform completa.
+2. El tramo se elige con los deslizadores Inicio/Fin o con "Usar todo". Tambien
+   se puede arrastrar directamente sobre la waveform del panel para redefinir
+   el loop en cualquier momento.
+3. El panel "Referencia" (boton "Ref") muestra la waveform, el tramo activo,
+   la posicion, los cues y la duracion. Se puede abrir y cerrar sin perder el
+   estado; es una ventana flotante como la de Ajustes.
+
+INTERACCION
+-----------
+- Clic en la waveform: mueve la posicion de la referencia.
+- Arrastrar: define un nuevo tramo y activa Loop.
+- Doble clic: crea un cue en esa posicion.
+- Clic derecho sobre un cue: lo elimina.
+- Play/Pause: reproduce o detiene dentro del tramo.
+- Loop: al llegar al final del tramo vuelve al inicio; sin Loop se detiene.
+- Todo: vuelve a usar el archivo completo como tramo.
+- Borrar cues: elimina todos los cues de la referencia.
+- Sync: la referencia sigue al transporte del host como host - offset. Si el
+  DAW esta parado, la referencia se congela en el punto actual.
+- Overlap: suma la referencia a la salida del plugin con la ganancia ajustable
+  (por defecto 70 %). A/B sigue reemplazando la salida por la referencia.
+- Cues y tramo se guardan en el estado del plugin; loop, sync, offset, overlap
+  y ganancia se guardan en uiSettings.
+
+HALLAZGOS DE REFERENCIA (REA)
+-----------------------------
+BluPrint (app.bin, x86_64-win):
+- 8 ranuras de referencia y un panel dedicado.
+- Hasta 4 puntos de loop y cues con etiqueta/nota/region.
+- syncOffsetSec, sincronizacion con el host y ajuste de loudness.
+Metric AB (ADPTR):
+- Cues 1-5 con loop y marco por cue; reinicio/borrado del marcador de loop.
+- Offset de sincronizacion en muestras y "Track Sync".
+La implementacion de Spectrum Compare conserva la idea (tramo, cues, loop,
+sync con offset y overlap), con una unica ranura activa y cues ilimitados.
+
+CODIFICACION DE TEXTOS
+----------------------
+JUCE 8 interpreta los literales const char* como ASCII. Los textos acentuados
+se construyen con scUtf8() (CharPointer_UTF8) y el proyecto compila con
+/utf-8 en MSVC para que "Estereo", "analisis", "ultimo", etc. se vean bien.
+
+PRUEBAS
+-------
+Suite completa en verde (48 kHz):
+- SpectrumRtaResponse, SpectrumRtaRender, SpectrumPeakHoldTest,
+  SpectrumAnalyzerMeasure, ToneCalibrationTest, TiltConventionTest.
+- SpectrumReferenceEdit: tramo, loop, cues ordenados/borrado, sync con host
+  parado, overlap, A/B, ida y vuelta de estado, y pintado del panel/selector
+  con referencia real.
+- SpectrumReferenceLive: referencia viva estereo, avance por bloques,
+  alimentacion del analisis y A/B.
+
+INSTALACION
+-----------
+Instalado: C:\Program Files\Common Files\VST3\Spectrum Compare.vst3
+Binario:   7.992.320 B
+SHA-256:   1E51171EF9BE09CF721429C40842BEBC32BC79ECFD50C8336AC127CFA4C3BB00
+UI:        SC 0.4.2
+
+ZIP de distribucion: C:\Users\locop\OneDrive\Escritorio\Spectrum Compare VST3.zip
+
+Tamano: 3.304.987 B
+SHA-256: 7C62E025D0A43F9F9BD0F51FD4B366A9513ED1458E3EDF3E6ADE295A03732142
+
+
+ACTUALIZACION 0.4.3 - 2026-12-06: CUES MULTIPLES, LOOP POR CUE, TRANSPORTE
+Y ESPECTRO DE REFERENCIA CON EL MISMO MOTOR RTA
+
+Se completa el flujo de referencia tipo Metric AB manteniendo el motor de
+barras RtaBank de Metering para mezcla y referencia:
+
+- Hasta 5 cues. Cada cue guarda tiempo, fin de loop propio (loop frame),
+  flag de loop y estado activo/seleccionado.
+- Doble clic sobre la waveform o boton "+ Cue" agrega un cue; si las 5
+  ranuras estan ocupadas se reemplaza el cue mas cercano.
+- Clic selecciona un cue, arrastrar lo mueve y clic derecho lo borra.
+- Botones prev/next para navegar entre cues.
+- Transporte Play / Pause / Stop propio de la referencia.
+- Modos Manual, Latch, Cue y Sync. Latch sigue play/stop del host pero
+  conserva su playhead; Sync usa reference = host - offset; Manual y Cue
+  usan el estado play/pause.
+- El loop queda confinado a [regionStart, regionEnd]. Al seleccionar un cue
+  con loop activo, el loop pasa a [cue, cueLoopEnd].
+- El marcador de loop se arrastra; clic derecho sobre el marcador lo borra;
+  clic derecho sobre la waveform vacia ofrece "Restablecer region de loop" o
+  "Borrar marcador de loop".
+- El espectro de referencia sale de rtaReference, alimentado por el mismo
+  RtaBank y la misma configuracion que rtaLive (20 Hz-20 kHz, 1/6 por defecto,
+  overlap 1, attack 0 ms, release 1000 ms). Se dibuja con la misma geometria
+  de bandas: barras translucidas naranjas mas contorno superior, no solo linea.
+- A/B reinicia rtaReference para comparar de forma limpia.
+- Persistencia: cues, loop por cue, cue seleccionado y modo van al estado del
+  procesador; loop/sync/overlap/modo tambien se recuerdan en uiSettings.
+
+Hallazgos REA de Metric AB (solo comportamiento, sin copiar codigo):
+- Cadenas "Cue 1..5 Frame", "Cue 1..5 Loop", "Cue 1..5 Active",
+  "Cue 1..5 Loop Frame", "Cue 1..5 Loop Set", "Selected Cue", "Delete Cue",
+  "MetricAB_CueDrag", "NumCuePoints", "CueLabel", "CueNote", "CueRegion".
+- Metodos de reproduccion Latch / Cue / Sync / Manual y tooltips
+  "Reset Loop Region", "Delete Loop Marker", "Track Sync"; offset de sync
+  mostrado en HH:MM:SS:ms.
+
+Fuentes tocadas: Source/PluginProcessor.h/.cpp (modelo de cue, modos y
+transporte), Source/ReferencePanel.h/.cpp (panel reescrito),
+Source/PluginEditor.h/.cpp (barras de referencia con rtaReference, tamano
+980x430 del panel), tests/reference_edit.cpp (cues, loop por cue, navegacion,
+limite de 5, persistencia y audio real), CMakeLists.txt (0.4.3).
+
+Pruebas: suite completa en verde (RtaResponse, RtaRender, PeakHold,
+AnalyzerMeasure, ToneCalibration, TiltConvention, ReferenceEdit y
+ReferenceLive). Las capturas v4 del editor se guardan ahora borrando el PNG
+previo: FileOutputStream abria al final y se releia la captura antigua.
+
+INSTALACION 0.4.3
+-----------------
+Instalado: C:\Program Files\Common Files\VST3\Spectrum Compare.vst3
+Binario:   8.019.968 B
+SHA-256:   EF002AEE6440C8130C5D5B8783DFA2B73F9C1181A59107C1AFA4EB2C01A1E0EC
+UI:        SC 0.4.3
+
+ZIP de distribucion: C:\Users\locop\OneDrive\Escritorio\Spectrum Compare VST3.zip
+Tamano: 3.312.831 B
+SHA-256: 4AC05674E1BECF3B23BD08B3175652400C7D7FEE497ABF5DA0BC3896B752AD44
+
+ACTUALIZACION 0.5.0 - 2026-12-07: 8 RANURAS DE REFERENCIA, 4 LOOP POINTS,
+NIVEL POR REFERENCIA Y BARRA INFERIOR TIPO BLUPRINT
+
+Se estudia BluPrint con REA (app.bin, SHA-256
+439114C7838E4B31505DD1EF0D250CC6FB873D9C624D7B97E520B2DBAC188691) y se
+reimplementa solo el comportamiento:
+
+- Hasta 8 ranuras de referencia. Cada ranura conserva su audio, tramo, cues,
+  cue seleccionado, modo, ganancia y sus 4 loops guardados (I-IV).
+- Ranuras vacias direccionables: cargar en una ranura concreta no desplaza a
+  las demas; quitar una ranura la deja vacia. La ranura activa se guarda por
+  indice, no solo por ruta, para distinguir el mismo archivo en dos ranuras.
+- Barra inferior de 8 ranuras con mango de flecha: abre/cierra el panel,
+  muestra el nombre y la ranura activa, y permite clic derecho para cargar,
+  reemplazar, quitar o abrir el panel. Clic en la ranura activa cierra el
+  panel; clic en otra ranura cargada cambia la comparacion; clic en una vacia
+  abre el selector de archivo para esa ranura.
+- 4 loop points: clic guarda el loop actual si esta vacio o lo recupera si ya
+  existe; clic derecho lo borra. "Guardar loop" usa el siguiente punto libre.
+  Los loops se desactivan mientras Sync esta activo (igual que BluPrint).
+- Ganancia por referencia (-24 a +24 dB) y "Match 5 s": iguala el nivel de la
+  referencia al RMS de mezcla suavizado a 5 s. La ganancia se aplica tambien al
+  feed de rtaReference, por lo que las barras y el audio coinciden.
+- El panel muestra "REFERENCIA - RANURA N" y el nivel Mix/Ref en dB.
+- Persistencia completa por ranura: ruta, tramo, cues, cue seleccionado, modo,
+  ganancia, loop points y loop activo; las ranuras vacias se conservan.
+- Fuentes: PluginProcessor.h/.cpp, ReferencePanel.h/.cpp,
+  PluginEditor.h/.cpp, tests/reference_edit.cpp, CMakeLists.txt (0.5.0).
+- Suite completa en verde: RtaResponse, RtaRender, PeakHold, AnalyzerMeasure,
+  ToneCalibration, TiltConvention, ReferenceEdit y ReferenceLive.
+- Capturas QA: spectrum_ref_panel_v4.png, spectrum_ref_range_v4.png y
+  spectrum_ref_editor_v4.png (el editor muestra SC 0.5.0 y la barra de ranuras).
+
+INSTALACION 0.5.0
+-----------------
+Instalado: C:\Program Files\Common Files\VST3\Spectrum Compare.vst3
+Binario:   8.050.176 B
+SHA-256:   0EFF02A38BAE0017CE999BF54205F68FA80004D1F1C14546B39056F1B08055B3
+UI:        SC 0.5.0
+
+ZIP de distribucion: C:\Users\locop\OneDrive\Escritorio\Spectrum Compare VST3.zip
+Tamano: 3.328.677 B
+SHA-256: 3950CE39A72B18AA083B1B95C31E74E4BB1292F8FCC21A5CD7684CBF5BBAB1E7
+
+ACTUALIZACION 0.6.0 - 2026-12-08: PANEL DE REFERENCIA PROFESIONAL CON ZOOM
+
+Se redisenia el area de referencia manteniendo intacto el motor FFT/RtaBank y
+las visuales del analizador:
+
+- Waveform navegable: rueda para zoom alrededor del cursor, Shift+rueda para
+  desplazar, botones -, +, Ajustar y Seguir. El overview inferior muestra la
+  ventana de vista y el playhead, y permite navegar con clic/arrastre.
+- Regla temporal con pasos "nice", rejilla, lane de cues y lane de loops I-IV.
+- Chips de cue con nombre, seleccion y arrastre; doble clic crea un cue; menu
+  contextual para saltar, renombrar, crear loop desde el cue o eliminarlo.
+- Arrastrar sobre el plot define el loop; los handles ajustan inicio y fin.
+  Recordar un loop o cambiar de cue hace zoom automatico a la region.
+- El zoom se guarda por ranura en uiSettings (refViewStart/refViewEnd) y se
+  recupera al volver a esa ranura.
+- Loops desactivados en Sync tambien en la waveform y en el menu de cue.
+- Se conservan Play/Stop, cue anterior/siguiente, +Cue, Loop, modo
+  Manual/Latch/Cue/Sync, A/B, Overlap, puntos I-IV, Guardar, Reset, Borrar
+  cues, ganancia, Match 5 s, offset de sync y mezcla de referencia.
+- Ventana 1080x560 (minimo 860x430) con boton X propio conectado al editor.
+- Tests: reference_edit cubre zoom (zoomAt, setViewRange, fitAll, zoomToRegion)
+  y renombrado de cues; suite completa en verde (RtaResponse, RtaRender,
+  PeakHold, AnalyzerMeasure, ToneCalibration, TiltConvention, ReferenceEdit y
+  ReferenceLive).
+- Capturas QA: spectrum_ref_panel_v5.png, spectrum_ref_range_v5.png y
+  spectrum_ref_editor_v5.png.
+
+INSTALACION 0.6.0
+-----------------
+Instalado: C:\Program Files\Common Files\VST3\Spectrum Compare.vst3
+Binario:   8.081.920 B
+SHA-256:   F14129D323269D491CC78DA46A2F8F4B6B648782AD095F72F397B15BF86C6DC7
+UI:        SC 0.6.0
+
+ZIP de distribucion: C:\Users\locop\OneDrive\Escritorio\Spectrum Compare VST3.zip
+Tamano: 3.339.618 B
+SHA-256: 15058C80A4B2E38591C0B6B0547FA30076DEA252B7E840074491FFD9F66C2934
+
+ACTUALIZACION 0.7.0 - 2026-12-08: SISTEMA DE REFERENCIA METRIC AB
+
+Estudio REA de ADPTR Metric AB y reimplementacion de su flujo (sin copiar
+nombres, logos, presets ni assets):
+
+- Cinco ranuras de cue fijas (Cue 1..5), sin renumerar. Cada cue guarda
+  posicion, loop propio, estado de loop y nombre. El cue seleccionado se
+  recuerda por pista de referencia.
+- Panel nuevo: A/B exclusivo (A = mezcla del DAW, B = referencia), A+B
+  opcional con Mix a 0 % por defecto, Mono, menu Match (referencia a A,
+  mezcla a B, al mas bajo, a -14 LUFS, y Match All), selector de pista B,
+  Track Gain y faders A/B de +-18 dB.
+- Waveform con cues 1-5, frame de loop por cue, handles de loop, Reset Loop
+  Region, Delete Loop Marker, x2, /2 y mover el loop atras/adelante. Zoom por
+  rueda, overview y follow se mantienen.
+- Sync: Set toma el playhead del DAW y alinea la referencia; offset en
+  segundos y ajuste fino por muestras para A+B/PDC.
+- El motor RTA, burbujas, presets, fullscreen, medidores, A/B de analisis,
+  freeze, hold, inspector y panel de ajustes no cambian.
+- Tests: reference_edit (ranuras fijas, loop por cue, seleccion, navegacion,
+  A+B, A/B, sync, persistencia) y reference_live en verde; resto de la suite
+  sin regresiones (TestConfigDump conserva su diferencia preexistente de FFT
+  Size frente a MeteringClone).
+
+INSTALACION 0.7.0
+-----------------
+Instalado: C:\Program Files\Common Files\VST3\Spectrum Compare.vst3
+Binario:   8.118.272 B
+SHA-256:   3139739850DB92F78876BDD7F47FEB0A1DF0E9A3AAA62CF3551E8BB8F390982B
+UI:        SC 0.7.0
+
+ZIP de distribucion: C:\Users\locop\OneDrive\Escritorio\Spectrum Compare VST3.zip
+Tamano: 3.353.456 B
+SHA-256: 6C1DED86980574B299D3AD2BFBE860D0E65F695346F5565C4BE4AC31F8405322
+
+ACTUALIZACION 0.7.1 - 2026-12-09: MENU DE REFERENCIAS Y FOLLOW DE TRANSPORTE
+
+- Menu "Referencias" con acciones explicitas para separar cue y loop:
+  Cues (marcar/mover 1-5 en el playhead, primer hueco libre, anterior,
+  siguiente, eliminar seleccionado o todos), Loop (desde el cue, marcar
+  inicio/fin en el playhead, quitar loop del cue, on/off, reset, /2, x2,
+  mover), Sync (Set del playhead, Manual/Latch/Cue/Sync, offset y finura a
+  cero) y Nivel (Match B->A, A->B, al mas bajo, -14 LUFS, Match All y resets
+  de faders/Track Gain/Mix).
+- Marcar un cue no crea loop; crear un loop libre no crea ni mueve cues. El
+  loop libre deselecciona el cue y usa la region de la pista.
+- Waveform: arrastrar en el plot solo hace seek; el loop por arrastre queda
+  solo en la lane de loop; los handles de inicio/fin se toman en el borde
+  superior del plot. Doble clic sigue creando cue.
+- Follow de transporte: pausar el DAW pausa el audio de la referencia y
+  reanudar el DAW la reanuda. Play manual con el DAW parado se respeta hasta
+  el siguiente cambio de transporte.
+- Sin cambios en el motor RTA, burbujas, presets, fullscreen, medidores, A/B
+  de analisis, freeze, hold, inspector ni ajustes.
+
+INSTALACION 0.7.1
+-----------------
+Instalado: C:\Program Files\Common Files\VST3\Spectrum Compare.vst3
+Binario:   8.133.120 B
+SHA-256:   01573C411754AF6E00500D86985E104D725A343D2EA1D34A2DE2B0248B8B0C2F
+UI:        SC 0.7.1
+
+ZIP de distribucion: C:\Users\locop\OneDrive\Escritorio\Spectrum Compare VST3.zip
+Tamano: 3.358.514 B
+SHA-256: 1EACEB3132E64214D2CCF15B011F2E85CD5F48AED14D666433A59284289BBEF9
+
+ACTUALIZACION 0.7.2 - 2026-12-09: VISIBILIDAD A/B Y MATCH POR LUFS DE ZONA
+
+- Grafico del analizador: toggles independientes "Mix" (mezcla) y "Ref"
+  (referencia) dentro del area del grafico. Cada uno oculta solo su curva; el
+  boton Overlay de la cabecera sigue controlando la referencia. Estado
+  persistido en uiSettings como mixGraphEnabled y referenceGraphEnabled, con
+  lectura del antiguo overlayEnabled como respaldo.
+- Match: la referencia se mide como Integrated LUFS de la zona marcada (region
+  activa, loop de cue o loop libre). Si la region cubre la pista completa o
+  dura menos de 400 ms, se usa el Integrated LUFS cacheado del archivo
+  completo; si no se puede medir, cae al nivel RMS anterior.
+- La mezcla A se compara con su Integrated LUFS de sesion (BS.1770, gating
+  absoluto/relativo); mientras no hay 400 ms de audio usa el RMS suavizado de
+  5 s como respaldo.
+- La region guardada de cada referencia se sincroniza al seleccionar/mover
+  cues y loops, para que Match y la persistencia usen la zona viva.
+- Motor RTA, FFT, burbujas, presets, fullscreen, medidores, A/B de analisis,
+  freeze, hold, inspector y ajustes no cambian.
+- Tests: reference_edit agrega LUFS de zona vs pista completa, Match con cue
+  loop, fallback, persistencia de visibilidad y pulsado real de los botones
+  A/B del editor. reference_live y el resto de la suite en verde;
+  TestConfigDump mantiene su diferencia preexistente de FFT Size.
+
+INSTALACION 0.7.2
+-----------------
+Instalado: C:\Program Files\Common Files\VST3\Spectrum Compare.vst3
+Binario:   8.138.752 B
+SHA-256:   DF08715B3C032FE9CB71E94650C899E3EB7305E3F5CBAD1C3DC38F78C4069CC5
+UI:        SC 0.7.2
+
+ZIP de distribucion: C:\Users\locop\OneDrive\Escritorio\Spectrum Compare VST3.zip
+Tamano: 3.360.340 B
+SHA-256: 6292F52C42BEC53B5FDAD2AB58C3643ED494C8D40AA39609F865A86C5AC9BCAF
+
+ACTUALIZACION 0.7.3 - 2026-12-09: ENLACE DE GRAFICOS JUNTO A A/B
+
+- Se retiran los botones de texto "Mix"/"Ref". El icono de cadena del antiguo
+  Overlay pasa a estar junto al boton A/B, en la vista normal y en la vista de
+  grafico.
+- Enlace activo: mezcla A y referencia B se dibujan superpuestas.
+- Enlace apagado: solo se dibuja la curva elegida con A/B (A = mezcla,
+  B = referencia). El audio A/B no cambia.
+- Estado persistido como graphLinkEnabled; se siguen escribiendo
+  mixGraphEnabled, referenceGraphEnabled y overlayEnabled por compatibilidad.
+- La visibilidad se recalcula al pulsar el enlace, al cambiar A/B y cuando el
+  panel de referencia cambia la audicion.
+- Sin cambios en motor RTA, FFT, burbujas, presets, fullscreen, medidores,
+  freeze, hold, inspector, ajustes ni Match por LUFS de zona.
+- Tests: reference_edit comprueba enlace activo, apagado con A, apagado con B,
+  reactivacion y persistencia de graphLinkEnabled. Resto de la suite en verde;
+  TestConfigDump mantiene su diferencia preexistente de FFT Size.
+
+INSTALACION 0.7.3
+-----------------
+Instalado: C:\Program Files\Common Files\VST3\Spectrum Compare.vst3
+Binario:   8.137.728 B
+SHA-256:   048368DCDF4742442DFA1A3811186E309A76BC16BECEF0EFF961C010A6C112C9
+UI:        SC 0.7.3
+
+ZIP de distribucion: C:\Users\locop\OneDrive\Escritorio\Spectrum Compare VST3.zip
+Tamano: 3.360.346 B
+SHA-256: C2E882D9A36D38A3F3111B414C36E7EE4ED1B7FB47DD3684CE402454AA0B93F2
+
+ACTUALIZACION 0.8.0 - 2026-12-09: RMS MEDIO, BANDAS, SOLO, LATENCIA, FINGERPRINTS Y SETS
+
+- Nuevo modo RMS medio (300 ms). Curva RMS como linea en los tres modos:
+  lento 1 s, medio 300 ms, rapido 100 ms. IDs del combo: 1 lento, 5 medio,
+  2 rapido, 3 Peak, 4 Peak + RMS.
+- Vista por bandas mezcla/referencia/delta en 10 rangos (20-60 Hz a
+  12-20 kHz), apagada por defecto y activable desde el menu frontal.
+- Solo/audicion por banda: aislar (paso-banda) y diferencia (mezcla filtrada
+  menos referencia filtrada). Se aplica a la salida, no al FIFO de analisis.
+- Compensacion de latencia automatica por correlacion cruzada (4096 muestras,
+  +/-1024); aplica el offset si el score es >= 0.35. Acciones en el menu de
+  referencias, incluida "Latencia a 0".
+- Fingerprints de referencia: LUFS Integrated, peak, RMS, crest factor,
+  stereo width, correlacion L/R, centro espectral (curva media de 512 bins) y
+  duracion. Se guardan en el estado y en los sets.
+- Sets de referencias: guardar/cargar XML en
+  %APPDATA%\SpectrumCompare\ReferenceSets con rutas, region, cues, loops,
+  ganancia y fingerprint.
+- Sin cambios en motor RTA, FFT, burbujas, presets, fullscreen, medidores,
+  A/B, freeze, hold, inspector, zoom, ajustes ni Match por LUFS de zona.
+- Tests: reference_edit anade fingerprint, solo por banda, latencia y sets;
+  resto de la suite en verde. TestConfigDump mantiene su diferencia
+  preexistente de FFT Size.
+
+INSTALACION 0.8.0
+-----------------
+Instalado: C:\Program Files\Common Files\VST3\Spectrum Compare.vst3
+Binario:   8.185.856 B
+SHA-256:   D05E68C02D0304B89F720C371A9272DB882A4AC378F92D85FC1E873F1C73A234
+UI:        SC 0.8.0
+
+ZIP de distribucion: C:\Users\locop\OneDrive\Escritorio\Spectrum Compare VST3.zip
+Tamano: 3.382.379 B
+SHA-256: 37048CE2F82CF08DA400E42B7BBDF1A9B299319B72313775E1620D5D51011BD2
+
+ACTUALIZACION 2026-12-11: SOLO POR BANDA CON TECLADO
+---------------------------------------------------
+- Fuera los botones frontales Vista bandas / Solo banda y los submenus de
+  audicion por banda del engranaje y del panel de referencias.
+- Teclas 1-9 y 0: aíslan las 10 bandas fijas con el editor enfocado
+  (0 = 12-20 kHz). Esc desactiva el solo. Teclado numerico incluido.
+- Se ignoran las teclas mientras se escribe en un campo de texto y con
+  Ctrl/Alt/Cmd pulsados.
+- La vista por bandas sigue accesible desde los menus de ajustes y referencias.
+- Tests: reference_edit verifica la ausencia de botones y los atajos 1, 0 y Esc;
+  reference_live en verde. TestConfigDump conserva su diferencia de FFT Size.
+
+INSTALACION 2026-12-11
+----------------------
+Instalado: C:\Program Files\Common Files\VST3\Spectrum Compare.vst3
+Binario:   8.174.080 B
+SHA-256:   85BF83366F2F87F43A2F7D9DBC6A11E6EFE0D3DF32D8D3891C23A9B50297DA68
+UI:        SC 0.8.0
+
+ZIP de distribucion: C:\Users\locop\OneDrive\Escritorio\Spectrum Compare VST3.zip
+Tamano: 3.378.016 B
+SHA-256: AF348AED8BB9A033A56FFEEBFCD6C345A80E8C61895D75F2AB3FE2406138CCFA
+
+ACTUALIZACION 2026-12-11: ESTILOS FILL, TIMINGS RMS TDR PRISM Y SUAVIZADO (SC 0.9.0)
+------------------------------------------------------------------------------------
+Referencia estudiada con REA: TDR Prism.vst3 (9.747.200 B, SHA-256
+5DF3705984C61C7AAB52F26DD734B0456F0404503DC52BDFF77BAF33598D7EF7).
+Listas recuperadas del binario: Line|Half Fill|Fill|XRay; Fast|Default|Gentle|
+Slow|Infinite; Raw|1 oct|1/3 oct|1/6 oct|1/12 oct|Human.
+
+
+- Combo de modo ampliado: RMS Fast 100 ms, Default 300 ms, Gentle 600 ms,
+  Slow 1 s e Infinite (media de potencia acumulada). IDs antiguos 1/2/5
+  conservados para sesiones guardadas.
+- Combo de estilo nuevo: Barras, Linea, Fill, Half Fill y XRay. Fill rellena
+  el area bajo la curva con degradado; Half Fill y XRay reducen la opacidad.
+  Se aplica igual a mezcla y referencia.
+- Combo de suavizado nuevo: sin suavizado, 1, 1/3, 1/6, 1/12 de octava y
+  Humano (kernel auditivo ERB). Solo afecta al dibujo, no a la medicion.
+- Peak-only / RMS-only / Peak+RMS: los modos RMS ya no dibujan barras de pico;
+  Peak no dibuja curva RMS.
+- El camino FFT del modo Peak queda intacto; Gentle e Infinite se anaden
+  tambien alli.
+- Nuevos ajustes persistidos: style y smoothing.
+- Tests: reference_edit verifica IDs 6/7, los 5 estilos, los 6 suavizados,
+  la persistencia y guarda spectrum_ref_fill_v5.png. reference_live en verde.
+
+INSTALACION 2026-12-11 (SC 0.9.0)
+----------------------------------
+Instalado: C:\Program Files\Common Files\VST3\Spectrum Compare.vst3
+Binario:   8.184.320 B
+SHA-256:   FEABEBCA7320770C19B45F802EB8C19077FBEA4009501CCFE028A0FDD5A6DF0A
+UI:        SC 0.9.0
+Windows:   FileVersion/ProductVersion 0.9.0
+
+ZIP de distribucion: C:\Users\locop\OneDrive\Escritorio\Spectrum Compare VST3.zip
+Tamano: 3.383.559 B
+SHA-256: ECECCC2D05C2D22FF47EB16E31A8FC7507CE03E9A05BEB89783BFBD9F71A3B42

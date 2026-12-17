@@ -1,0 +1,12 @@
+Medidor — actualización 0.3.2
+
+Se reemplazó el pico máximo indefinido de 0.3.1 por una retención de 1 segundo seguida de descenso de 18 dB por segundo. Los picos se capturan en audio, independientemente de la frecuencia de refresco visual; la aproximación temporal tiene resolución de bloque. Las barras siguen Peak o True Peak, y la marca y número muestran la retención. La escala de barras es -48 a 0 dB. Clic en la barra reinicia los picos retenidos en el siguiente bloque. Clic en el número superior cambia Peak/True Peak; clic inferior cambia LUFS M/RMS.
+
+La ventana RMS es ahora 300 ms rectangular, promedio de potencia de canales, sin corrección arbitraria. La ventana LUFS M sigue siendo de 400 ms. La interfaz pública de BluPrint indica retención de ~1 s, caída 18 dB/s, RMS 300 ms y LUFS 3 s: https://www.bigzstudios.com/bluprint-demo/src/mv-meter.js. Esa referencia no revela el algoritmo completo del plugin ni demuestra equivalencia de RMS. Aquí no se cambió LUFS M a LUFS short-term. No se garantiza coincidencia con BluPrint.
+
+Pruebas Linux: compilación VST3, transitorio -1,7 dBFS, retención y caída, reset y nuevo pico, mono/estéreo, bloques 64, 512 y 2048 a 48 kHz; verificación de ventana RMS 300 ms y arranque independiente LUFS M 400 ms. No se probó con MSVC/Windows ni en BluPrint.
+
+Fuente para compilar desde carpeta nueva con Developer PowerShell:
+cmake -S . -B build -A x64
+cmake --build build --config Release --target SpectrumCompare_VST3
+Copiar el paquete .vst3 completo al directorio VST3 con DAW cerrado.

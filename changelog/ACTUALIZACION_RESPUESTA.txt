@@ -1,0 +1,4 @@
+RESPUESTA DEL ANALIZADOR
+La FFT sigue siendo de 8192 muestras pero las ventanas se solapan al 75%, con paso de 2048 muestras. A 44,1 kHz el analizador recibe un nuevo bloque aproximadamente cada 46 ms en lugar de 186 ms. Se necesitan 8192 muestras iniciales antes del primer espectro. La respuesta depende ademas de RMS lento/rapido, Peak, Return Rate, la interfaz y el sistema. No implica latencia en el audio.
+El tilt visual inicia en +4,5 dB/oct como preferencia solicitada, no porque se haya comprobado el ajuste del analizador de Logic. No modifica el audio. No constituye calibracion ni garantiza que el resultado coincida con Logic.
+No se ha compilado ni probado este cambio en Windows. Esta actualizacion requiere que la version anterior de grafico y presets ya este instalada en el proyecto (SongPresets.h).

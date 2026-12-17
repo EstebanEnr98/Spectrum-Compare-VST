@@ -1,0 +1,28 @@
+RENOMBRE A ULTIMATE REFERENCE
+==============================
+Fecha: 2026-12-17
+De: Spectrum Compare 0.9.0
+A:  Ultimate Reference 0.9.0
+
+Cambios
+-------
+- CMakeLists.txt: project/target/juce_add_plugin -> UltimateReference;
+  PRODUCT_NAME "Ultimate Reference"; BUNDLE_ID
+  com.independentaudio.ultimatereference; PLUGIN_CODE SpCo -> UlRf.
+- PluginProcessor.h: getName() devuelve "Ultimate Reference".
+- PluginProcessor.cpp: el estado de sesion escribe ValueTree
+  "UltimateReference" y acepta tambien el tipo antiguo "SpectrumCompare"
+  (las sesiones guardadas con la version anterior siguen cargando).
+- Source/DataDirs.h (nuevo): carpeta de datos
+  %APPDATA%\UltimateReference; si existe la vieja %APPDATA%\SpectrumCompare
+  se renombra en el primer uso (presets y reference sets intactos).
+- PluginEditor.h / ReferencePanel.cpp: usan el helper de arriba.
+- CustomPresets.h: nombre del InterProcessLock actualizado.
+- Textos de UI (5): "Ultimate Reference" en lugar de "Spectrum Compare".
+- Tests: mensajes y namespace de test_fft_direct actualizados.
+- metering_reference.cpp: sin cambios (rutas locales a material externo).
+
+Pendiente
+---------
+- Recompilar en Windows: el bundle VST3 compilado y los zips del repo todavia
+  llevan el nombre viejo (Spectrum Compare.vst3).

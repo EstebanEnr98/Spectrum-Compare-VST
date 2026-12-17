@@ -1,0 +1,10 @@
+Medidor Peak Max — actualización 0.3.1
+
+El número superior indica el máximo retenido desde el último reinicio o prepareToPlay, de la señal de entrada, independiente del refresco gráfico. Peak y True Peak guardan máximos separados. La línea de la barra muestra el pico en movimiento con decaimiento de 300 ms. Clic en el número superior alterna Peak/True Peak; clic en el centro de la barra reinicia ambos máximos al siguiente bloque de audio; clic abajo alterna LUFS momentáneo/RMS. La retención no modifica el audio. Con Freeze activo la vista permanece congelada. True Peak no se muestra a 192 kHz o más.
+
+Comprobaciones Linux: compilación VST3; seis pruebas del procesador real, mono/estéreo, bloques 64/512/2048 a 48 kHz. Transitorio de -1,7 dBFS conservado tras 2 segundos de silencio, línea en decaimiento, reinicio y nueva señal comprobados. No se ha validado en MSVC/Windows ni se ha comparado directamente con Blueprint. LUFS permanece momentáneo de 400 ms: no se asegura equivalencia con el indicador LUFS de Blueprint.
+
+En Windows extraer en carpeta nueva y ejecutar desde Developer PowerShell:
+cmake -S . -B build -A x64
+cmake --build build --config Release --target SpectrumCompare_VST3
+Copiar el paquete completo .vst3 resultante con el DAW cerrado y reescanear.

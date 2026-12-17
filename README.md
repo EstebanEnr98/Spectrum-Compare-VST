@@ -2,8 +2,39 @@
 
 Este plugin debe llamarse **Ultimate Reference** (antes *Spectrum Compare*).
 
-## Paquete de codigo
+Plugin VST3 de análisis espectral y comparación A/B contra pistas de referencia
+(JUCE 8.0.6, C++17, Windows x64). Estilo ADPTR Metric AB / T-RackS Metering.
 
-- `Ultimate-Reference-V0.02.zip` — proyecto completo (fuentes `Source/`, `tests/`, docs, changelog) ya renombrado a Ultimate Reference.
-- Guia rapida: `GUIA_PARA_IA.md` dentro del zip (mapa del codigo, reglas, compilacion en Windows con VS 2026 + CMake, tests).
-- Historial de cambios del renombrado: `changelog/RENOMBRE_ULTIMATE_REFERENCE.txt`.
+## Compilar sin instalar nada (GitHub Actions)
+
+Cada push a `main` compila el plugin en Windows automáticamente:
+
+1. Pestaña **Actions** → workflow **Build VST3 (Windows)** → último run.
+2. Esperar a que quede en verde (≈10–15 min la primera vez).
+3. Abajo de la página, en **Artifacts**, bajar `Ultimate-Reference-VST3`.
+4. Descomprimir y copiar la carpeta `Ultimate Reference.vst3` a
+   `C:\Program Files\Common Files\VST3\` (cerrando el DAW antes).
+5. En el DAW: *Find more plugins* / rescan.
+
+> Los artifacts los puede descargar cualquiera con acceso al repo; hace falta
+> estar logueado en GitHub.
+
+## Compilar localmente (opcional)
+
+Ver `GUIA_PARA_IA.md`: Visual Studio 2026 (v145) + CMake ≥ 3.22.
+La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
+
+## Estructura
+
+- `Source/` — código del plugin (PluginProcessor, PluginEditor, RtaBank, presets…)
+- `tests/` — pruebas de regresión
+- `changelog/` — historial de cambios
+- `FUNCIONES.md` — inventario funcional completo
+- `GUIA_PARA_IA.md` — mapa del proyecto para quien lo retome
+
+## Historial
+
+- **V0.02 (2026-12-17)** — Renombrado completo a *Ultimate Reference*
+  (PRODUCT_NAME, BUNDLE_ID, PLUGIN_CODE `UlRf`, textos de UI). Migración
+  automática de presets desde `%APPDATA%\SpectrumCompare` y compatibilidad con
+  sesiones antiguas. Detalle: `changelog/RENOMBRE_ULTIMATE_REFERENCE.txt`.

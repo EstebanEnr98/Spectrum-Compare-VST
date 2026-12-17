@@ -1,0 +1,28 @@
+name: Build VST3 (Windows)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure (CMake + JUCE)
+        run: cmake -S . -B build -G "Visual Studio 18 2026" -A x64
+
+      - name: Build (Release)
+        run: cmake --build build --config Release --parallel
+
+      - name: Upload VST3
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ultimate-Reference-VST3
+          path: build/UltimateReference_artefacts/Release/VST3/
+          if-no-files-found: error

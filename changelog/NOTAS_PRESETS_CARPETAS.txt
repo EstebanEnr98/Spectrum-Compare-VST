@@ -1,0 +1,247 @@
+SPECTRUM COMPARE 0.9.0 - ZOOM CON PANEO, SOLO POR BANDA EN EL GRAFICO Y BURBUJAS POR ELEMENTO
+==============================================================================================
+
+Fecha: 2026-12-14
+Sustituye al paquete del 2026-12-12; la version visible sigue siendo 0.9.0.
+Incluye todo lo del paquete anterior (FLAC, arrastrar y soltar, cues al beat,
+zoom, color de referencia, modo Edit y panel colapsable).
+
+Cambios de esta tanda
+---------------------
+- Zoom del grafico acotado al rango audible: kGraphZoomMinHz = 20 y
+  kGraphZoomMaxHz = 20000. zoomGraphAt() y panGraphZoom() ya no pueden salir
+  de 20 Hz - 20 kHz, aunque la vista base sea 16 Hz - 22 kHz.
+- Paneo lateral sin hacer zoom out: arrastrar sobre la zona vacia del grafico
+  desplaza la vista (panGraphByPixels, umbral de 4 px; un clic sin arrastre
+  sigue inspeccionando). Tambien Shift+rueda y rueda horizontal del trackpad.
+  Ctrl/Shift nunca redimensionan una burbuja: solo afectan al grafico.
+- Solo por banda en el grafico: bandAuditionActive()/bandAuditionIncludes()
+  siguen a processor.bandAuditionMode/Low/High. Con una banda aislada se
+  saltan las barras, el peak hold y las trazas de linea/relleno fuera del
+  rango (dimOutsideSolo las baja al suelo), tanto en la mezcla como en el
+  overlay de referencia y en la tabla A/B/Delta. El analisis y el audio de las
+  demas bandas no se tocan.
+- Burbujas por elemento: Bubble::element (serializado como "element") separa
+  la etiqueta visible del instrumento. El dialogo de edicion tiene un campo
+  "Elemento (agrupacion)". Los presets antiguos migran solos: si falta
+  "element" se infiere del nombre ("Vocals Lows" -> "Vocals", "Support (mids)"
+  -> "Support").
+- Espacio de trabajo por instrumento: al elegir un instrumento en el selector
+  se activa el filtro de ese elemento y las burbujas nuevas se crean con el
+  (newBubbleElement). Se pueden acumular varias burbujas del mismo elemento
+  sin mezclar instrumentos.
+- Submenu "Burbujas visibles" en el menu de acciones del preset y en el menu
+  contextual del grafico: "Todas las burbujas" (por defecto) o solo un
+  elemento, con el numero de marcadores de cada uno. Al cambiar de preset se
+  vuelve a "Todas". El filtro es solo de vista (bubbleViewElement): no borra
+  ni modifica burbujas guardadas. markMatchesFilter aplica lo mismo a las
+  marcas de los presets integrados ("Vocals Lows/Mids/Highs" se comparan
+  juntas sin las marcas de bateria o bajo).
+- Los helpers nuevos son publicos en SpectrumEditor.h: MSVC codifica el acceso
+  en el nombre decorado de la funcion, asi que "#define private public" en los
+  tests no basta para enlazar.
+
+Nueva tanda 2026-12-14: pincel de anotaciones
+--------------------------------------------
+- Icono de pincel visible en la esquina superior izquierda del grafico
+  (graph.getX()+2, graph.getY()-27), fuera del engranaje y de la barra de
+  preset. Se dibuja con Path y se resalta en ambar cuando el modo esta activo.
+- Arrastrar con el pincel activo dibuja a mano alzada; Shift+arrastrar (o el
+  modo "Lineas rectas" del menu) traza una linea. B activa/desactiva y Esc
+  sale. Clic derecho en el icono abre el menu: herramienta, 6 colores,
+  deshacer ultimo trazo, borrar todos y activar/desactivar.
+- Los trazos se guardan como nodos Stroke (colour, width, points "Hz dB"
+  separados por ";") dentro del arbol Preset, junto a las burbujas.
+  saveBubbles() ahora elimina solo hijos Bubble (antes removeAllChildren) y
+  saveStrokes() solo Stroke, de modo que guardar unos no borra los otros.
+  captureUserPreset/loadUserPreset copian y recargan el arbol completo.
+- Con el pincel activo el grafico no inspecciona, no panea, no arrastra
+  burbujas y el doble clic no crea burbujas. canEditSavedPreset() sigue
+  bloqueando presets guardados sin Edit.
+- Los trazos se recortan en espacio logaritmico al rango visible (no se pegan
+  al borde al hacer zoom/paneo). Las burbujas totalmente fuera de la ventana
+  se ocultan y no son clicables (bubbleVisibleInZoom).
+
+Nueva tanda 2026-12-15: controles rapidos, guardado rapido, redimensionado y menus
+-----------------------------------------------------------------------------------
+- Panel colapsable de pantalla completa (118 px) con fila horizontal de estilo
+  de trazado, modo, tiempo de peak hold y boton Hold ON/OFF; segunda fila con
+  cantidad de barras y suavizado; tercera con referencias. El combo de hold
+  vuelve a estar visible tambien en la vista normal.
+- Boton de guardado rapido con icono de disquete: sobrescribe el preset
+  personal seleccionado sin pedir confirmacion o abre el dialogo de crear
+  preset si no hay uno personal seleccionado.
+- Corregida la sobrescritura repetida: overwriteSelectedPreset() refresca la
+  biblioteca conservando id y modo Edit; menu y boton rapido lo usan.
+- Burbujas redimensionables por los bordes: asas ambar en izquierda/derecha
+  (ancho en octavas, 0.05-4) y arriba/abajo (alto en dB, 1-60, guardado como
+  heightDb; 0 = 34 px para presets antiguos). El centro queda fijo, la rueda
+  del raton sigue ajustando el ancho y se registra un solo paso de undo.
+- Selector de instrumentos con "Todos" (id 100) y menu agrupado por secciones;
+  los ids 1-22 se conservan. newBubbleElement() mantiene "Sub" cuando no hay
+  filtro. Las burbujas del workspace se ocultan al seleccionar una cancion
+  integrada y reaparecen en "Sin preset" o en presets personales.
+- Menus de instrumentos y presets con ScMenuLookAndFeel (LookAndFeel_V4):
+  fondo oscuro redondeado, resaltado ambar, items de 28 px, cabeceras de
+  seccion y flechas de submenu. El menu de presets separa Mis presets,
+  Canciones integradas y Espacio de trabajo.
+
+Pruebas de esta tanda (Release, build-rta, 2026-12-15)
+- SpectrumPresetFeatures: OK (exit 0), con nuevos asserts de heightDb, Todos,
+  visibilidad de burbujas por preset, doble sobrescritura, guardado rapido y
+  construccion de menus con secciones.
+- SpectrumPeakHoldTest, TiltConventionTest, SpectrumRtaResponse,
+  SpectrumAnalyzerMeasure, SpectrumReferenceEdit, ToneCalibrationTest,
+  TestFFTDirect: OK (exit 0). SpectrumReferenceLive: OK (exit 0) ejecutado
+  desde la raiz del proyecto (necesita tests/reference_live.wav).
+
+Nueva tanda 2026-12-15: biblioteca de presets en carpeta local
+--------------------------------------------------------------
+- Los presets personales ya no viven en un unico UserPresets.xml: se guardan
+  como archivos .scpreset (XML) dentro de subcarpetas por genero en
+  %APPDATA%\SpectrumCompare\Presets\<Genero>\<Preset>.scpreset.
+- El genero se deduce de la carpeta que contiene el archivo. Mover un
+  .scpreset a otra carpeta de genero con el Explorador recategoriza el preset
+  automaticamente; el plugin vigila la carpeta (~1 s) y tambien resincroniza al
+  abrir el desplegable de presets, el menu de acciones, guardar, marcar
+  favorito o navegar con < / >. La seleccion se conserva por nombre de preset
+  aunque cambien los indices.
+- El menu "..." incorpora "Abrir carpeta de presets (todos)" y "Abrir carpeta
+  de canciones integradas".
+- Las 20 canciones integradas se exportan automaticamente como archivos
+  .scpreset en Presets\Canciones integradas\<Genero>\<Cancion>.scpreset (con
+  sus marcas como burbujas), de modo que TODOS los presets (personales e
+  integrados) se pueden ver, copiar o mover desde el Explorador. Mover una
+  cancion integrada a otra carpeta de genero actualiza su genero en el plugin;
+  editar su genero desde el dialogo mueve tambien el archivo exportado.
+- La carpeta Canciones integradas es reservada y no se mezcla con los presets
+  personales.
+- Los archivos .scpreset directamente en Presets\ se catalogan como
+  "Sin genero". El nombre, artista, favorito y contenido viajan en el archivo.
+- Al primer arranque, el antiguo UserPresets.xml se migra una sola vez a la
+  carpeta Presets\ (se conserva el XML antiguo intacto como respaldo y se crea
+  Presets\.migrated_from_xml para no reimportar). Los archivos migrados
+  conservan el orden original (atributo order) para no romper la seleccion de
+  sesiones guardadas.
+- Pruebas de esta tanda: SpectrumPresetFeatures (nuevos asserts de archivos
+  por genero, traslado de archivo entre carpetas con sincronizacion en vivo,
+  seleccion conservada, migracion desde UserPresets.xml, 20 archivos de
+  canciones integradas con sus burbujas, exclusion de la carpeta reservada y
+  movimiento de canciones integradas entre generos), SpectrumPeakHoldTest,
+  TiltConventionTest, SpectrumRtaResponse, SpectrumAnalyzerMeasure,
+  SpectrumReferenceEdit, ToneCalibrationTest, TestFFTDirect y
+  SpectrumReferenceLive: OK (exit 0).
+
+Base incluida (paquete 2026-12-12)
+----------------------------------
+- Referencias: FLAC en el selector, arrastrar y soltar varios archivos sobre
+  ranuras, cues cuantizados al beat (BPM de la referencia, del host o 120),
+  seek por clic y BPM por referencia.
+- Grafico: zoom con rueda (0.82/1.22), color de referencia configurable,
+  doble clic en cualquier punto para crear burbujas, panel colapsable de
+  Barras/Suavizado/referencias.
+- Burbujas: relleno 0.52 / borde 0.78, color propio ("colour", 0 =
+  automatico), dialogo con nombre, Hz, dB, ancho, color y genero.
+- Presets: carpetas por genero, favoritos, canciones integradas agrupadas por
+  genero (songGenre<N>), modo Edit (presetEditMode) que bloquea los presets
+  guardados sin desbloquear, y selector de instrumentos ampliado.
+
+Pruebas (Release, build-rta)
+----------------------------
+- SpectrumPresetFeatures: carpetas, metadatos, favoritos, persistencia,
+  burbujas (nombre/ancho/color), elemento por burbuja y migracion, filtro de
+  burbujas y de marcas, solo por banda (bandAuditionIncludes), zoom limitado a
+  20 Hz - 20 kHz con paneo por pixeles y por pasos, genero de canciones,
+  bloqueo sin Edit, panel colapsable y conteo de bandas 30 -> 120. La tanda
+  del pincel anade persistencia de trazos (color/ancho/puntos), convivencia de
+  saveBubbles/saveStrokes, alta en vivo con begin/extend/end, toggle del boton
+  y visibilidad de burbujas con zoom 200-2000 Hz.
+- SpectrumReferenceEdit: cues, loops, modos, region, sync, overlap, zoom,
+  estado, UI, fingerprint, audicion por banda, latencia y sets. Incluye
+  cuantizacion de cues y persistencia de BPM.
+- SpectrumRtaResponse, SpectrumAnalyzerMeasure, TiltConventionTest,
+  ToneCalibrationTest, SpectrumReferenceLive, SpectrumPeakHoldTest: OK.
+- Suite ejecutada el 2026-12-14 desde build-rta; los ocho ejecutables
+  terminaron con exit=0.
+
+Artefactos
+----------
+Binario Release de esta tanda (carpeta local de presets + canciones integradas
+exportadas): 8.372.224 B
+SHA-256: FFED7C097259CFB74F1F815FC564627B93F8A5402B157EB6A684AFB31038A43E
+UI: SC 0.9.0
+FileVersion/ProductVersion: 0.9.0
+moduleinfo.json: 0.9.0 (1422 B, SHA-256 84F0FD835FBA59080363F7D1645D2796903B6C7C89E41A5F34774F5FC04F3285)
+Distribucion: C:\Users\locop\OneDrive\Escritorio\Spectrum Compare VST3.zip
+(3.464.599 B, SHA-256 D83E2B1C7228530A30C9CD89976CC73531E83F73B0E2695EA95925401104931D)
+Instalado y verificado en C:\Program Files\Common Files\VST3\Spectrum Compare.vst3
+con SHA-256 FFED7C097259CFB74F1F815FC564627B93F8A5402B157EB6A684AFB31038A43E
+tras cerrar FL Studio.
+
+Nota para FL Studio: cerrar FL Studio por completo durante la instalacion y
+volver a abrir el proyecto. Si muestra la ficha antigua: Options > Manage
+plugins > Find more plugins.
+
+Nueva tanda 2026-12-15: adaptación de referencias Reffrey a Spectrum Compare
+----------------------------------------------------------------------------
+- Las capturas originales de los presets son de Reffrey (reffrey.com), con un
+  analizador de pendiente visual tipo SPAN (4,5 dB/oct por defecto según el
+  manual de Voxengo SPAN y coherente con la curva medida en las capturas). El
+  RTA de Spectrum Compare muestra el ruido rosa plano, por lo que las
+  referencias transcritas se veían muy bajas hacia agudos.
+- Se adaptan SOLO las referencias al dibujarlas; no se cambia el analizador, ni
+  el audio, ni la medición, ni los valores originales de las marcas:
+  delta(f) = slope * log2(f / 1 kHz), con f = sqrt(low * high).
+  En "Relativo al mas alto" el conjunto se renormaliza para que la marca más
+  alta siga en el ancla relativa (por defecto -10 dBFS); en "Peak Level" y
+  "Rangos agregados" se aplica solo la compensación frecuencial; en "Stems"
+  (escala no especificada) se aplica la misma regla como aproximación.
+- Nuevo combo "Refs Reffrey": Refs originales (comportamiento histórico
+  exacto), Comp. 3 dB/oct, Comp. 4,5 dB/oct (por defecto) y Comp. 6 dB/oct.
+  Presente en el panel normal, en la fila de controles del panel desplegable
+  de graph view, en el menú de ajustes y en el menú contextual del gráfico.
+  Persistencia: uiSettings.presetReffreyAdapt y, en presets personales nuevos,
+  PresetContent.reffreyAdapt (los presets antiguos sin la clave no pisan el
+  ajuste global).
+- Los 20 .scpreset integrados exportados conservan el db original de cada
+  burbuja y añaden en PresetContent: referenceSource="Reffrey",
+  anchorHz="1000", reffreySuggestedCompensationDbPerOct="4.5" y
+  reffreyAdaptDefault="3". El LEEME.txt de la carpeta Presets explica la
+  adaptación.
+- Pruebas Release (build-rta, 2026-12-15): SpectrumPresetFeatures con asserts
+  nuevos de adaptación (pendiente, opción original, renormalización, brechas a
+  igual frecuencia, Peak Level, Stems, ancla, UI, metadatos de los 20 archivos
+  y round-trip de reffreyAdapt), SpectrumPeakHoldTest, TiltConventionTest,
+  SpectrumRtaResponse, SpectrumAnalyzerMeasure, SpectrumReferenceEdit,
+  ToneCalibrationTest, TestFFTDirect y SpectrumReferenceLive (desde la raíz):
+  todos exit=0.
+- Artefactos: binario 8.377.344 B SHA-256
+  47C069DBF6058B3DB292F2938F9032FB1EE6ADE8EEAD090F95D09A72B3764D78;
+  moduleinfo 1.422 B SHA-256
+  84F0FD835FBA59080363F7D1645D2796903B6C7C89E41A5F34774F5FC04F3285;
+  distribución 3.468.389 B SHA-256
+  30A10142C7B6D3CDF10D6C60C4F2BBBF5C4C9EEC5EF1D13F384018F88A57B89B;
+  backup nuevo SpectrumCompare_0.9.0_reffrey-adaptacion_2026-12-15_2309.zip
+  en Trabajo\Backups: 7.260.238 B SHA-256
+  33B3210C908FB74EC142FE33FADBD9D45790CE3C12F4DD52CD355941BD24FD8D,
+  verificado extrayéndolo (01_Fuentes_y_docs.zip 310.344 B
+  BA893DC7A3D3EA0B7DCE6928063E92CA908789BBE49E2E5F83FF08BB70833710;
+  03_Distribucion.zip 3.468.389 B
+  30A10142C7B6D3CDF10D6C60C4F2BBBF5C4C9EEC5EF1D13F384018F88A57B89B;
+  04_REVERSE.md 63.562 B
+  9216F4BD4DB92D976CFC30E35B37A2B3C48A1E14B8E0BED8AEEF4B9A43A6DD84;
+  binario 8.377.344 B
+  47C069DBF6058B3DB292F2938F9032FB1EE6ADE8EEAD090F95D09A72B3764D78).
+  El backup protegido 0.9.0_controles-rapidos-menu_2026-12-15_2124.zip ya no
+  está en el escritorio: el usuario lo movió a Trabajo\Backups con el mismo
+  nombre, tamaño, fecha y SHA-256
+  66097E82631FC60898B44EFF8A8D7D78D9435C605689EBBE3589F25A36072E61, sin
+  cambios de nuestra parte.
+- Instalación completada el 2026-12-16 a las 21:36: FL Studio ya estaba
+  cerrado y se copió el bundle nuevo a
+  C:\Program Files\Common Files\VST3\Spectrum Compare.vst3; el binario
+  instalado se verificó con SHA-256
+  47C069DBF6058B3DB292F2938F9032FB1EE6ADE8EEAD090F95D09A72B3764D78
+  (8.377.344 B), igual que el build y el ZIP de distribución. El MANIFEST del
+  backup 2026-12-15_2309 refleja el estado en el momento de crearlo
+  (instalación pendiente); no se regeneró el backup para no cambiar su hash.

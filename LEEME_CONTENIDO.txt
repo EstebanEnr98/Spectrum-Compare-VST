@@ -1,0 +1,91 @@
+SPECTRUM COMPARE V.0.01 - PAQUETE COMPLETO DEL PROYECTO
+========================================================
+Fecha: 2026-12-16 21:40 (hora local)
+Version del plugin: 0.9.0 (moduleinfo.json)
+Estado: compilado en Release y instalado en
+        C:\Program Files\Common Files\VST3\Spectrum Compare.vst3
+
+Este ZIP contiene el proyecto completo sin carpetas de compilacion
+intermedias (build, build-rta, build_release, obj). Todo lo necesario para
+seguir desarrollando, compilar y reinstalar el plugin esta incluido.
+
+Contenido
+---------
+Source\              Codigo fuente del plugin (PluginProcessor, PluginEditor,
+                     RtaBank, presets, etc.).
+tests\               Pruebas de regresion y programas de verificacion.
+third_party\         Dependencias auxiliares incluidas en el proyecto.
+docs\                Capturas y material de apoyo del analisis.
+changelog\           Notas historicas por tanda (incluye
+                     NOTAS_PRESETS_CARPETAS.txt con la adaptacion Reffrey).
+CMakeLists.txt       Configuracion de build con JUCE.
+FUNCIONES.md         Documentacion funcional completa del plugin.
+ESTADO_ANALISIS.md   Estado del analisis, decisiones, evidencias y artefactos.
+REVERSE.md           Documentacion de ingenieria inversa (analisis de
+                     Metering v6 / Spectrum Analyzer de T-RackS).
+CLONE_SPEC.md        Especificacion de build derivada de REVERSE.md
+                     (confirmado / estandar / inferido).
+GUIA_PARA_IA.md      Mapa rapido del proyecto para otra IA: que leer, mapa
+                     del codigo, reglas, compilacion, tests y estado actual.
+docs\referencia-ik\  Capturas del Metering original de T-RackS (objetivo de
+                     medicion) para comparar la UI.
+*.bat / *.ps1 / *.py / *.js / *.cmake / *.csv
+                     Scripts de compilacion y utilidades usadas durante el
+                     desarrollo.
+VST3 compilado\Spectrum Compare.vst3
+                     Bundle VST3 Release listo para instalar.
+Spectrum Compare VST3 (distribucion).zip
+                     ZIP de distribucion con el mismo bundle.
+LEEME_CONTENIDO.txt  Este archivo.
+
+Hashes SHA-256 de los artefactos principales
+--------------------------------------------
+VST3 compilado\Spectrum Compare.vst3\Contents\x86_64-win\Spectrum Compare.vst3
+    Tamano:  8377344 bytes
+    SHA-256: 47C069DBF6058B3DB292F2938F9032FB1EE6ADE8EEAD090F95D09A72B3764D78
+
+VST3 compilado\Spectrum Compare.vst3\Contents\Resources\moduleinfo.json
+    Tamano:  1422 bytes
+    SHA-256: 84F0FD835FBA59080363F7D1645D2796903B6C7C89E41A5F34774F5FC04F3285
+
+Spectrum Compare VST3 (distribucion).zip
+    Tamano:  3468389 bytes
+    SHA-256: 30A10142C7B6D3CDF10D6C60C4F2BBBF5C4C9EEC5EF1D13F384018F88A57B89B
+
+Instalacion
+-----------
+1) Cerrar el DAW (FL Studio, etc.).
+2) Eliminar la carpeta anterior si existe:
+   Remove-Item 'C:\Program Files\Common Files\VST3\Spectrum Compare.vst3' -Recurse -Force
+3) Copiar el bundle:
+   Copy-Item 'VST3 compilado\Spectrum Compare.vst3' 'C:\Program Files\Common Files\VST3\' -Recurse -Force
+4) Verificar el hash del binario instalado (debe coincidir con el de arriba).
+5) Alternativa: descomprimir 'Spectrum Compare VST3 (distribucion).zip' en
+   C:\Program Files\Common Files\VST3\.
+6) En FL Studio, si el navegador muestra la ficha antigua:
+   Options > Manage plugins > Find more plugins (rescan).
+
+Compilacion
+-----------
+- Requiere Visual Studio 2026 con MSBuild 18 y CMake con JUCE (third_party).
+- MSBuild usado en este proyecto:
+  C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe
+- Solucion Release: build-rta\SpectrumCompare.slnx (se genera al configurar).
+- Los tests de regresion se ejecutan desde la raiz del proyecto; algunos
+  necesitan archivos de tests\ (p. ej. reference_live.wav).
+
+Notas funcionales de esta version
+---------------------------------
+- Adaptacion de las referencias de Reffrey a la escala de Spectrum Compare
+  solo al dibujar: delta(f) = slope * log2(f / 1 kHz), f = sqrt(low * high).
+  Combo "Refs Reffrey": Refs originales / 3 / 4,5 (por defecto) / 6 dB/oct.
+  No cambia la medicion, el audio ni los valores originales de las burbujas.
+- Presets personales en %APPDATA%\SpectrumCompare\Presets\<Genero>\ y las 20
+  canciones integradas exportadas en Presets\Canciones integradas\<Genero>\.
+- Migracion unica desde el antiguo UserPresets.xml (el XML se conserva).
+- Panel desplegable de graph view, guardado rapido, redimensionado de burbujas
+  por bordes, rueda para el ancho, "Todos" en Instrumentos y ocultacion no
+  destructiva de burbujas al elegir una cancion integrada.
+
+Los backups historicos completos (con codigo, bundle y REVERSE.md) estan en
+C:\Users\locop\OneDrive\Escritorio\Trabajo\Backups\.

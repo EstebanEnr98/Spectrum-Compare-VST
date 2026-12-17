@@ -1,0 +1,282 @@
+#pragma once
+
+#include "PluginProcessor.h"
+
+//==============================================================================
+// Professional reference waveform with a zoomable timeline.
+//
+//   Wheel ............. zoom around the mouse
+//   Shift + wheel ..... scroll horizontally
+//   Drag empty plot ... define the loop region
+//   Drag loop edge .... move the loop start/end
+//   Drag a cue ........ move that cue
+//   Click cue chip .... jump to the cue
+//   Double click ...... add a cue at that time
+//   Right click ....... cue menu / loop menu
+//   Overview strip .... drag to pan, click to centre
+class ReferenceWaveform : public juce::Component,
+                          public juce::TooltipClient
+{
+public:
+    explicit ReferenceWaveform (SpectrumProcessor& p) : processor (p) {}
+
+    std::function<void (double)> onSeek;
+    std::function<void (double, double)> onLoopChanged;
+    std::function<void (double, double)> onFreeLoopChanged;
+    std::function<void (double)> onAddCue;
+    std::function<void (int)> onRemoveCue;
+    std::function<void (int)> onSelectCue;
+    std::function<void (int, double)> onCueMoved;
+    std::function<void (int, const juce::String&)> onRenameCue;
+    std::function<void (int)> onCueLoop;
+    std::function<void()> onDeleteLoop;
+    std::function<void()> onResetLoop;
+    std::function<void()> onViewChanged;
+
+    void refresh();
+    void setReadOnly (bool shouldBeReadOnly) { readOnly = shouldBeReadOnly; repaint(); }
+    void setPreviewRegion (double startSeconds, double endSeconds);
+    void clearPreview();
+
+    // Zoom / scroll API.
+    void setViewRange (double startSeconds, double endSeconds);
+    void zoomAt (double factor, double anchorSeconds);
+    void zoomIn();
+    void zoomOut();
+    void fitAll();
+    void zoomToRegion();
+    void ensureVisible (double seconds);
+    void setFollowing (bool shouldFollow) { followPlayhead = shouldFollow; }
+    bool isFollowing() const { return followPlayhead; }
+    double visibleStart() const { return viewStart; }
+    double visibleEnd() const { return viewEnd; }
+    double zoomFactor() const;
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    juce::String getTooltip() override;
+
+private:
+    juce::Rectangle<float> cueLane() const;
+    juce::Rectangle<float> rulerArea() const;
+    juce::Rectangle<float> loopLane() const;
+    juce::Rectangle<float> plotArea() const;
+    juce::Rectangle<float> overviewArea() const;
+
+    float xForTime (double seconds) const;
+    double timeAt (float x) const;
+    float xForOverview (double seconds) const;
+    double overviewTimeAt (float x) const;
+
+    int cueAt (float x) const;
+    int cueAtPoint (juce::Point<float>) const;
+    double quantizeCueTime (double seconds) const;
+    juce::Rectangle<float> cueChipBounds (int index) const;
+    juce::Rectangle<float> cueLoopBarBounds (int slot) const;
+    int cueLoopBarAt (juce::Point<float>) const;
+    bool nearLoopStart (float x) const;
+    bool nearLoopEnd (float x) const;
+
+    void showLoopMenu (double atSeconds);
+    void showCueMenu (int index);
+    void promptRename (int index);
+    void drawCue (juce::Graphics&, int index) const;
+    void drawTimeRuler (juce::Graphics&, const juce::Rectangle<float>&) const;
+    void drawOverview (juce::Graphics&, const juce::Rectangle<float>&) const;
+    double niceStep (double span, float pixels) const;
+    void clampView();
+    void notifyViewChanged();
+
+    SpectrumProcessor& processor;
+    std::vector<float> waveMin, waveMax;
+    int cachedRevision = -1;
+    double duration = 0.0;
+
+    double viewStart = 0.0, viewEnd = 0.0;
+    bool followPlayhead = true;
+
+    bool readOnly = false;
+    bool previewActive = false;
+    double previewStart = 0.0, previewEnd = 0.0;
+
+    enum class DragMode { None, Seek, NewLoop, LoopStart, LoopEnd, Cue, OverviewPan };
+    DragMode dragMode = DragMode::None;
+
+    bool mouseDownOnPlot = false;
+    float pressX = 0.0f;
+    double pressTime = 0.0;
+    double dragA = 0.0, dragB = 0.0;
+    double overviewAnchor = 0.0;
+
+    int dragCue = -1;
+    bool cueDragged = false;
+    double cueDragTime = 0.0;
+
+    float hoverX = -1.0f;
+    bool hoverPlot = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ReferenceWaveform)
+};
+
+//==============================================================================
+// Small button that reports right clicks so loop points can be cleared.
+class ReferenceLoopButton : public juce::TextButton
+{
+public:
+    std::function<void()> onRightClick;
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() && onRightClick != nullptr)
+        {
+            onRightClick();
+            return;
+        }
+        juce::TextButton::mouseDown (e);
+    }
+};
+
+//==============================================================================
+// Cue slot button. Left click selects (or creates when empty); right click
+// opens the cue menu, mirroring Metric AB's five cue frames.
+class ReferenceCueButton : public juce::TextButton
+{
+public:
+    std::function<void()> onRightClick;
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() && onRightClick != nullptr)
+        {
+            onRightClick();
+            return;
+        }
+        juce::TextButton::mouseDown (e);
+    }
+};
+
+//==============================================================================
+// Embedded reference workspace modelled on ADPTR Metric AB: exclusive A/B
+// streams, optional A+B, five cue frames with per-cue loops, loop tools,
+// track selector, stream faders, track gain, loudness match and sync.
+class ReferencePanel : public juce::Component,
+                       private juce::Timer
+{
+public:
+    explicit ReferencePanel (SpectrumProcessor& p);
+
+    std::function<void (bool)> onAuditionChanged;
+    std::function<void()> onCloseRequested;
+
+    void refreshFromProcessor();
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    void timerCallback() override;
+    void updateControls();
+    void updateInfo();
+    void commitLoop (double start, double end);
+    void commitFreeLoop (double start, double end);
+    void restoreViewForSlot (int slot);
+    void showCueMenu (int slot);
+    void showMatchMenu();
+    void showReferenceMenu();
+    void selectStream (bool reference);
+    void applyCueSlot (int slot);
+    static juce::String timeText (double seconds);
+
+    SpectrumProcessor& processor;
+    ReferenceWaveform wave { processor };
+
+    juce::Label title, info;
+    juce::Label trackLabel;
+    juce::ComboBox trackBox;
+    juce::TextButton prevTrackButton {"<"}, nextTrackButton {">"};
+    juce::TextButton referenceMenuButton {"Referencias"};
+
+    juce::ComboBox modeBox;
+    juce::TextButton playButton {"Play"}, stopButton {"Stop"},
+                     prevCueButton {"<"}, nextCueButton {">"};
+
+    // A = DAW mix, B = reference. Exclusive by default, A+B optional.
+    juce::TextButton streamAButton {"A"}, streamBButton {"B"},
+                     abButton {"A+B"}, monoButton {"Mono"},
+                     matchButton {"Match A"};
+
+    // A+B blend: 0 % by default, so enabling A+B starts as mix only.
+    juce::Label mixLabel;
+    juce::Slider mixSlider;
+
+    ReferenceCueButton cueButtons[SpectrumProcessor::maxReferenceCues];
+
+    juce::TextButton loopButton {"Loop"},
+                     resetLoopButton {"Reset loop"},
+                     deleteLoopButton {"Del loop"},
+                     halfLoopButton {"/2"},
+                     doubleLoopButton {"x2"},
+                     loopBackButton {"<<"},
+                     loopForwardButton {">>"};
+
+    juce::TextButton zoomOutButton {"-"}, zoomInButton {"+"},
+                     fitButton {"Ajustar"}, followButton {"Seguir"},
+                     closeButton {"X"};
+
+    // Tempo used to snap cues onto the beat grid.
+    juce::Label bpmLabel;
+    juce::Slider bpmSlider;
+
+    juce::Slider faderASlider, faderBSlider, trackGainSlider;
+    juce::Label faderALabel, faderBLabel, trackGainLabel, levelLabel;
+
+    juce::TextButton syncSetButton {"Set"};
+    juce::Slider syncOffsetSlider, syncFineSlider;
+    juce::Label syncLabel, syncFineLabel;
+
+    int lastRevision = -1;
+    int lastSlot = -2;
+    // Start marked from the reference menu, resolved when the user marks the
+    // loop end. Keeping it here makes cue and loop actions independent.
+    double pendingLoopStart = -1.0;
+
+    // Reference set presets (paths + regions + cues + loops + fingerprints).
+    std::unique_ptr<juce::FileChooser> setChooser;
+    void saveReferenceSet();
+    void loadReferenceSet (const juce::File&);
+    juce::File referenceSetsFolder() const;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ReferencePanel)
+};
+
+//==============================================================================
+// Small range chooser kept for compatibility and quick range picking tests.
+class ReferenceRangePanel : public juce::Component
+{
+public:
+    explicit ReferenceRangePanel (SpectrumProcessor& p);
+
+    std::function<void (double, double)> onAccept;
+    std::function<void()> onCancel;
+
+    void refresh();
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    void updateLabels();
+
+    SpectrumProcessor& processor;
+    ReferenceWaveform wave { processor };
+    juce::Label title, rangeLabel, hint;
+    juce::Slider startSlider, endSlider;
+    juce::Label startLabel, endLabel;
+    juce::TextButton useAll {"Usar todo"}, useRange {"Usar tramo"}, cancel {"Cancelar"};
+    double duration = 0.0;
+    bool updating = false;
+};

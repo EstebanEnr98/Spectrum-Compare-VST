@@ -1,0 +1,2761 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include <cmath>
+#include <vector>
+
+//==============================================================================
+namespace
+{
+    // Offline Integrated LUFS (ITU-R BS.1770 / EBU R128) for a slice of a
+    // reference buffer. Runs on the message thread only (load / Match), never
+    // on the audio thread. Returns -120 when the slice cannot be measured.
+    float measureIntegratedLufs (const juce::AudioBuffer<float>& audio,
+                                 double sampleRate,
+                                 double startSec,
+                                 double endSec)
+    {
+        const int totalSamples = audio.getNumSamples();
+        const int channels = juce::jlimit (1, 2, audio.getNumChannels());
+        if (totalSamples < 2 || sampleRate <= 0.0)
+            return -120.0f;
+
+        int startSample = int (std::llround (juce::jmax (0.0, startSec) * sampleRate));
+        int endSample   = int (std::llround (juce::jmax (0.0, endSec) * sampleRate));
+        startSample = juce::jlimit (0, totalSamples - 1, startSample);
+        endSample   = juce::jlimit (startSample + 1, totalSamples, endSample);
+
+        if (endSample - startSample < 1)
+            return -120.0f;
+
+        ebur128_state* state = ebur128_init (unsigned (channels),
+                                             (unsigned long) std::llround (sampleRate),
+                                             int (EBUR128_MODE_I));
+        if (state == nullptr)
+            return -120.0f;
+
+        constexpr int chunkFrames = 4096;
+        std::vector<float> interleaved (size_t (chunkFrames * channels), 0.0f);
+
+        for (int pos = startSample; pos < endSample;)
+        {
+            const int num = juce::jmin (chunkFrames, endSample - pos);
+            for (int i = 0; i < num; ++i)
+            {
+                interleaved[size_t (i * channels)] = audio.getSample (0, pos + i);
+                if (channels > 1)
+                    interleaved[size_t (i * channels + 1)] = audio.getSample (1, pos + i);
+            }
+
+            if (ebur128_add_frames_float (state, interleaved.data(), size_t (num)) != EBUR128_SUCCESS)
+            {
+                ebur128_destroy (&state);
+                return -120.0f;
+            }
+            pos += num;
+        }
+
+        double lufs = -120.0;
+        const bool ok = ebur128_loudness_global (state, &lufs) == EBUR128_SUCCESS
+                        && std::isfinite (lufs) && lufs > -119.0;
+        ebur128_destroy (&state);
+        return ok ? float (lufs) : -120.0f;
+    }
+
+    // A region is "marked" when it does not span the whole file and is long
+    // enough for the gated Integrated measurement (>= 400 ms).
+    bool markedRegionFor (const SpectrumProcessor::Reference& reference,
+                          double& startSec, double& endSec)
+    {
+        const double duration = reference.durationSec();
+        if (duration <= 0.0)
+            return false;
+
+        startSec = juce::jlimit (0.0, duration, reference.regionStartSec);
+        endSec   = juce::jlimit (startSec, duration, reference.regionEndSec);
+        if (endSec <= startSec + 0.05)
+        {
+            startSec = 0.0;
+            endSec = duration;
+        }
+
+        const bool fullTrack = startSec <= 0.05 && endSec >= duration - 0.05;
+        const bool longEnough = (endSec - startSec) >= 0.4;
+        return ! fullTrack && longEnough;
+    }
+
+    // LUFS used by Match for one reference: marked region if present, else the
+    // cached full-song Integrated LUFS, else the legacy mean level.
+    float matchLufsFor (const SpectrumProcessor::Reference& reference)
+    {
+        double startSec = 0.0, endSec = 0.0;
+        if (markedRegionFor (reference, startSec, endSec))
+        {
+            const float regionLufs = measureIntegratedLufs (reference.audio,
+                                                            reference.sampleRate,
+                                                            startSec, endSec);
+            if (std::isfinite (regionLufs) && regionLufs > -119.0f)
+                return regionLufs;
+        }
+
+        if (std::isfinite (reference.integratedLufsDb) && reference.integratedLufsDb > -119.0f)
+            return reference.integratedLufsDb;
+
+        const float fullLufs = measureIntegratedLufs (reference.audio,
+                                                      reference.sampleRate,
+                                                      0.0, reference.durationSec());
+        if (std::isfinite (fullLufs) && fullLufs > -119.0f)
+            return fullLufs;
+
+        return reference.levelDb;
+    }
+}
+
+//==============================================================================
+SpectrumProcessor::SpectrumProcessor()
+    : AudioProcessor (BusesProperties()
+                          .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "PARAMETERS", createParameterLayout())
+{
+}
+
+SpectrumProcessor::~SpectrumProcessor()
+{
+    if (loudnessState)
+        ebur128_destroy (&loudnessState);
+}
+
+void SpectrumProcessor::releaseResources()
+{
+    // Clean up any resources allocated in prepareToPlay
+    analyzer.reset();
+    spectrogram.clear();
+    loudness.reset();
+    dr.reset();
+    phaseScope.reset();
+    vuPpm.reset();
+    peakMeter.reset();
+    rta.reset();
+}
+
+//==============================================================================
+void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
+{
+    juce::ignoreUnused (samplesPerBlock);
+    const double currentSampleRate = sr > 0.0 ? sr : 44100.0;
+    sampleRate.store (currentSampleRate);
+
+    fifo.reset();
+    analysisDropped.store (0, std::memory_order_relaxed);
+    refPosition = 0;
+
+    ensureLatencyBuffers();
+    std::fill (latencyMix.begin(), latencyMix.end(), 0.0f);
+    std::fill (latencyRef.begin(), latencyRef.end(), 0.0f);
+    latencyWritePos.store (0);
+    lastLatencyScoreValue.store (0.0f);
+
+    if (loudnessState)
+        ebur128_destroy (&loudnessState);
+
+    loudnessChannels = juce::jlimit (1, 2, getTotalNumInputChannels());
+    loudnessState = ebur128_init (unsigned (loudnessChannels),
+                                  (unsigned long) std::llround (currentSampleRate),
+                                  int (EBUR128_MODE_TRUE_PEAK | EBUR128_MODE_S | EBUR128_MODE_I));
+
+    rmsHistory.assign (size_t (std::max (1.0, std::round (currentSampleRate * 0.3))), 0.0f);
+    rmsIndex = rmsCount = 0;
+    loudnessSamples = 0;
+    rmsSum = 0;
+    peakEnvelope = truePeakEnvelope = 0;
+    peakHoldRemaining = truePeakHoldRemaining = 0;
+
+    meterPeak.store (0);
+    meterTruePeak.store (0);
+    meterPeakMax.store (0);
+    meterTruePeakMax.store (0);
+    resetMeterPeaks.store (false);
+    meterRms.store (0);
+    meterLufs.store (-120);
+    meterLufsShort.store (-120);
+    meterLufsIntegrated.store (-120);
+    pendingSamplePeak.store (0);
+    pendingTruePeak.store (0);
+
+    // Prepare all DSP objects
+    analyzer.prepare (currentSampleRate);
+    spectrogram.prepare (currentSampleRate);
+    loudness.prepare (currentSampleRate);
+    dr.prepare (currentSampleRate);
+    phaseScope.prepare (currentSampleRate);
+    vuPpm.prepare (currentSampleRate);
+    peakMeter.prepare (currentSampleRate);
+    rta.prepare (currentSampleRate);
+
+    // Force full re-sync on first block
+    snap = Snapshot{};
+    syncConfigs (sampleRate.load());
+}
+
+bool SpectrumProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto& in  = layouts.getMainInputChannelSet();
+    const auto& out = layouts.getMainOutputChannelSet();
+
+    if (in != out) return false;
+    return in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo();
+}
+
+//==============================================================================
+void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+    midi.clear();
+
+    const int numSamples = buffer.getNumSamples();
+    if (numSamples <= 0) return;
+
+    ensureLatencyBuffers();
+    syncConfigs (sampleRate.load());
+
+    const int numCh = buffer.getNumChannels();
+    const float* l = numCh > 0 ? buffer.getReadPointer (0) : nullptr;
+    const float* r = numCh > 1 ? buffer.getReadPointer (1) : l;
+
+    // ---- Metering (audio thread) -----------------------------------------
+    float pk = 0;
+    double sq = 0, mid = 0, side = 0;
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const float lv = l[i];
+        const float rv = r[i];
+        pk = std::max (pk, std::max (std::abs (lv), std::abs (rv)));
+        sq += (double (lv) * lv + double (rv) * rv) * 0.5;
+        mid += (lv + rv) * (lv + rv);
+        side += (lv - rv) * (lv - rv);
+    }
+
+    inPeak.store (pk);
+    inRms.store (numSamples ? float (std::sqrt (sq / numSamples)) : 0.0f);
+    inWidth.store (float (std::sqrt (side / (mid + side + 1e-20))));
+
+    // 5 second smoothed mix level used by the loudness match (BluPrint uses a
+    // 5 s listen window). One-pole on the mean square keeps it cheap.
+    {
+        const double blockMean = numSamples ? sq / numSamples : 0.0;
+        const double srNow = juce::jmax (8000.0, sampleRate.load());
+        const float alpha = float (1.0 - std::exp (-double (numSamples) / (srNow * 5.0)));
+        mixMeanSquare += alpha * (float (blockMean) - mixMeanSquare);
+        mixRmsDb.store (juce::Decibels::gainToDecibels (std::sqrt (juce::jmax (0.0f, mixMeanSquare)), -120.0f));
+    }
+
+    // True peak / LUFS metering (chunked to avoid stack overflow)
+    double blockTrue = 0;
+    constexpr int chunkSize = 512;
+    float interleaved[chunkSize * 2];
+
+    for (int start = 0; start < numSamples; start += chunkSize)
+    {
+        int num = std::min (chunkSize, numSamples - start);
+        for (int i = 0; i < num; ++i)
+        {
+            float lv = l[start + i];
+            float rv = r[start + i];
+            interleaved[i * loudnessChannels] = lv;
+            if (loudnessChannels > 1)
+                interleaved[i * 2 + 1] = rv;
+
+            double power = (double (lv) * lv + double (rv) * rv) * 0.5;
+            if (!rmsHistory.empty())
+            {
+                rmsSum -= rmsHistory[rmsIndex];
+                rmsHistory[rmsIndex] = float (power);
+                rmsSum += rmsHistory[rmsIndex];
+                rmsIndex = (rmsIndex + 1) % rmsHistory.size();
+                rmsCount = std::min (rmsCount + 1, rmsHistory.size());
+            }
+        }
+
+        if (loudnessState
+            && ebur128_add_frames_float (loudnessState, interleaved, size_t (num)) == EBUR128_SUCCESS)
+        {
+            for (unsigned c = 0; c < unsigned (loudnessChannels); ++c)
+            {
+                double v = 0;
+                if (ebur128_prev_true_peak (loudnessState, c, &v) == EBUR128_SUCCESS)
+                    blockTrue = std::max (blockTrue, v);
+            }
+        }
+    }
+
+    // Publish maximum since editor's previous read
+    auto publishMaximum = [] (std::atomic<float>& target, float value)
+    {
+        float old = target.load (std::memory_order_relaxed);
+        while (value > old && !target.compare_exchange_weak (old, value,
+                                                              std::memory_order_relaxed,
+                                                              std::memory_order_relaxed)) {}
+    };
+
+    publishMaximum (pendingSamplePeak, pk);
+    publishMaximum (pendingTruePeak, float (blockTrue));
+
+    if (resetMeterPeaks.exchange (false))
+    {
+        meterPeakMax.store (0);
+        meterTruePeakMax.store (0);
+        peakHoldRemaining = truePeakHoldRemaining = 0;
+    }
+
+    // Separate audio-thread peak holds; 1 second hold, followed by 18 dB/s release
+    const double elapsed = double (numSamples) / sampleRate.load();
+
+    auto advanceHold = [elapsed] (float current, float value, double& remaining)
+    {
+        if (value > 0.0f && value >= current)
+        {
+            remaining = 1.0;
+            return value;
+        }
+        const double releaseTime = std::max (0.0, elapsed - remaining);
+        remaining = std::max (0.0, remaining - elapsed);
+        return std::max (value, current * float (std::pow (10.0, -18.0 * releaseTime / 20.0)));
+    };
+
+    meterPeakMax.store (advanceHold (meterPeakMax.load(), pk, peakHoldRemaining));
+    meterTruePeakMax.store (advanceHold (meterTruePeakMax.load(), float (blockTrue), truePeakHoldRemaining));
+
+    loudnessSamples = std::min (loudnessSamples + size_t (numSamples),
+                                size_t (std::ceil (sampleRate.load() * 3.0)));
+
+    float decay = std::exp (-float (numSamples) / (float (sampleRate.load()) * 0.3f));
+    peakEnvelope = std::max (pk, peakEnvelope * decay);
+    truePeakEnvelope = std::max (float (blockTrue), truePeakEnvelope * decay);
+    meterPeak.store (peakEnvelope);
+    meterTruePeak.store (truePeakEnvelope);
+    meterRms.store (rmsCount ? float (std::sqrt (std::max (0.0, rmsSum) / rmsCount)) : 0.0f);
+
+    double lufs = -120;
+    if (loudnessState
+        && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 0.4))
+        && ebur128_loudness_momentary (loudnessState, &lufs) == EBUR128_SUCCESS
+        && std::isfinite (lufs))
+        meterLufs.store (float (lufs));
+    else
+        meterLufs.store (-120.0f);
+
+    double shortLufs = -120;
+    if (loudnessState
+        && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 3.0))
+        && ebur128_loudness_shortterm (loudnessState, &shortLufs) == EBUR128_SUCCESS
+        && std::isfinite (shortLufs))
+        meterLufsShort.store (float (shortLufs));
+    else
+        meterLufsShort.store (-120.0f);
+
+    // Session Integrated LUFS of the mix (gated BS.1770). Used by the Match
+    // menu so reference and mix are compared on the same loudness scale.
+    double integratedLufs = -120;
+    if (loudnessState
+        && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 0.4))
+        && ebur128_loudness_global (loudnessState, &integratedLufs) == EBUR128_SUCCESS
+        && std::isfinite (integratedLufs))
+        meterLufsIntegrated.store (float (integratedLufs));
+    else
+        meterLufsIntegrated.store (-120.0f);
+
+    // ---- Reference Track & Analysis FIFO ---------------------------------
+    const juce::ScopedTryLock lock (refsLock);
+    Reference* ref = lock.isLocked() ? active.get() : nullptr;
+    int length = ref ? ref->audio.getNumSamples() : 0;
+    if (length < 2) ref = nullptr;
+
+    const int mode = analysisChannel.load (std::memory_order_relaxed);
+    const bool outputReference = audition.load() && ref;
+    const bool overlapReference = refOverlapEnabled.load() && ref;
+    const float overlapGain = refOverlapGain.load();
+    const float aStreamGain = juce::Decibels::decibelsToGain (mixGainDbValue.load());
+    const float bStreamGain = juce::Decibels::decibelsToGain (refStreamGainDbValue.load());
+    const bool monoMonitor = monoOperation.load();
+    const int sampleTrim = refSampleOffsetValue.load();
+
+    // The reference transport is confined to the selected region. Loop wraps
+    // inside it; without loop it stops at the end. Sync follows the host with
+    // a user offset, which is how the A/B overlap stays aligned to the mix.
+    const double refDuration = ref ? ref->durationSec() : 0.0;
+    double regionStart = ref ? refRegionStartSec.load() : 0.0;
+    double regionEnd = ref ? refRegionEndSec.load() : 0.0;
+    if (regionEnd <= regionStart)
+    {
+        regionStart = 0.0;
+        regionEnd = refDuration;
+    }
+    regionStart = juce::jlimit (0.0, refDuration, regionStart);
+    regionEnd = juce::jlimit (regionStart, refDuration, regionEnd);
+
+    bool loopEnabled = refLoopEnabled.load();
+    bool refPlayingNow = refPlaying.load();
+    const auto playbackMode = static_cast<RefPlaybackMode> (refPlaybackMode.load());
+    const bool syncMode = playbackMode == RefPlaybackMode::Sync;
+    const bool latchMode = playbackMode == RefPlaybackMode::Latch;
+    const double syncOffset = refSyncOffsetSec.load();
+    const double srRef = ref ? ref->sampleRate : 44100.0;
+    const double pluginSr = sampleRate.load();
+    const float refTrim = juce::Decibels::decibelsToGain (refGainDb.load()) * bStreamGain;
+
+    double hostSec = -1.0;
+    bool hasPlayHead = false;
+    bool hostPlaying = false;
+
+    if (ref)
+    {
+        if (auto* ph = getPlayHead())
+        {
+            if (auto position = ph->getPosition())
+            {
+                hasPlayHead = true;
+                hostPlaying = position->getIsPlaying();
+
+                if (auto t = position->getTimeInSeconds())
+                {
+                    if (*t >= 0.0)
+                    {
+                        // The UI "Set" button can grab the playhead in any
+                        // playback mode, even when the host is parked.
+                        lastHostTimeSec.store (*t);
+
+                        if (hostPlaying)
+                            hostSec = *t;
+                    }
+                }
+
+                if (auto hostBpm = position->getBpm())
+                    if (*hostBpm > 1.0)
+                        hostBpmValue.store (*hostBpm);
+            }
+        }
+    }
+
+    if (syncMode)
+    {
+        // Sync maps host time to reference time. If the host is parked the
+        // reference holds the current comparison point instead of drifting.
+        refPlayingNow = hostSec >= 0.0;
+    }
+    else if (latchMode && hasPlayHead)
+    {
+        // Latch follows the host transport state but keeps its own playhead.
+        refPlayingNow = hostPlaying;
+    }
+
+    if (! syncMode && ! latchMode && hasPlayHead)
+    {
+        // Follow the DAW transport: when the host pauses, the internal
+        // reference audio pauses too; when it plays again the reference resumes
+        // unless the user took over the transport in the meantime.
+        if (! lastHostTransportKnown)
+        {
+            lastHostTransportKnown = true;
+            lastHostPlaying = hostPlaying;
+
+            if (! hostPlaying && refPlayingNow)
+            {
+                refPlayingNow = false;
+                refPlaying.store (false);
+                refAutoPausedByHost.store (true);
+            }
+        }
+        else if (hostPlaying != lastHostPlaying)
+        {
+            lastHostPlaying = hostPlaying;
+
+            if (! hostPlaying)
+            {
+                if (refPlayingNow)
+                {
+                    refPlayingNow = false;
+                    refPlaying.store (false);
+                    refAutoPausedByHost.store (true);
+                }
+            }
+            else if (refAutoPausedByHost.load())
+            {
+                refPlayingNow = true;
+                refPlaying.store (true);
+                refAutoPausedByHost.store (false);
+            }
+        }
+    }
+
+    if (ref)
+    {
+        const double seek = refSeekSec.exchange (-1.0);
+        if (seek >= 0.0)
+            refPosition = seek * srRef;
+    }
+
+    bool naturalStop = false;
+    const bool useHostPosition = syncMode && hostSec >= 0.0;
+
+    int start1, len1, start2, len2;
+    fifo.prepareToWrite (numSamples, start1, len1, start2, len2);
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        float lv = l[i];
+        float rv = r[i];
+        float rl = 0, rr = 0;
+
+        if (ref)
+        {
+            int regionFirst = int (regionStart * srRef);
+            int regionLast = int (regionEnd * srRef);
+            regionFirst = juce::jlimit (0, length - 1, regionFirst);
+            regionLast = juce::jlimit (regionFirst + 1, length, regionLast);
+
+            bool muted = false;
+
+            if (useHostPosition)
+            {
+                double target = hostSec + double (i) / pluginSr - syncOffset;
+                const double span = regionEnd - regionStart;
+
+                if (loopEnabled && span > 1.0e-6)
+                {
+                    target = regionStart + std::fmod (target - regionStart, span);
+                    if (target < regionStart)
+                        target += span;
+                }
+                else if (target < regionStart || target >= regionEnd)
+                {
+                    target = regionStart;
+                    muted = true;
+                }
+
+                refPosition = target * srRef;
+            }
+
+            int pos = int (refPosition);
+            if (pos < regionFirst || pos >= regionLast)
+            {
+                if (loopEnabled || useHostPosition)
+                {
+                    const int span = regionLast - regionFirst;
+                    pos = regionFirst + int (std::fmod (double (pos - regionFirst), double (span)));
+                    if (pos < regionFirst)
+                        pos += span;
+                }
+                else
+                {
+                    pos = juce::jlimit (regionFirst, regionLast - 1, pos);
+                }
+            }
+
+            // A+B sample trim (Metric AB PDC): read the reference slightly
+            // earlier or later without moving its playhead.
+            int fetchPos = pos;
+            const int regionSpan = regionLast - regionFirst;
+            if (sampleTrim != 0 && regionSpan > 0)
+            {
+                const int relative = (pos - regionFirst + sampleTrim) % regionSpan;
+                fetchPos = regionFirst + (relative < 0 ? relative + regionSpan : relative);
+            }
+
+            int fetchNext = fetchPos + 1;
+            if (fetchNext >= regionLast)
+                fetchNext = regionFirst;
+
+            float frac = float (refPosition - std::floor (refPosition));
+            if (frac < 0.0f || frac >= 1.0f)
+                frac = 0.0f;
+
+            auto sample = [&] (int ch)
+            {
+                int rc = std::min (ch, ref->audio.getNumChannels() - 1);
+                float a = ref->audio.getSample (rc, fetchPos);
+                float z = ref->audio.getSample (rc, fetchNext);
+                return a + (z - a) * frac;
+            };
+
+            if (! muted && refPlayingNow)
+            {
+                rl = sample (0) * refTrim;
+                rr = sample (1) * refTrim;
+            }
+
+            if (i < int (latencyBlockMix.size()))
+            {
+                latencyBlockMix[size_t (i)] = 0.5f * (lv + rv);
+                latencyBlockRef[size_t (i)] = 0.5f * (rl + rr);
+            }
+
+            if (! useHostPosition && refPlayingNow)
+            {
+                refPosition += srRef / pluginSr;
+
+                if (refPosition >= double (regionLast))
+                {
+                    if (loopEnabled)
+                    {
+                        const double span = double (regionLast - regionFirst);
+                        refPosition = double (regionFirst)
+                                    + std::fmod (refPosition - double (regionLast), span);
+                    }
+                    else
+                    {
+                        refPosition = double (regionLast) - 1.0;
+                        refPlayingNow = false;
+                        naturalStop = true;
+                    }
+                }
+            }
+        }
+
+        if (i < len1 + len2)
+        {
+            int idx = i < len1 ? start1 + i : start2 + i - len1;
+            auto choose = [mode] (float x, float y)
+            {
+                return mode == 1 ? x
+                     : mode == 2 ? y
+                     : mode == 3 ? 0.5f * (x + y)
+                     : mode == 4 ? 0.5f * (x - y)
+                                 : 0.5f * (x + y); // default L+R
+            };
+
+            auto k = size_t (idx);
+            fifoMode[k] = static_cast<unsigned char> (mode);
+            fifoData[k]       = choose (lv, rv);
+            fifoDataRight[k]  = mode == 3 ? rv : fifoData[k];
+            fifoRawLeft[k]    = lv;
+            fifoRawRight[k]   = rv;
+            fifoRef[k]        = choose (rl, rr);
+            fifoRefRight[k]   = mode == 3 ? rr : fifoRef[k];
+        }
+
+        // Band audition: filter both streams with the same band-pass so the
+        // analysis FIFO above stays untouched. Isolate keeps the normal A/B
+        // routing; difference always renders filtered A minus filtered B.
+        const int bandMode = bandAuditionModeValue.load();
+        float mixL = lv, mixR = rv, refL = rl, refR = rr;
+        if (bandMode != 0)
+        {
+            if (bandAuditionDirty.exchange (false))
+                rebuildBandAuditionFilters (pluginSr);
+
+            mixL = bandAuditionFilters[1].process (bandAuditionFilters[0].process (lv));
+            mixR = bandAuditionFilters[3].process (bandAuditionFilters[2].process (rv));
+            refL = bandAuditionFilters[5].process (bandAuditionFilters[4].process (rl));
+            refR = bandAuditionFilters[7].process (bandAuditionFilters[6].process (rr));
+        }
+
+        float outL, outR;
+        if (bandMode == 2)
+        {
+            // Difference: filtered mix minus the aligned filtered reference.
+            outL = mixL * aStreamGain - refL;
+            outR = mixR * aStreamGain - refR;
+        }
+        else if (outputReference)
+        {
+            outL = bandMode == 1 ? refL : rl;
+            outR = bandMode == 1 ? refR : rr;
+        }
+        else if (overlapReference)
+        {
+            // A+B stream: mix keeps its fader and the reference is blended in.
+            const float ml = bandMode == 1 ? mixL : lv;
+            const float mr = bandMode == 1 ? mixR : rv;
+            const float bl = bandMode == 1 ? refL : rl;
+            const float br = bandMode == 1 ? refR : rr;
+            outL = ml * aStreamGain + bl * overlapGain;
+            outR = mr * aStreamGain + br * overlapGain;
+        }
+        else
+        {
+            const float ml = bandMode == 1 ? mixL : lv;
+            const float mr = bandMode == 1 ? mixR : rv;
+            outL = ml * aStreamGain;
+            outR = mr * aStreamGain;
+        }
+
+        if (monoMonitor)
+        {
+            const float mono = 0.5f * (outL + outR);
+            outL = outR = mono;
+        }
+
+        buffer.setSample (0, i, outL);
+        if (numCh > 1) buffer.setSample (1, i, outR);
+    }
+
+    if (ref)
+    {
+        // Commit this block's mono mix/reference into the latency ring. The
+        // lock is held only for the copy, never for the correlation search.
+        const int count = juce::jmin (numSamples, int (latencyBlockMix.size()));
+        {
+            const juce::SpinLock::ScopedLockType lock (latencyLock);
+            int w = juce::jlimit (0, latencyWindow - 1, latencyWritePos.load());
+            for (int k = 0; k < count; ++k)
+            {
+                latencyMix[size_t (w)] = latencyBlockMix[size_t (k)];
+                latencyRef[size_t (w)] = latencyBlockRef[size_t (k)];
+                w = (w + 1) % latencyWindow;
+            }
+            latencyWritePos.store (w);
+        }
+
+        refPlayheadSec.store (refPosition / srRef);
+        if (naturalStop)
+            refPlaying.store (false);
+    }
+
+    fifo.finishedWrite (len1 + len2);
+
+    // Count dropped samples (diagnostic only)
+    if (numSamples > len1 + len2)
+        analysisDropped.fetch_add (static_cast<unsigned long long> (numSamples - len1 - len2),
+                                   std::memory_order_relaxed);
+
+    // ---- DSP Processing (fan out to all meters) --------------------------
+    peakMeter.setTruePeak (flag (ParamIDs::useTruePeak));
+    static const float peakScales[] = { 0.5f, 0.75f, 1.0f, 1.5f, 2.0f };
+    peakMeter.setScale (peakScales[juce::jlimit (0, 4, choice (ParamIDs::peakMeterScale))]);
+
+    peakMeter.process (l, r, numSamples);
+    loudness.process (l, r, numSamples);
+    dr.process (l, r, numSamples);
+    phaseScope.process (l, r, numSamples);
+    vuPpm.process (l, r, numSamples);
+    analyzer.process (l, r, numSamples);
+    spectrogram.setHold (flag (ParamIDs::spectrogramHold));
+    spectrogram.process (l, r, numSamples);
+    // The editor's RTA bank (rtaLive) runs on the UI timer from popFFT, so the
+    // processor copy is no longer advanced on the audio thread.
+
+    // Transparent passthrough
+    for (int ch = getTotalNumInputChannels(); ch < getTotalNumOutputChannels(); ++ch)
+        buffer.clear (ch, 0, numSamples);
+}
+
+//==============================================================================
+bool SpectrumProcessor::popFFT (std::array<float, hop>& dst,
+                                std::array<float, hop>* second,
+                                std::array<float, hop>* refLeft,
+                                std::array<float, hop>* refRight,
+                                bool* matchesCurrentMode,
+                                std::array<float, hop>* rawLeft,
+                                std::array<float, hop>* rawRight)
+{
+    if (fifo.getNumReady() < hop)
+        return false;
+
+    int s1, l1, s2, l2;
+    fifo.prepareToRead (hop, s1, l1, s2, l2);
+
+    bool consistent = true;
+    int current = analysisChannel.load (std::memory_order_relaxed);
+
+    for (int i = 0; i < l1 + l2; ++i)
+    {
+        auto idx = size_t (i < l1 ? s1 + i : s2 + i - l1);
+        consistent = consistent && fifoMode[idx] == current;
+
+        dst[size_t (i)] = fifoData[idx];
+        if (second)     (*second)[size_t (i)] = fifoDataRight[idx];
+        if (refLeft)    (*refLeft)[size_t (i)] = fifoRef[idx];
+        if (refRight)   (*refRight)[size_t (i)] = fifoRefRight[idx];
+        if (rawLeft)    (*rawLeft)[size_t (i)] = fifoRawLeft[idx];
+        if (rawRight)   (*rawRight)[size_t (i)] = fifoRawRight[idx];
+    }
+
+    fifo.finishedRead (l1 + l2);
+
+    if (matchesCurrentMode)
+        *matchesCurrentMode = consistent;
+
+    return l1 + l2 == hop;
+}
+
+//==============================================================================
+std::shared_ptr<SpectrumProcessor::Reference>
+SpectrumProcessor::createReferenceFromFile (const juce::File& file, juce::String& error)
+{
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+    if (!reader)
+    {
+        error = "No se pudo abrir el archivo de audio.";
+        return {};
+    }
+    if (reader->lengthInSamples < 2
+        || reader->numChannels == 0
+        || reader->sampleRate <= 0
+        || reader->lengthInSamples > juce::int64 (reader->sampleRate * 600))
+    {
+        error = "El audio debe durar entre 2 muestras y 10 minutos.";
+        return {};
+    }
+
+    auto r = std::make_shared<Reference>();
+    r->name = file.getFileNameWithoutExtension();
+    r->path = file.getFullPathName();
+    r->sampleRate = reader->sampleRate;
+    r->audio.setSize (int (std::min (2u, reader->numChannels)), int (reader->lengthInSamples));
+    if (!reader->read (&r->audio, 0, r->audio.getNumSamples(), 0, true, true))
+    {
+        error = "Error de lectura.";
+        return {};
+    }
+
+    // Compute average spectrum for reference
+    juce::dsp::FFT fft (order);
+    juce::dsp::WindowingFunction<float> window (size, juce::dsp::WindowingFunction<float>::hann);
+    std::array<double, bins> sum{};
+    std::array<float, size * 2> data{};
+    int frames = 0;
+    constexpr int refHop = hop;
+
+    for (int start = 0; start + size <= r->audio.getNumSamples(); start += refHop)
+    {
+        data.fill (0);
+        for (int i = 0; i < size; ++i)
+        {
+            float x = r->audio.getSample (0, start + i);
+            if (r->audio.getNumChannels() > 1)
+                x = (x + r->audio.getSample (1, start + i)) * 0.5f;
+            data[size_t (i)] = x;
+        }
+        window.multiplyWithWindowingTable (data.data(), size);
+        fft.performFrequencyOnlyForwardTransform (data.data());
+        for (int i = 0; i < bins; ++i)
+        {
+            double v = data[size_t (i)] / (size * 0.5);
+            sum[size_t (i)] += v * v;
+        }
+        ++frames;
+    }
+
+    for (int i = 0; i < bins; ++i)
+        r->spectrum[size_t (i)] = frames
+            ? juce::Decibels::gainToDecibels (float (std::sqrt (sum[size_t (i)] / frames)), -120.0f)
+            : -120.0f;
+
+    // Waveform overview: one min/max bucket per column of the reference pane.
+    {
+        constexpr int wavePoints = 2048;
+        const int n = r->audio.getNumSamples();
+        const int channels = r->audio.getNumChannels();
+        r->waveMin.assign (wavePoints, 0.0f);
+        r->waveMax.assign (wavePoints, 0.0f);
+
+        double sumSquares = 0.0;
+        juce::int64 measured = 0;
+
+        for (int p = 0; p < wavePoints; ++p)
+        {
+            const int s0 = int (juce::int64 (p) * n / wavePoints);
+            const int s1 = juce::jmax (s0 + 1, int (juce::int64 (p + 1) * n / wavePoints));
+            float mn = 0.0f, mx = 0.0f;
+
+            for (int s = s0; s < juce::jmin (s1, n); ++s)
+            {
+                float x = r->audio.getSample (0, s);
+                if (channels > 1)
+                    x = 0.5f * (x + r->audio.getSample (1, s));
+                mn = juce::jmin (mn, x);
+                mx = juce::jmax (mx, x);
+                sumSquares += double (x) * x;
+                ++measured;
+            }
+
+            r->waveMin[size_t (p)] = mn;
+            r->waveMax[size_t (p)] = mx;
+        }
+
+        if (measured > 0)
+            r->levelDb = float (juce::Decibels::gainToDecibels (
+                std::sqrt (sumSquares / double (measured)), -120.0));
+    }
+
+    // Integrated LUFS of the complete file, cached once. Match falls back to
+    // this value when the reference has no marked region.
+    r->integratedLufsDb = measureIntegratedLufs (r->audio, r->sampleRate, 0.0, r->durationSec());
+
+    // ---- Fingerprint: crest, stereo width and L/R correlation ----------
+    {
+        const int n = r->audio.getNumSamples();
+        const int ch = r->audio.getNumChannels();
+        double sumL2 = 0.0, sumR2 = 0.0, sumLR = 0.0;
+        double sumMid2 = 0.0, sumSide2 = 0.0;
+        float peak = 0.0f;
+
+        for (int s = 0; s < n; ++s)
+        {
+            const float l = r->audio.getSample (0, s);
+            const float rr = ch > 1 ? r->audio.getSample (1, s) : l;
+            sumL2 += double (l) * l;
+            sumR2 += double (rr) * rr;
+            sumLR += double (l) * rr;
+            const double mid = 0.5 * (double (l) + rr);
+            const double side = 0.5 * (double (l) - rr);
+            sumMid2 += mid * mid;
+            sumSide2 += side * side;
+            peak = juce::jmax (peak, juce::jmax (std::abs (l), std::abs (rr)));
+        }
+
+        r->peakDb = juce::Decibels::gainToDecibels (peak, -120.0f);
+        const double total = double (n) * double (juce::jmax (1, ch));
+        const double rms = total > 0.0 ? std::sqrt ((sumL2 + sumR2) / total) : 0.0;
+        const float rmsDb = float (juce::Decibels::gainToDecibels (rms, -120.0));
+        r->crestDb = juce::jmax (0.0f, r->peakDb - rmsDb);
+
+        const double midSide = sumMid2 + sumSide2;
+        r->stereoWidth = midSide > 0.0 ? float (std::sqrt (sumSide2 / midSide)) : 0.0f;
+        const double denom = std::sqrt (sumL2 * sumR2);
+        r->correlation = denom > 0.0 ? float (sumLR / denom) : 1.0f;
+    }
+
+    r->regionStartSec = 0.0;
+    r->regionEndSec = r->durationSec();
+
+    return r;
+}
+
+bool SpectrumProcessor::loadReferenceIntoSlot (const juce::File& file, int slotIndex, juce::String& error)
+{
+    auto r = createReferenceFromFile (file, error);
+    if (! r)
+        return false;
+
+    const juce::ScopedLock lock (refsLock);
+    if (slotIndex >= 0)
+    {
+        if (slotIndex >= int (references.size()))
+            references.resize (size_t (slotIndex) + 1);
+        references[size_t (slotIndex)] = r;
+    }
+    else
+    {
+        references.push_back (r);
+    }
+
+    active = r;
+    refPosition = 0;
+    resetReferenceTransport (*r);
+    refRevision.fetch_add (1);
+    return true;
+}
+
+bool SpectrumProcessor::loadReference (const juce::File& file, juce::String& error)
+{
+    return loadReferenceIntoSlot (file, -1, error);
+}
+
+//==============================================================================
+void SpectrumProcessor::resetReferenceTransport (const Reference& r)
+{
+    const double duration = r.durationSec();
+    const double start = juce::jlimit (0.0, duration, r.regionStartSec);
+    const double end = juce::jlimit (start, duration, r.regionEndSec > start ? r.regionEndSec : duration);
+
+    refDurationSec.store (duration);
+    refRegionStartSec.store (start);
+    refRegionEndSec.store (end);
+    refPlayheadSec.store (start);
+    refSeekSec.store (start);
+    refSelectedCue.store (r.selectedCue >= 0 && r.selectedCue < maxReferenceCues
+                              && r.cues[size_t (r.selectedCue)].active ? r.selectedCue : -1);
+    refGainDb.store (r.gainDb);
+    refActiveLoopPoint.store (r.activeLoopPoint);
+    refPosition = start * r.sampleRate;
+}
+
+double SpectrumProcessor::referenceDuration() const
+{
+    return refDurationSec.load();
+}
+
+double SpectrumProcessor::referencePosition() const
+{
+    return refPlayheadSec.load();
+}
+
+void SpectrumProcessor::setReferencePosition (double seconds)
+{
+    const double start = refRegionStartSec.load();
+    const double end = refRegionEndSec.load();
+    const double target = juce::jlimit (start, juce::jmax (start, end), seconds);
+    refSeekSec.store (target);
+    refPlayheadSec.store (target);
+}
+
+void SpectrumProcessor::setReferenceRegion (double startSeconds, double endSeconds)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active)
+        return;
+
+    const double duration = active->durationSec();
+    double start = juce::jlimit (0.0, duration, startSeconds);
+    double end = juce::jlimit (0.0, duration, endSeconds);
+
+    if (end < start)
+        std::swap (start, end);
+    if (end - start < 0.05)
+        end = juce::jmin (duration, start + 0.05);
+
+    active->regionStartSec = start;
+    active->regionEndSec = end;
+    refRegionStartSec.store (start);
+    refRegionEndSec.store (end);
+    refSeekSec.store (start);
+    refPlayheadSec.store (start);
+    refPosition = start * active->sampleRate;
+    refRevision.fetch_add (1);
+}
+
+double SpectrumProcessor::referenceRegionStart() const
+{
+    return refRegionStartSec.load();
+}
+
+double SpectrumProcessor::referenceRegionEnd() const
+{
+    return refRegionEndSec.load();
+}
+
+void SpectrumProcessor::setReferenceLoop (bool shouldLoop)        { refLoopEnabled.store (shouldLoop); }
+bool SpectrumProcessor::isReferenceLoop() const                   { return refLoopEnabled.load(); }
+void SpectrumProcessor::setReferencePlaying (bool shouldPlay)
+{
+    // A manual transport action overrides the automatic host pause.
+    refAutoPausedByHost.store (false);
+    refPlaying.store (shouldPlay);
+}
+bool SpectrumProcessor::isReferencePlaying() const                { return refPlaying.load(); }
+
+double SpectrumProcessor::referenceBpm() const
+{
+    const juce::ScopedLock lock (refsLock);
+    if (active && active->bpm > 1.0)
+        return active->bpm;
+
+    const double host = hostBpmValue.load();
+    return host > 1.0 ? host : 120.0;
+}
+
+void SpectrumProcessor::setReferenceBpm (double bpm)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (active)
+        active->bpm = bpm > 0.0 ? juce::jlimit (40.0, 300.0, bpm) : 0.0;
+}
+
+double SpectrumProcessor::quantizeReferenceTime (double seconds) const
+{
+    const double bpm = juce::jlimit (40.0, 300.0, referenceBpm());
+    const double beat = 60.0 / bpm;
+    double snapped = std::round (juce::jmax (0.0, seconds) / beat) * beat;
+    const double duration = referenceDuration();
+    if (duration > 1.0e-9)
+        snapped = juce::jlimit (0.0, duration, snapped);
+    return snapped;
+}
+
+void SpectrumProcessor::setReferenceSync (bool shouldSync)
+{
+    refSyncEnabled.store (shouldSync);
+    if (shouldSync)
+        refPlaybackMode.store (int (RefPlaybackMode::Sync));
+    else if (referencePlaybackMode() == RefPlaybackMode::Sync)
+        refPlaybackMode.store (int (RefPlaybackMode::Manual));
+}
+bool SpectrumProcessor::isReferenceSync() const                { return refSyncEnabled.load(); }
+void SpectrumProcessor::setReferenceSyncOffset (double seconds)   { refSyncOffsetSec.store (juce::jlimit (-600.0, 600.0, seconds)); }
+double SpectrumProcessor::referenceSyncOffset() const             { return refSyncOffsetSec.load(); }
+void SpectrumProcessor::setReferenceOverlap (bool shouldOverlap)  { refOverlapEnabled.store (shouldOverlap); }
+bool SpectrumProcessor::isReferenceOverlap() const                { return refOverlapEnabled.load(); }
+void SpectrumProcessor::setReferenceOverlapGain (float gain)      { refOverlapGain.store (juce::jlimit (0.0f, 2.0f, gain)); }
+float SpectrumProcessor::referenceOverlapGain() const             { return refOverlapGain.load(); }
+
+void SpectrumProcessor::setMixGainDb (float decibels)             { mixGainDbValue.store (juce::jlimit (-18.0f, 18.0f, decibels)); }
+float SpectrumProcessor::mixGainDb() const                        { return mixGainDbValue.load(); }
+void SpectrumProcessor::setReferenceStreamGainDb (float decibels) { refStreamGainDbValue.store (juce::jlimit (-18.0f, 18.0f, decibels)); }
+float SpectrumProcessor::referenceStreamGainDb() const            { return refStreamGainDbValue.load(); }
+
+void SpectrumProcessor::setMonoOperation (bool shouldBeMono)      { monoOperation.store (shouldBeMono); }
+bool SpectrumProcessor::isMonoOperation() const                   { return monoOperation.load(); }
+void SpectrumProcessor::setReferenceSampleOffset (int samples)    { refSampleOffsetValue.store (juce::jlimit (-48000, 48000, samples)); }
+int SpectrumProcessor::referenceSampleOffset() const              { return refSampleOffsetValue.load(); }
+
+void SpectrumProcessor::setLoudnessMatchMode (LoudnessMatchMode mode)
+{
+    loudnessMatchModeValue.store (juce::jlimit (0, 3, int (mode)));
+}
+SpectrumProcessor::LoudnessMatchMode SpectrumProcessor::loudnessMatchMode() const
+{
+    return static_cast<LoudnessMatchMode> (loudnessMatchModeValue.load());
+}
+void SpectrumProcessor::setLoudnessTargetLufs (float lufs)        { loudnessTargetLufsValue.store (juce::jlimit (-40.0f, 0.0f, lufs)); }
+float SpectrumProcessor::loudnessTargetLufs() const               { return loudnessTargetLufsValue.load(); }
+
+void SpectrumProcessor::setReferenceSyncFromHost()
+{
+    const double host = lastHostTimeSec.load();
+    if (host >= 0.0)
+        setReferenceSyncOffset (-host);
+}
+double SpectrumProcessor::lastHostTime() const
+{
+    return lastHostTimeSec.load();
+}
+
+std::vector<float> SpectrumProcessor::referenceWaveMin() const
+{
+    const juce::ScopedLock lock (refsLock);
+    return active ? active->waveMin : std::vector<float>();
+}
+
+std::vector<float> SpectrumProcessor::referenceWaveMax() const
+{
+    const juce::ScopedLock lock (refsLock);
+    return active ? active->waveMax : std::vector<float>();
+}
+
+int SpectrumProcessor::referenceCueCount() const
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active)
+        return 0;
+
+    int count = 0;
+    for (const auto& cue : active->cues)
+        if (cue.active)
+            ++count;
+    return count;
+}
+
+bool SpectrumProcessor::referenceCueActive (int index) const
+{
+    const juce::ScopedLock lock (refsLock);
+    return active && index >= 0 && index < maxReferenceCues
+        && active->cues[size_t (index)].active;
+}
+
+double SpectrumProcessor::referenceCueTime (int index) const
+{
+    const juce::ScopedLock lock (refsLock);
+    if (active && index >= 0 && index < maxReferenceCues && active->cues[size_t (index)].active)
+        return active->cues[size_t (index)].seconds;
+    return 0.0;
+}
+
+juce::String SpectrumProcessor::referenceCueName (int index) const
+{
+    const juce::ScopedLock lock (refsLock);
+    if (active && index >= 0 && index < maxReferenceCues && active->cues[size_t (index)].active)
+        return active->cues[size_t (index)].name;
+    return {};
+}
+
+void SpectrumProcessor::addReferenceCue (double seconds, const juce::String& name)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active)
+        return;
+
+    const double duration = active->durationSec();
+    int slot = -1;
+    for (int i = 0; i < maxReferenceCues; ++i)
+        if (! active->cues[size_t (i)].active) { slot = i; break; }
+
+    // Metric AB exposes five fixed slots. When all are used the selected slot
+    // is reused (or the nearest cue in time) instead of renumbering the bank.
+    if (slot < 0)
+    {
+        slot = refSelectedCue.load();
+        if (slot < 0 || slot >= maxReferenceCues)
+        {
+            double best = 1.0e9;
+            slot = 0;
+            for (int i = 0; i < maxReferenceCues; ++i)
+            {
+                const double d = std::abs (active->cues[size_t (i)].seconds - seconds);
+                if (d < best) { best = d; slot = i; }
+            }
+        }
+    }
+
+    auto& cue = active->cues[size_t (slot)];
+    cue = Cue{};
+    cue.seconds = juce::jlimit (0.0, duration, seconds);
+    cue.name = name.isNotEmpty() ? name : ("Cue " + juce::String (slot + 1));
+    cue.active = true;
+    refSelectedCue.store (slot);
+    active->selectedCue = slot;
+    refRevision.fetch_add (1);
+}
+
+void SpectrumProcessor::setReferenceCue (int slot, double seconds, const juce::String& name)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active || slot < 0 || slot >= maxReferenceCues)
+        return;
+
+    const double duration = active->durationSec();
+    auto& cue = active->cues[size_t (slot)];
+    cue.seconds = juce::jlimit (0.0, duration, seconds);
+    cue.name = name.isNotEmpty() ? name : ("Cue " + juce::String (slot + 1));
+    cue.active = true;
+    cue.loop = false;
+    cue.loopEndSec = -1.0;
+    refSelectedCue.store (slot);
+    active->selectedCue = slot;
+    refRevision.fetch_add (1);
+}
+
+void SpectrumProcessor::removeReferenceCue (int index)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (active && index >= 0 && index < maxReferenceCues)
+    {
+        active->cues[size_t (index)] = Cue{};
+        const int selected = refSelectedCue.load();
+        if (selected == index)
+        {
+            refSelectedCue.store (-1);
+            active->selectedCue = -1;
+        }
+        refRevision.fetch_add (1);
+    }
+}
+
+void SpectrumProcessor::clearReferenceCues()
+{
+    const juce::ScopedLock lock (refsLock);
+    if (active)
+    {
+        active->cues.fill (Cue{});
+        refSelectedCue.store (-1);
+        active->selectedCue = -1;
+        refRevision.fetch_add (1);
+    }
+}
+
+void SpectrumProcessor::renameReferenceCue (int index, const juce::String& name)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active || index < 0 || index >= maxReferenceCues || ! active->cues[size_t (index)].active)
+        return;
+
+    auto& cue = active->cues[size_t (index)];
+    cue.name = name.trim().isNotEmpty() ? name.trim()
+                                        : ("Cue " + juce::String (index + 1));
+    refRevision.fetch_add (1);
+}
+
+int SpectrumProcessor::referenceSelectedCue() const
+{
+    return refSelectedCue.load();
+}
+
+void SpectrumProcessor::selectReferenceCue (int index, bool startPlayback)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active || index < 0 || index >= maxReferenceCues || ! active->cues[size_t (index)].active)
+        return;
+
+    const auto& cue = active->cues[size_t (index)];
+    const double duration = active->durationSec();
+    const double start = juce::jlimit (0.0, duration, cue.seconds);
+    double end = cue.loopEndSec > start + 0.05 ? cue.loopEndSec
+                                                : (active->regionEndSec > start + 0.05
+                                                       ? active->regionEndSec : duration);
+    end = juce::jlimit (start + 0.05, duration, end);
+    if (end <= start) end = duration;
+
+    refSelectedCue.store (index);
+    active->selectedCue = index;
+    active->regionStartSec = start;
+    active->regionEndSec = end;
+    refRegionStartSec.store (start);
+    refRegionEndSec.store (end);
+    refLoopEnabled.store (cue.loop);
+    refSeekSec.store (start);
+    refPlayheadSec.store (start);
+    refPosition = start * active->sampleRate;
+    if (startPlayback)
+        refPlaying.store (true);
+    refRevision.fetch_add (1);
+}
+
+void SpectrumProcessor::selectAdjacentReferenceCue (int direction)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active || direction == 0)
+        return;
+
+    std::vector<int> order;
+    for (int i = 0; i < maxReferenceCues; ++i)
+        if (active->cues[size_t (i)].active)
+            order.push_back (i);
+
+    if (order.empty())
+        return;
+
+    std::sort (order.begin(), order.end(), [this] (int a, int b)
+    {
+        return active->cues[size_t (a)].seconds < active->cues[size_t (b)].seconds;
+    });
+
+    const int selected = refSelectedCue.load();
+    int position = -1;
+    for (int i = 0; i < int (order.size()); ++i)
+        if (order[size_t (i)] == selected) { position = i; break; }
+
+    int target = 0;
+    if (position < 0)
+        target = direction > 0 ? 0 : int (order.size()) - 1;
+    else
+        target = (position + (direction > 0 ? 1 : -1) + int (order.size())) % int (order.size());
+
+    const int slot = order[size_t (target)];
+    const auto& cue = active->cues[size_t (slot)];
+    const double duration = active->durationSec();
+    const double start = juce::jlimit (0.0, duration, cue.seconds);
+    double end = cue.loopEndSec > start + 0.05 ? cue.loopEndSec
+                                                : (active->regionEndSec > start + 0.05
+                                                       ? active->regionEndSec : duration);
+    end = juce::jlimit (start + 0.05, duration, end);
+
+    refSelectedCue.store (slot);
+    active->selectedCue = slot;
+    active->regionStartSec = start;
+    active->regionEndSec = end;
+    refRegionStartSec.store (start);
+    refRegionEndSec.store (end);
+    refLoopEnabled.store (cue.loop);
+    refSeekSec.store (start);
+    refPlayheadSec.store (start);
+    refPosition = start * active->sampleRate;
+    refPlaying.store (true);
+    refRevision.fetch_add (1);
+}
+
+void SpectrumProcessor::clearReferenceCueSelection()
+{
+    const juce::ScopedLock lock (refsLock);
+    refSelectedCue.store (-1);
+    if (active != nullptr)
+        active->selectedCue = -1;
+    refRevision.fetch_add (1);
+}
+
+double SpectrumProcessor::referenceCueLoopEnd (int index) const
+{
+    const juce::ScopedLock lock (refsLock);
+    if (active && index >= 0 && index < maxReferenceCues && active->cues[size_t (index)].active)
+        return active->cues[size_t (index)].loopEndSec;
+    return -1.0;
+}
+
+bool SpectrumProcessor::referenceCueLoopEnabled (int index) const
+{
+    const juce::ScopedLock lock (refsLock);
+    if (active && index >= 0 && index < maxReferenceCues && active->cues[size_t (index)].active)
+        return active->cues[size_t (index)].loop;
+    return false;
+}
+
+bool SpectrumProcessor::referenceCueLoopSet (int index) const
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active || index < 0 || index >= maxReferenceCues || ! active->cues[size_t (index)].active)
+        return false;
+
+    const auto& cue = active->cues[size_t (index)];
+    return cue.loopEndSec > cue.seconds + 0.05;
+}
+
+void SpectrumProcessor::setReferenceCueLoopEnd (int index, double seconds)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active || index < 0 || index >= maxReferenceCues || ! active->cues[size_t (index)].active)
+        return;
+
+    auto& cue = active->cues[size_t (index)];
+    const double duration = active->durationSec();
+    cue.loopEndSec = juce::jlimit (cue.seconds + 0.05, duration, seconds);
+    cue.loop = cue.loopEndSec > cue.seconds + 0.05;
+
+    if (refSelectedCue.load() == index)
+    {
+        active->regionStartSec = cue.seconds;
+        active->regionEndSec = cue.loopEndSec;
+        refRegionStartSec.store (cue.seconds);
+        refRegionEndSec.store (cue.loopEndSec);
+        refLoopEnabled.store (cue.loop);
+    }
+    refRevision.fetch_add (1);
+}
+
+void SpectrumProcessor::setReferenceCueLoopEnabled (int index, bool shouldLoop)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active || index < 0 || index >= maxReferenceCues || ! active->cues[size_t (index)].active)
+        return;
+
+    auto& cue = active->cues[size_t (index)];
+    cue.loop = shouldLoop;
+    if (shouldLoop && cue.loopEndSec <= cue.seconds + 0.05)
+        cue.loopEndSec = juce::jmin (active->durationSec(), cue.seconds + 8.0);
+
+    if (refSelectedCue.load() == index)
+    {
+        const double end = cue.loop ? cue.loopEndSec : active->regionEndSec;
+        active->regionStartSec = cue.seconds;
+        active->regionEndSec = end;
+        refRegionStartSec.store (cue.seconds);
+        refRegionEndSec.store (end);
+        refLoopEnabled.store (cue.loop);
+    }
+    refRevision.fetch_add (1);
+}
+
+void SpectrumProcessor::moveReferenceCue (int index, double seconds)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active || index < 0 || index >= maxReferenceCues || ! active->cues[size_t (index)].active)
+        return;
+
+    const double duration = active->durationSec();
+    auto& cue = active->cues[size_t (index)];
+    const double delta = juce::jlimit (0.0, duration, seconds) - cue.seconds;
+    cue.seconds = juce::jlimit (0.0, duration, cue.seconds + delta);
+    if (cue.loopEndSec > 0.0)
+        cue.loopEndSec = juce::jlimit (cue.seconds + 0.05, duration, cue.loopEndSec + delta);
+
+    if (refSelectedCue.load() == index)
+    {
+        active->regionStartSec = cue.seconds;
+        if (cue.loop) active->regionEndSec = cue.loopEndSec;
+        refRegionStartSec.store (cue.seconds);
+        if (cue.loop) refRegionEndSec.store (cue.loopEndSec);
+        refSeekSec.store (cue.seconds);
+        refPlayheadSec.store (cue.seconds);
+        refPosition = cue.seconds * active->sampleRate;
+    }
+    refRevision.fetch_add (1);
+}
+
+void SpectrumProcessor::resetReferenceLoop()
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active)
+        return;
+
+    const double duration = active->durationSec();
+    active->regionStartSec = 0.0;
+    active->regionEndSec = duration;
+    refRegionStartSec.store (0.0);
+    refRegionEndSec.store (duration);
+    refSeekSec.store (0.0);
+    refPlayheadSec.store (0.0);
+    refPosition = 0.0;
+    refLoopEnabled.store (true);
+    refRevision.fetch_add (1);
+}
+
+void SpectrumProcessor::deleteReferenceLoopMarker()
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active)
+        return;
+
+    const int selected = refSelectedCue.load();
+    if (selected >= 0 && selected < maxReferenceCues && active->cues[size_t (selected)].active)
+    {
+        auto& cue = active->cues[size_t (selected)];
+        cue.loopEndSec = -1.0;
+        cue.loop = false;
+        const double duration = active->durationSec();
+        const double end = duration > cue.seconds + 0.05 ? duration : cue.seconds + 0.05;
+        active->regionStartSec = cue.seconds;
+        active->regionEndSec = end;
+        refRegionStartSec.store (cue.seconds);
+        refRegionEndSec.store (end);
+    }
+    refLoopEnabled.store (false);
+    refRevision.fetch_add (1);
+}
+
+bool SpectrumProcessor::referenceLoopIsFullTrack() const
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active)
+        return true;
+
+    const double duration = active->durationSec();
+    const double start = refRegionStartSec.load();
+    const double end = refRegionEndSec.load();
+    return start <= 1.0e-4 && end >= duration - 1.0e-4;
+}
+
+void SpectrumProcessor::doubleReferenceLoop()
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active)
+        return;
+
+    const double duration = active->durationSec();
+    double start = juce::jlimit (0.0, duration, refRegionStartSec.load());
+    double end = juce::jlimit (start, duration, refRegionEndSec.load());
+    if (end <= start + 0.05)
+    {
+        start = 0.0;
+        end = duration;
+    }
+
+    const double length = end - start;
+    const double newEnd = juce::jmin (duration, start + length * 2.0);
+    if (newEnd <= start + 0.05)
+        return;
+
+    const int selected = refSelectedCue.load();
+    if (selected >= 0 && selected < maxReferenceCues && active->cues[size_t (selected)].active)
+    {
+        auto& cue = active->cues[size_t (selected)];
+        cue.loopEndSec = newEnd;
+        cue.loop = true;
+    }
+
+    active->regionStartSec = start;
+    active->regionEndSec = newEnd;
+    refRegionStartSec.store (start);
+    refRegionEndSec.store (newEnd);
+    refLoopEnabled.store (true);
+    refRevision.fetch_add (1);
+}
+
+void SpectrumProcessor::halveReferenceLoop()
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active)
+        return;
+
+    const double duration = active->durationSec();
+    const double start = juce::jlimit (0.0, duration, refRegionStartSec.load());
+    double end = juce::jlimit (start, duration, refRegionEndSec.load());
+    if (end <= start + 0.05)
+        return;
+
+    const double length = end - start;
+    const double newEnd = juce::jmax (start + 0.05, start + length * 0.5);
+    if (newEnd >= end - 1.0e-6)
+        return;
+
+    const int selected = refSelectedCue.load();
+    if (selected >= 0 && selected < maxReferenceCues && active->cues[size_t (selected)].active)
+    {
+        auto& cue = active->cues[size_t (selected)];
+        cue.loopEndSec = newEnd;
+        cue.loop = true;
+    }
+
+    active->regionStartSec = start;
+    active->regionEndSec = newEnd;
+    refRegionStartSec.store (start);
+    refRegionEndSec.store (newEnd);
+    refLoopEnabled.store (true);
+    refRevision.fetch_add (1);
+}
+
+void SpectrumProcessor::moveReferenceLoop (int direction)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active || direction == 0)
+        return;
+
+    const double duration = active->durationSec();
+    double start = juce::jlimit (0.0, duration, refRegionStartSec.load());
+    double end = juce::jlimit (start, duration, refRegionEndSec.load());
+    if (end <= start + 0.05)
+    {
+        start = 0.0;
+        end = duration;
+    }
+
+    const double length = end - start;
+    const double delta = (direction > 0 ? length : -length);
+    start = juce::jlimit (0.0, juce::jmax (0.0, duration - length), start + delta);
+    end = start + length;
+
+    const int selected = refSelectedCue.load();
+    if (selected >= 0 && selected < maxReferenceCues && active->cues[size_t (selected)].active)
+    {
+        auto& cue = active->cues[size_t (selected)];
+        cue.seconds = start;
+        cue.loopEndSec = end;
+        cue.loop = true;
+    }
+
+    active->regionStartSec = start;
+    active->regionEndSec = end;
+    refRegionStartSec.store (start);
+    refRegionEndSec.store (end);
+    refSeekSec.store (start);
+    refPlayheadSec.store (start);
+    refPosition = start * active->sampleRate;
+    refLoopEnabled.store (true);
+    refRevision.fetch_add (1);
+}
+
+//==============================================================================
+// BluPrint style recallable loop points (I-IV)
+bool SpectrumProcessor::referenceLoopPointSet (int point) const
+{
+    const juce::ScopedLock lock (refsLock);
+    return active && point >= 0 && point < referenceLoopPoints
+        && active->loopPoints[size_t (point)].set;
+}
+
+double SpectrumProcessor::referenceLoopPointStart (int point) const
+{
+    const juce::ScopedLock lock (refsLock);
+    return (active && point >= 0 && point < referenceLoopPoints)
+        ? active->loopPoints[size_t (point)].startSec : -1.0;
+}
+
+double SpectrumProcessor::referenceLoopPointEnd (int point) const
+{
+    const juce::ScopedLock lock (refsLock);
+    return (active && point >= 0 && point < referenceLoopPoints)
+        ? active->loopPoints[size_t (point)].endSec : -1.0;
+}
+
+int SpectrumProcessor::referenceActiveLoopPoint() const
+{
+    return refActiveLoopPoint.load();
+}
+
+void SpectrumProcessor::storeReferenceLoopPoint (int point)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active || point < 0 || point >= referenceLoopPoints)
+        return;
+
+    const double duration = active->durationSec();
+    double start = juce::jlimit (0.0, duration, refRegionStartSec.load());
+    double end = juce::jlimit (0.0, duration, refRegionEndSec.load());
+    if (end <= start + 0.05)
+    {
+        start = 0.0;
+        end = duration;
+    }
+
+    auto& lp = active->loopPoints[size_t (point)];
+    lp.startSec = start;
+    lp.endSec = end;
+    lp.set = true;
+    active->activeLoopPoint = point;
+    refActiveLoopPoint.store (point);
+    refRevision.fetch_add (1);
+}
+
+void SpectrumProcessor::applyReferenceLoopPoint (int point)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active || point < 0 || point >= referenceLoopPoints)
+        return;
+
+    const auto& lp = active->loopPoints[size_t (point)];
+    if (! lp.set)
+        return;
+
+    const double duration = active->durationSec();
+    const double start = juce::jlimit (0.0, duration, lp.startSec);
+    const double end = juce::jlimit (start + 0.05, duration, lp.endSec);
+
+    active->regionStartSec = start;
+    active->regionEndSec = end;
+    active->activeLoopPoint = point;
+    refRegionStartSec.store (start);
+    refRegionEndSec.store (end);
+    refSeekSec.store (start);
+    refPlayheadSec.store (start);
+    refPosition = start * active->sampleRate;
+    refActiveLoopPoint.store (point);
+    refLoopEnabled.store (true);
+    refRevision.fetch_add (1);
+}
+
+void SpectrumProcessor::clearReferenceLoopPoint (int point)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active || point < 0 || point >= referenceLoopPoints)
+        return;
+
+    active->loopPoints[size_t (point)] = LoopPoint{};
+    if (active->activeLoopPoint == point)
+    {
+        active->activeLoopPoint = -1;
+        refActiveLoopPoint.store (-1);
+    }
+    refRevision.fetch_add (1);
+}
+
+//==============================================================================
+// Per-reference trim and a 5 second loudness match against the mix.
+float SpectrumProcessor::referenceGainDb (int index) const
+{
+    const juce::ScopedLock lock (refsLock);
+    if (index >= 0 && index < int (references.size()))
+        return references[size_t (index)]->gainDb;
+    return active ? active->gainDb : 0.0f;
+}
+
+void SpectrumProcessor::setReferenceGainDb (float decibels, int index)
+{
+    const juce::ScopedLock lock (refsLock);
+    auto apply = [this, decibels] (const std::shared_ptr<Reference>& r)
+    {
+        r->gainDb = juce::jlimit (-18.0f, 18.0f, decibels);
+        if (r == active)
+            refGainDb.store (r->gainDb);
+    };
+
+    if (index >= 0 && index < int (references.size()) && references[size_t (index)] != nullptr)
+        apply (references[size_t (index)]);
+    else if (active)
+        apply (active);
+    refRevision.fetch_add (1);
+}
+
+bool SpectrumProcessor::matchReferenceLevel (LoudnessMatchMode mode)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active)
+        return false;
+
+    const float mixDb = mixIntegratedLufs();
+    const float refDb = matchLufsFor (*active);
+    const float target = loudnessTargetLufsValue.load();
+    auto gain = [] (float value) { return juce::jlimit (-18.0f, 18.0f, value); };
+
+    const bool haveMix = std::isfinite (mixDb) && mixDb > -119.0f;
+    const bool haveRef = std::isfinite (refDb) && refDb > -119.0f;
+
+    switch (mode)
+    {
+        case LoudnessMatchMode::ToA:
+            if (! haveMix || ! haveRef) return false;
+            active->gainDb = gain (mixDb - refDb);
+            refGainDb.store (active->gainDb);
+            break;
+
+        case LoudnessMatchMode::ToB:
+            if (! haveMix || ! haveRef) return false;
+            mixGainDbValue.store (gain (refDb - mixDb));
+            break;
+
+        case LoudnessMatchMode::ToLowest:
+        {
+            if (! haveMix || ! haveRef) return false;
+            const float low = juce::jmin (mixDb, refDb);
+            active->gainDb = gain (low - refDb);
+            refGainDb.store (active->gainDb);
+            mixGainDbValue.store (gain (low - mixDb));
+            break;
+        }
+
+        case LoudnessMatchMode::ToLufs:
+            if (! haveRef) return false;
+            active->gainDb = gain (target - refDb);
+            refGainDb.store (active->gainDb);
+            if (haveMix)
+                mixGainDbValue.store (gain (target - mixDb));
+            break;
+    }
+
+    refRevision.fetch_add (1);
+    return true;
+}
+
+bool SpectrumProcessor::matchAllReferences (LoudnessMatchMode mode)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (references.empty())
+        return false;
+
+    const float mixDb = mixIntegratedLufs();
+    const float target = loudnessTargetLufsValue.load();
+    const bool haveMix = std::isfinite (mixDb) && mixDb > -119.0f;
+    auto gain = [] (float value) { return juce::jlimit (-18.0f, 18.0f, value); };
+
+    if (mode == LoudnessMatchMode::ToB)
+    {
+        const float refDb = active ? matchLufsFor (*active) : -120.0f;
+        if (! haveMix || ! std::isfinite (refDb) || refDb <= -119.0f)
+            return false;
+        mixGainDbValue.store (gain (refDb - mixDb));
+        return true;
+    }
+
+    if (mode == LoudnessMatchMode::ToLowest)
+    {
+        float lowest = haveMix ? mixDb : 1.0e9f;
+        for (const auto& r : references)
+        {
+            if (r == nullptr) continue;
+            const float lufs = matchLufsFor (*r);
+            if (std::isfinite (lufs) && lufs > -119.0f)
+                lowest = juce::jmin (lowest, lufs);
+        }
+        if (lowest > 1.0e8f)
+            return false;
+
+        if (haveMix)
+            mixGainDbValue.store (gain (lowest - mixDb));
+        for (const auto& r : references)
+        {
+            if (r == nullptr) continue;
+            const float lufs = matchLufsFor (*r);
+            if (std::isfinite (lufs) && lufs > -119.0f)
+                r->gainDb = gain (lowest - lufs);
+        }
+        if (active)
+            refGainDb.store (active->gainDb);
+        refRevision.fetch_add (1);
+        return true;
+    }
+
+    bool applied = false;
+    for (const auto& r : references)
+    {
+        if (r == nullptr)
+            continue;
+
+        const float lufs = matchLufsFor (*r);
+        if (! std::isfinite (lufs) || lufs <= -119.0f)
+            continue;
+
+        if (mode == LoudnessMatchMode::ToA)
+        {
+            if (! haveMix) continue;
+            r->gainDb = gain (mixDb - lufs);
+        }
+        else if (mode == LoudnessMatchMode::ToLufs)
+        {
+            r->gainDb = gain (target - lufs);
+        }
+        applied = true;
+    }
+
+    if (active)
+        refGainDb.store (active->gainDb);
+    if (applied)
+        refRevision.fetch_add (1);
+    return applied;
+}
+
+float SpectrumProcessor::mixLevelDb() const
+{
+    return mixRmsDb.load();
+}
+
+float SpectrumProcessor::referenceLevelDb() const
+{
+    const juce::ScopedLock lock (refsLock);
+    return active ? active->levelDb : -120.0f;
+}
+
+float SpectrumProcessor::referenceRegionLufs() const
+{
+    const juce::ScopedLock lock (refsLock);
+    return active ? matchLufsFor (*active) : -120.0f;
+}
+
+//==============================================================================
+// Reference fingerprint
+float SpectrumProcessor::referenceCrestDb (int index) const
+{
+    const juce::ScopedLock lock (refsLock);
+    if (index >= 0 && index < int (references.size()) && references[size_t (index)] != nullptr)
+        return references[size_t (index)]->crestDb;
+    return active ? active->crestDb : 0.0f;
+}
+
+float SpectrumProcessor::referenceStereoWidth (int index) const
+{
+    const juce::ScopedLock lock (refsLock);
+    if (index >= 0 && index < int (references.size()) && references[size_t (index)] != nullptr)
+        return references[size_t (index)]->stereoWidth;
+    return active ? active->stereoWidth : 0.0f;
+}
+
+float SpectrumProcessor::referenceCorrelation (int index) const
+{
+    const juce::ScopedLock lock (refsLock);
+    if (index >= 0 && index < int (references.size()) && references[size_t (index)] != nullptr)
+        return references[size_t (index)]->correlation;
+    return active ? active->correlation : 1.0f;
+}
+
+float SpectrumProcessor::referencePeakDb (int index) const
+{
+    const juce::ScopedLock lock (refsLock);
+    if (index >= 0 && index < int (references.size()) && references[size_t (index)] != nullptr)
+        return references[size_t (index)]->peakDb;
+    return active ? active->peakDb : -120.0f;
+}
+
+juce::String SpectrumProcessor::referenceFingerprintText (int index) const
+{
+    const juce::ScopedLock lock (refsLock);
+    const Reference* r = nullptr;
+    if (index >= 0 && index < int (references.size()) && references[size_t (index)] != nullptr)
+        r = references[size_t (index)].get();
+    else if (active)
+        r = active.get();
+
+    if (r == nullptr)
+        return "Sin referencia";
+
+    // Spectral centroid from the cached average spectrum: a single number
+    // that describes the spectral balance without needing the audio.
+    double centroidNum = 0.0, centroidDen = 0.0;
+    const double sr = r->sampleRate > 0.0 ? r->sampleRate : 44100.0;
+    for (int i = 0; i < bins; ++i)
+    {
+        const double f = double (i) * sr / double (size);
+        if (f < 20.0) continue;
+        const double power = std::pow (10.0, double (r->spectrum[size_t (i)]) / 10.0);
+        centroidNum += f * power;
+        centroidDen += power;
+    }
+    const double centroid = centroidDen > 1.0e-12 ? centroidNum / centroidDen : 0.0;
+
+    juce::String text;
+    text << r->name
+         << "\nLUFS Integrated: " << juce::String (r->integratedLufsDb, 1)
+         << "\nPeak: " << juce::String (r->peakDb, 1) << " dBFS"
+         << "\nRMS (nivel): " << juce::String (r->levelDb, 1) << " dBFS"
+         << "\nCrest factor: " << juce::String (r->crestDb, 1) << " dB"
+         << "\nStereo width: " << juce::String (r->stereoWidth * 100.0f, 1) << " %"
+         << "\nCorrelacion L/R: " << juce::String (r->correlation, 2)
+         << "\nCentro espectral: " << juce::String (centroid, 0) << " Hz"
+         << "\nDuracion: " << juce::String (r->durationSec(), 1) << " s";
+    return text;
+}
+
+//==============================================================================
+// Band audition
+void SpectrumProcessor::setBandAudition (int mode, float lowHz, float highHz)
+{
+    bandAuditionModeValue.store (juce::jlimit (0, 2, mode));
+    const float lo = juce::jlimit (10.0f, 22000.0f, juce::jmin (lowHz, highHz));
+    const float hi = juce::jlimit (lo + 1.0f, 24000.0f, juce::jmax (lowHz, highHz));
+    bandAuditionLowHz.store (lo);
+    bandAuditionHighHz.store (hi);
+    bandAuditionDirty.store (true);
+}
+
+int SpectrumProcessor::bandAuditionMode() const
+{
+    return bandAuditionModeValue.load();
+}
+
+float SpectrumProcessor::bandAuditionLow() const
+{
+    return bandAuditionLowHz.load();
+}
+
+float SpectrumProcessor::bandAuditionHigh() const
+{
+    return bandAuditionHighHz.load();
+}
+
+void SpectrumProcessor::rebuildBandAuditionFilters (double sr)
+{
+    const float lo = bandAuditionLowHz.load();
+    const float hi = bandAuditionHighHz.load();
+    const float fc = std::sqrt (lo * hi);
+    const float q  = juce::jlimit (0.20f, 8.0f,
+                                   fc / juce::jmax (1.0f, hi - lo) * 0.7071f);
+    const auto bp = Biquad::bandPass (fc, q, float (juce::jmax (8000.0, sr)));
+    for (auto& f : bandAuditionFilters)
+    {
+        f = bp;
+        f.reset();
+    }
+}
+
+//==============================================================================
+// Automatic latency compensation
+void SpectrumProcessor::ensureLatencyBuffers()
+{
+    if (int (latencyMix.size()) != latencyWindow)
+    {
+        latencyMix.assign (size_t (latencyWindow), 0.0f);
+        latencyRef.assign (size_t (latencyWindow), 0.0f);
+        latencyWritePos.store (0);
+    }
+    if (int (latencyBlockMix.size()) != latencyBlockMax)
+    {
+        latencyBlockMix.assign (size_t (latencyBlockMax), 0.0f);
+        latencyBlockRef.assign (size_t (latencyBlockMax), 0.0f);
+    }
+}
+
+int SpectrumProcessor::estimateReferenceLatency (int maxLagSamples)
+{
+    const int n = latencyWindow;
+    std::vector<float> mix (size_t (n), 0.0f), ref (size_t (n), 0.0f);
+    ensureLatencyBuffers();
+
+    // Snapshot the ring under the lock (cheap), then correlate outside it so
+    // the audio thread never waits for the full search.
+    {
+        const juce::SpinLock::ScopedLockType lock (latencyLock);
+        const int w = juce::jlimit (0, n - 1, latencyWritePos.load());
+        for (int i = 0; i < n; ++i)
+        {
+            const int idx = (w + i) % n;
+            mix[size_t (i)] = latencyMix[size_t (idx)];
+            ref[size_t (i)] = latencyRef[size_t (idx)];
+        }
+    }
+
+    double energyMix = 0.0, energyRef = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        energyMix += double (mix[size_t (i)]) * mix[size_t (i)];
+        energyRef += double (ref[size_t (i)]) * ref[size_t (i)];
+    }
+
+    // Nothing to correlate (silent mix or reference).
+    if (energyMix < 1.0e-9 || energyRef < 1.0e-9)
+    {
+        lastLatencyScoreValue.store (0.0f);
+        return refSampleOffsetValue.load();
+    }
+
+    const int maxLag = juce::jlimit (1, n / 3, maxLagSamples);
+    int bestLag = 0;
+    double bestScore = -2.0;
+
+    for (int lag = -maxLag; lag <= maxLag; ++lag)
+    {
+        const int start = juce::jmax (0, lag);
+        const int end   = juce::jmin (n, n + lag);
+        if (end - start < 64)
+            continue;
+
+        double dot = 0.0, em = 0.0, er = 0.0;
+        for (int i = start; i < end; ++i)
+        {
+            const double a = mix[size_t (i)];
+            const double b = ref[size_t (i - lag)];
+            dot += a * b;
+            em += a * a;
+            er += b * b;
+        }
+
+        const double denom = std::sqrt (em * er);
+        const double score = denom > 0.0 ? dot / denom : -2.0;
+        if (score > bestScore)
+        {
+            bestScore = score;
+            bestLag = lag;
+        }
+    }
+
+    lastLatencyScoreValue.store (float (bestScore));
+
+    // Weak match: different material, leave the manual trim untouched.
+    if (bestScore < 0.35)
+        return refSampleOffsetValue.load();
+
+    refSampleOffsetValue.store (bestLag);
+    return bestLag;
+}
+
+float SpectrumProcessor::mixIntegratedLufs() const
+{
+    const float lufs = meterLufsIntegrated.load();
+    if (std::isfinite (lufs) && lufs > -119.0f)
+        return lufs;
+    return mixRmsDb.load();
+}
+
+void SpectrumProcessor::setReferencePlaybackMode (RefPlaybackMode mode)
+{
+    refPlaybackMode.store (int (mode));
+    refSyncEnabled.store (mode == RefPlaybackMode::Sync);
+}SpectrumProcessor::RefPlaybackMode SpectrumProcessor::referencePlaybackMode() const
+{
+    return static_cast<RefPlaybackMode> (refPlaybackMode.load());
+}
+
+
+int SpectrumProcessor::referenceRevision() const
+{
+    return refRevision.load();
+}
+
+void SpectrumProcessor::selectReference (int index)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (index >= 0 && index < int (references.size()) && references[size_t (index)] != nullptr)
+    {
+        active = references[size_t (index)];
+        refPosition = 0;
+        resetReferenceTransport (*active);
+    }
+    refRevision.fetch_add (1);
+}
+
+void SpectrumProcessor::selectNextReference (int direction)
+{
+    const juce::ScopedLock lock (refsLock);
+    const int count = int (references.size());
+
+    int current = -1;
+    for (int i = 0; i < count; ++i)
+        if (references[size_t (i)] == active) { current = i; break; }
+
+    for (int step = 1; step <= count; ++step)
+    {
+        int target = current < 0 ? 0 : current + (direction >= 0 ? step : -step);
+        target = ((target % count) + count) % count;
+        if (references[size_t (target)] != nullptr)
+        {
+            active = references[size_t (target)];
+            refPosition = 0;
+            resetReferenceTransport (*active);
+            refRevision.fetch_add (1);
+            return;
+        }
+    }
+}
+
+bool SpectrumProcessor::removeReference (int index)
+{
+    const juce::ScopedLock lock (refsLock);
+    if (index < 0 || index >= int (references.size()))
+        return false;
+
+    const bool wasActive = references[size_t (index)] == active;
+    references[size_t (index)].reset();
+
+    if (std::all_of (references.begin(), references.end(),
+                     [] (const std::shared_ptr<Reference>& r) { return r == nullptr; }))
+    {
+        active.reset();
+        refDurationSec.store (0.0);
+        refRegionStartSec.store (0.0);
+        refRegionEndSec.store (-1.0);
+        refPlayheadSec.store (0.0);
+        refSeekSec.store (-1.0);
+        refPlaying.store (false);
+        refGainDb.store (0.0f);
+        refPosition = 0.0;
+    }
+    else if (wasActive)
+    {
+        int next = juce::jmin (index, int (references.size()) - 1);
+        if (references[size_t (next)] == nullptr)
+        {
+            int found = -1;
+            for (int d = 1; d < int (references.size()) && found < 0; ++d)
+            {
+                if (next - d >= 0 && references[size_t (next - d)] != nullptr) found = next - d;
+                else if (next + d < int (references.size()) && references[size_t (next + d)] != nullptr) found = next + d;
+            }
+            next = found;
+        }
+
+        if (next >= 0)
+        {
+            active = references[size_t (next)];
+            refPosition = 0.0;
+            resetReferenceTransport (*active);
+        }
+        else
+        {
+            active.reset();
+            refDurationSec.store (0.0);
+            refPlayheadSec.store (0.0);
+            refPlaying.store (false);
+        }
+    }
+
+    refRevision.fetch_add (1);
+    return true;
+}
+
+void SpectrumProcessor::clearReferences()
+{
+    const juce::ScopedLock lock (refsLock);
+    references.clear();
+    active.reset();
+    refDurationSec.store (0.0);
+    refRegionStartSec.store (0.0);
+    refRegionEndSec.store (-1.0);
+    refPlayheadSec.store (0.0);
+    refSeekSec.store (-1.0);
+    refPlaying.store (false);
+    refGainDb.store (0.0f);
+    refPosition = 0.0;
+    refRevision.fetch_add (1);
+}
+
+int SpectrumProcessor::referenceCount() const
+{
+    const juce::ScopedLock lock (refsLock);
+    return int (references.size());
+}
+
+bool SpectrumProcessor::hasLoadedReference() const
+{
+    const juce::ScopedLock lock (refsLock);
+    for (const auto& r : references)
+        if (r != nullptr)
+            return true;
+    return false;
+}
+
+juce::String SpectrumProcessor::referenceName (int index) const
+{
+    const juce::ScopedLock lock (refsLock);
+    return (index >= 0 && index < int (references.size()) && references[size_t (index)] != nullptr)
+        ? references[size_t (index)]->name
+        : juce::String();
+}
+
+juce::String SpectrumProcessor::activeReferenceName() const
+{
+    const juce::ScopedLock lock (refsLock);
+    return active ? active->name : juce::String();
+}
+
+int SpectrumProcessor::activeReferenceIndex() const
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! active)
+        return -1;
+
+    for (int i = 0; i < int (references.size()); ++i)
+        if (references[size_t (i)] == active)
+            return i;
+    return -1;
+}
+
+std::array<float, SpectrumProcessor::bins> SpectrumProcessor::referenceSpectrum() const
+{
+    const juce::ScopedLock lock (refsLock);
+    if (active)
+        return active->spectrum;
+    std::array<float, bins> out;
+    out.fill (-120);
+    return out;
+}
+
+double SpectrumProcessor::referenceSampleRate() const
+{
+    const juce::ScopedLock lock (refsLock);
+    return active ? active->sampleRate : sampleRate.load();
+}
+
+//==============================================================================
+void SpectrumProcessor::setUiSetting (const juce::Identifier& key, const juce::var& value)
+{
+    const juce::ScopedLock lock (uiLock);
+    uiSettings.setProperty (key, value, nullptr);
+}
+
+juce::var SpectrumProcessor::getUiSetting (const juce::Identifier& key, const juce::var& fallback) const
+{
+    const juce::ScopedLock lock (uiLock);
+    return uiSettings.getProperty (key, fallback);
+}
+
+//==============================================================================
+juce::ValueTree SpectrumProcessor::serializeReferences() const
+{
+    juce::ValueTree refs ("References");
+    const juce::ScopedLock lock (refsLock);
+
+    if (active)
+    {
+        refs.setProperty ("activeReference", active->path, nullptr);
+        for (int i = 0; i < int (references.size()); ++i)
+            if (references[size_t (i)] == active) { refs.setProperty ("activeReferenceSlot", i, nullptr); break; }
+    }
+
+    for (int slot = 0; slot < int (references.size()); ++slot)
+    {
+        const auto& r = references[size_t (slot)];
+        if (r == nullptr)
+            continue;
+
+        juce::ValueTree node ("Reference");
+        node.setProperty ("slot", slot, nullptr);
+        node.setProperty ("path", r->path, nullptr);
+        node.setProperty ("regionStart", r->regionStartSec, nullptr);
+        node.setProperty ("regionEnd", r->regionEndSec, nullptr);
+        node.setProperty ("bpm", r->bpm, nullptr);
+        node.setProperty ("gainDb", r->gainDb, nullptr);
+        node.setProperty ("activeLoopPoint", r->activeLoopPoint, nullptr);
+
+        // Fingerprint: kept in the preset so a set can still describe its
+        // references when the audio files are not loaded.
+        node.setProperty ("crestDb", r->crestDb, nullptr);
+        node.setProperty ("stereoWidth", r->stereoWidth, nullptr);
+        node.setProperty ("correlation", r->correlation, nullptr);
+        node.setProperty ("peakDb", r->peakDb, nullptr);
+
+        // Average spectrum (512 dB values) so a set can describe the spectral
+        // fingerprint even when the audio files are unavailable.
+        {
+            juce::String spectrumText;
+            spectrumText.preallocateBytes (size_t (bins) * 7);
+            for (int i = 0; i < bins; ++i)
+            {
+                spectrumText << juce::String (r->spectrum[size_t (i)], 1);
+                if (i + 1 < bins)
+                    spectrumText << ",";
+            }
+            node.setProperty ("spectrum", spectrumText, nullptr);
+        }
+
+        juce::Array<juce::var> loopArray;
+        for (const auto& lp : r->loopPoints)
+        {
+            auto* obj = new juce::DynamicObject();
+            obj->setProperty ("set", lp.set);
+            obj->setProperty ("start", lp.startSec);
+            obj->setProperty ("end", lp.endSec);
+            loopArray.add (juce::var (obj));
+        }
+        node.setProperty ("loopPoints", juce::JSON::toString (juce::var (loopArray)), nullptr);
+
+        juce::Array<juce::var> cueArray;
+        for (int c = 0; c < maxReferenceCues; ++c)
+        {
+            const auto& cue = r->cues[size_t (c)];
+            if (! cue.active)
+                continue;
+
+            auto* obj = new juce::DynamicObject();
+            obj->setProperty ("slot", c);
+            obj->setProperty ("seconds", cue.seconds);
+            obj->setProperty ("loopEnd", cue.loopEndSec);
+            obj->setProperty ("loop", cue.loop);
+            obj->setProperty ("name", cue.name);
+            cueArray.add (juce::var (obj));
+        }
+        node.setProperty ("cues", juce::JSON::toString (juce::var (cueArray)), nullptr);
+        node.setProperty ("selectedCue", r->selectedCue, nullptr);
+        node.setProperty ("playbackMode", refPlaybackMode.load(), nullptr);
+
+        refs.addChild (node, -1, nullptr);
+    }
+
+    return refs;
+}
+
+bool SpectrumProcessor::restoreReferences (const juce::ValueTree& source, juce::String& error)
+{
+    const juce::ScopedLock lock (refsLock);
+    references.clear();
+    active.reset();
+
+    const juce::String activePath = source.getProperty ("activeReference").toString();
+
+    for (int i = 0; i < source.getNumChildren(); ++i)
+    {
+        auto r = source.getChild (i);
+        if (! r.hasType ("Reference"))
+            continue;
+
+        auto path = r.getProperty ("path").toString();
+        juce::File file (path);
+        if (! file.existsAsFile())
+            continue;
+
+        const int slot = int (r.getProperty ("slot", -1));
+        if (! loadReferenceIntoSlot (file, slot, error))
+            continue;
+
+        const double rs = double (r.getProperty ("regionStart", 0.0));
+        const double re = double (r.getProperty ("regionEnd", -1.0));
+        const float gainDb = float (double (r.getProperty ("gainDb", 0.0)));
+        const int savedLoop = int (r.getProperty ("activeLoopPoint", -1));
+        if (active)
+            active->bpm = juce::jlimit (0.0, 300.0, double (r.getProperty ("bpm", 0.0)));
+
+        const juce::String cueJson = r.getProperty ("cues").toString();
+        if (cueJson.isNotEmpty())
+        {
+            if (auto parsed = juce::JSON::parse (cueJson))
+            {
+                if (auto* arr = parsed.getArray())
+                {
+                    int fallbackSlot = 0;
+                    for (const auto& item : *arr)
+                    {
+                        if (auto* obj = item.getDynamicObject())
+                        {
+                            int cueSlot = fallbackSlot;
+                            const juce::Identifier slotId ("slot");
+                            if (obj->hasProperty (slotId))
+                                cueSlot = int (obj->getProperty (slotId));
+                            if (cueSlot < 0 || cueSlot >= maxReferenceCues)
+                                cueSlot = fallbackSlot;
+                            fallbackSlot = cueSlot + 1;
+
+                            setReferenceCue (cueSlot,
+                                             double (obj->getProperty ("seconds")),
+                                             obj->getProperty ("name").toString());
+                            const double loopEnd = double (obj->getProperty ("loopEnd"));
+                            if (loopEnd > 0.0)
+                                setReferenceCueLoopEnd (cueSlot, loopEnd);
+                            if (bool (obj->getProperty ("loop")))
+                                setReferenceCueLoopEnabled (cueSlot, true);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (re > rs)
+            setReferenceRegion (rs, re);
+
+        const juce::String loopJson = r.getProperty ("loopPoints").toString();
+        if (loopJson.isNotEmpty())
+        {
+            if (auto parsed = juce::JSON::parse (loopJson))
+            {
+                if (auto* arr = parsed.getArray())
+                {
+                    for (int lp = 0; lp < juce::jmin (referenceLoopPoints, arr->size()); ++lp)
+                    {
+                        if (auto* obj = (*arr)[lp].getDynamicObject())
+                        {
+                            if (bool (obj->getProperty ("set")))
+                            {
+                                auto& point = active->loopPoints[size_t (lp)];
+                                point.set = true;
+                                point.startSec = double (obj->getProperty ("start"));
+                                point.endSec = double (obj->getProperty ("end"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        active->activeLoopPoint = savedLoop;
+        active->gainDb = juce::jlimit (-18.0f, 18.0f, gainDb);
+        refGainDb.store (active->gainDb);
+
+        // Keep the stored fingerprint when available; otherwise the freshly
+        // decoded audio already filled it in createReferenceFromFile.
+        if (r.hasProperty ("crestDb"))
+            active->crestDb = float (double (r.getProperty ("crestDb")));
+        if (r.hasProperty ("stereoWidth"))
+            active->stereoWidth = float (double (r.getProperty ("stereoWidth")));
+        if (r.hasProperty ("correlation"))
+            active->correlation = float (double (r.getProperty ("correlation")));
+        if (r.hasProperty ("peakDb"))
+            active->peakDb = float (double (r.getProperty ("peakDb")));
+
+        // Restore the saved average spectrum when present; otherwise the
+        // freshly decoded file already filled it in.
+        {
+            const auto spectrumText = r.getProperty ("spectrum").toString();
+            if (spectrumText.isNotEmpty())
+            {
+                const auto parts = juce::StringArray::fromTokens (spectrumText, ",", "");
+                if (parts.size() >= bins)
+                    for (int i = 0; i < bins; ++i)
+                        active->spectrum[size_t (i)] = parts[i].getFloatValue();
+            }
+        }
+
+        const int selected = int (r.getProperty ("selectedCue", -1));
+        if (selected >= 0 && selected < maxReferenceCues && referenceCueActive (selected))
+        {
+            refSelectedCue.store (selected);
+            active->selectedCue = selected;
+        }
+        else
+        {
+            refSelectedCue.store (-1);
+            active->selectedCue = -1;
+        }
+
+        setReferencePlaybackMode (static_cast<RefPlaybackMode> (int (r.getProperty ("playbackMode", 0))));
+    }
+
+    if (activePath.isNotEmpty())
+    {
+        const int savedSlot = int (source.getProperty ("activeReferenceSlot", -1));
+        if (savedSlot >= 0 && savedSlot < int (references.size())
+            && references[size_t (savedSlot)] != nullptr)
+        {
+            active = references[size_t (savedSlot)];
+            refPosition = 0.0;
+            resetReferenceTransport (*active);
+            refRevision.fetch_add (1);
+        }
+        else
+        {
+            for (int i = 0; i < int (references.size()); ++i)
+            {
+                if (references[size_t (i)] != nullptr && references[size_t (i)]->path == activePath)
+                {
+                    active = references[size_t (i)];
+                    refPosition = 0.0;
+                    resetReferenceTransport (*active);
+                    refRevision.fetch_add (1);
+                    break;
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
+void SpectrumProcessor::getStateInformation (juce::MemoryBlock& dest)
+{
+    juce::ValueTree root ("UltimateReference");
+    root.addChild (preset.createCopy(), -1, nullptr);
+    root.addChild (apvts.copyState().createCopy(), -1, nullptr);
+    {
+        const juce::ScopedLock lock (uiLock);
+        root.addChild (uiSettings.createCopy(), -1, nullptr);
+    }
+
+    const auto refs = serializeReferences();
+    if (refs.hasProperty ("activeReference"))
+        root.setProperty ("activeReference", refs.getProperty ("activeReference"), nullptr);
+    if (refs.hasProperty ("activeReferenceSlot"))
+        root.setProperty ("activeReferenceSlot", refs.getProperty ("activeReferenceSlot"), nullptr);
+    for (int i = 0; i < refs.getNumChildren(); ++i)
+        root.addChild (refs.getChild (i).createCopy(), -1, nullptr);
+
+    if (auto xml = root.createXml())
+        copyXmlToBinary (*xml, dest);
+}
+
+void SpectrumProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    auto xml = getXmlFromBinary (data, sizeInBytes);
+    if (!xml) return;
+    auto root = juce::ValueTree::fromXml (*xml);
+    if (!root.hasType ("UltimateReference") && !root.hasType ("SpectrumCompare")) return; // acepta sesiones guardadas antes del renombrado
+
+    auto p = root.getChildWithName ("Preset");
+    if (p.isValid()) preset = p.createCopy();
+
+    auto a = root.getChildWithName ("PARAMETERS");
+    if (a.isValid()) apvts.replaceState (a.createCopy());
+
+    auto u = root.getChildWithName ("UiSettings");
+    {
+        const juce::ScopedLock lock (uiLock);
+        uiSettings = u.isValid() ? u.createCopy() : juce::ValueTree ("UiSettings");
+    }
+
+    // Reference paths are stored; restoring audio is deferred to UI
+    {
+        juce::String restoreError;
+        restoreReferences (root, restoreError);
+    }
+}
+
+//==============================================================================
+juce::AudioProcessorEditor* SpectrumProcessor::createEditor()
+{
+    return new SpectrumEditor (*this);
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new SpectrumProcessor();
+}
+
+//==============================================================================
+// Helper methods
+float SpectrumProcessor::param (const char* id) const
+{
+    if (auto* p = apvts.getRawParameterValue (id))
+        return p->load();
+    return 0.0f;
+}
+
+int SpectrumProcessor::choice (const char* id) const
+{
+    return int (std::lround (param (id)));
+}
+
+bool SpectrumProcessor::flag (const char* id) const
+{
+    return param (id) > 0.5f;
+}
+
+//==============================================================================
+void SpectrumProcessor::syncConfigs (double sr)
+{
+    syncAnalyzerConfig (sr);
+
+    // ---- RTA Configuration ------------------------------------------------
+    const int   filtIdx     = choice (ParamIDs::rtaFiltersPerOct);
+    const int   rtaChanIdx  = choice (ParamIDs::rtaChannelMode);
+    const float attack      = param (ParamIDs::rtaAttackTime);
+    const float release     = param (ParamIDs::rtaReleaseTime);
+    const float holdMs      = param (ParamIDs::rtaPeakHoldTime);
+    const float overlap     = param (ParamIDs::rtaOverlapCoeff);
+    const float fLow        = param (ParamIDs::rtaFreqLow);
+    const float fHigh       = param (ParamIDs::rtaFreqHigh);
+    const int   rtaTiltIdx  = choice (ParamIDs::rtaTilt);
+
+    static const float tilts[] = { 0.0f, 3.0f, 4.5f, 6.0f, 9.0f };
+    const float tilt = tilts[juce::jlimit (0, 4, rtaTiltIdx)];
+
+    const bool rtaStructural = filtIdx != snap.filtersPerOct
+                            || overlap != snap.overlap
+                            || fLow != snap.freqLow
+                            || fHigh != snap.freqHigh
+                            || tilt != snap.rtaTilt
+                            || rtaChanIdx != snap.fftChannel;
+
+    if (rtaStructural)
+    {
+        RtaBank::Config rc;
+        rc.sampleRate            = sr;
+        rc.filtersPerOct         = 3 << juce::jlimit (0, 2, filtIdx); // 3, 6, 12
+        rc.attackMs              = attack;
+        rc.releaseMs             = release;
+        rc.peakHoldMs            = holdMs;
+        rc.overlapCoeff          = overlap;
+        rc.freqLow               = fLow;
+        rc.freqHigh              = fHigh;
+        rc.tiltSlopeDbPerOct     = tilt;
+        rc.channelMode           = juce::jlimit (0, 3, rtaChanIdx);
+        rta.setConfig (rc);
+        rta.prepare (sr);
+
+        snap.filtersPerOct = filtIdx;
+        snap.overlap       = overlap;
+        snap.freqLow       = fLow;
+        snap.freqHigh      = fHigh;
+        snap.rtaTilt       = tilt;
+        snap.fftChannel    = rtaChanIdx;
+    }
+    else if (attack != snap.attack || release != snap.release || holdMs != snap.hold)
+    {
+        rta.setBallistics (attack, release, holdMs);
+    }
+
+    snap.attack  = attack;
+    snap.release = release;
+    snap.hold    = holdMs;
+}
+
+void SpectrumProcessor::syncAnalyzerConfig (double sr, bool forceRebuild)
+{
+    const int   fftSizeIdx  = choice (ParamIDs::analyzerFFTSize);
+    const int   windowIdx   = choice (ParamIDs::analyzerFFTWindow);
+    const int   overlapIdx  = choice (ParamIDs::analyzerFFTOverlap);
+    const int   channelIdx  = choice (ParamIDs::analyzerChannelMode);
+    const int   barsIdx     = choice (ParamIDs::analyzerNumBars);
+    const int   timeMode    = choice (ParamIDs::analyzerTimeMode);
+    const int   displayMode = choice (ParamIDs::analyzerDisplayMode);
+    const float averaging   = param (ParamIDs::analyzerAveraging);
+    const float aRelease    = param (ParamIDs::analyzerRelease);
+    const bool  storePeak   = flag (ParamIDs::analyzerStorePeak);
+    const int   fftTiltIdx  = choice (ParamIDs::analyzerTilt);
+
+    static const float tilts[] = { 0.0f, 3.0f, 4.5f, 6.0f, 9.0f };
+    static const float attackMsForMode[] = { 60.0f, 20.0f, 5.0f };
+
+    const int fftSize = 1024 << juce::jlimit (0, 4, fftSizeIdx);
+    const float fftTilt = tilts[juce::jlimit (0, 4, fftTiltIdx)];
+
+    // ---- DIAGNOSTIC: Log actual config being used ----
+    DBG ("=== UltimateReference Analyzer Config ===");
+    DBG ("fftSizeIdx=" << fftSizeIdx << " (" << fftSize << ")");
+    DBG ("windowIdx=" << windowIdx << " overlapIdx=" << overlapIdx << " (" << (2 << juce::jlimit(0,3,overlapIdx)) << "x)");
+    DBG ("channelIdx=" << channelIdx << " barsIdx=" << barsIdx << " (" << (3 << juce::jlimit(0,2,barsIdx)) << "/oct)");
+    DBG ("timeMode=" << timeMode << " displayMode=" << displayMode);
+    DBG ("averaging=" << averaging << " aRelease=" << aRelease << " storePeak=" << storePeak);
+    DBG ("fftTiltIdx=" << fftTiltIdx << " tilt=" << fftTilt);
+    DBG ("fftSize=" << fftSize << " overlap=" << (2 << juce::jlimit(0,3,overlapIdx)));
+    DBG ("attackMs=" << attackMsForMode[juce::jlimit(0,2,timeMode)] << " releaseMs=" << juce::jmax(1.0f, aRelease));
+    DBG ("storePeak=" << storePeak << " averagingMs=" << juce::jmax(0.0f, averaging));
+    DBG ("===========================================");
+
+    const bool fftStructural = fftSize != snap.fftSize
+                            || windowIdx != snap.fftWindow
+                            || overlapIdx != snap.fftOverlap
+                            || channelIdx != snap.fftChannel
+                            || barsIdx != snap.numBars
+                            || fftTilt != snap.tilt
+                            || displayMode != snap.displayMode;
+
+    if (fftStructural || forceRebuild)
+    {
+        FftAnalyzer::Config c;
+        c.sampleRate  = sr;
+        c.fftSize     = fftSize;
+        c.windowType  = juce::jlimit (0, 4, windowIdx);
+        c.overlap     = 2 << juce::jlimit (0, 3, overlapIdx); // 2, 4, 8, 16
+        c.channelMode = juce::jlimit (0, 3, channelIdx);
+        c.numBars     = 3 << juce::jlimit (0, 2, barsIdx);    // 3, 6, 12
+        c.tiltSlope   = fftTilt;
+        c.releaseMs   = juce::jmax (1.0f, aRelease);
+        c.attackMs    = attackMsForMode[juce::jlimit (0, 2, timeMode)];
+        c.averagingMs = juce::jmax (0.0f, averaging);
+        c.storePeak   = storePeak;
+        analyzer.configure (c);
+
+        Spectrogram::Config sc;
+        sc.sampleRate  = sr;
+        sc.fftSize     = fftSize;
+        sc.windowType  = c.windowType;
+        sc.overlap     = c.overlap;
+        sc.channelMode = c.channelMode;
+        spectrogram.configure (sc);
+
+        snap.fftSize    = fftSize;
+        snap.fftWindow  = windowIdx;
+        snap.fftOverlap = overlapIdx;
+        snap.fftChannel = channelIdx;
+        snap.numBars    = barsIdx;
+        snap.tilt       = fftTilt;
+        snap.displayMode = displayMode;
+    }
+    else if (timeMode != snap.timeMode
+          || averaging != snap.averaging
+          || aRelease != snap.aRelease
+          || storePeak != snap.storePeak)
+    {
+        // Live update: no rebuild, current spectrum stays on screen
+        analyzer.setEnvelope (attackMsForMode[juce::jlimit (0, 2, timeMode)],
+                              juce::jmax (1.0f, aRelease),
+                              juce::jmax (0.0f, averaging));
+        analyzer.setStorePeak (storePeak);
+
+        snap.timeMode  = timeMode;
+        snap.averaging = averaging;
+        snap.aRelease  = aRelease;
+        snap.storePeak = storePeak;
+    }
+}

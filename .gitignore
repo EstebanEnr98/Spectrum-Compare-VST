@@ -1,0 +1,14 @@
+# Compilacion
+build/
+build-*/
+.vs/
+out/
+CMakeUserPresets.json
+
+# Mi extraccion local de trabajo (el codigo vive en la raiz del repo)
+src/
+
+# Artefactos de la herramienta
+*.user
+*.suo
+*.VC.db

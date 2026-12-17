@@ -1,0 +1,3 @@
+Corrección propuesta para el error C2059 en PluginEditor.cpp
+Se modificaron las tres funciones de los botones Estéreo, Mono y Side para usar un puntero explícito al selector. El VST3 se compiló correctamente en Linux. No se dispone de MSVC/Windows en este entorno, por lo que la corrección aún no está verificada en Windows. Esta entrega contiene código fuente, no un VST3 de Windows compilado.
+Para evitar archivos antiguos, extraer en una carpeta nueva y ejecutar desde Developer PowerShell: cmake -S . -B build -A x64 ; cmake --build build --config Release --target SpectrumCompare_VST3
