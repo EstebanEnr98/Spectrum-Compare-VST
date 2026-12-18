@@ -34,6 +34,13 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.1 (2026-12-17)** — Versión visible en Configuración (al final del menú).
+  Perfil Logic con el mismo motor y respuesta que T-Racks (solo cambian colores
+  y números del eje X). Pincel: icono nuevo, ubicado sobre el gráfico, menú
+  anclado al cursor, líneas rectas por defecto, y undo/redo ahora también
+  afecta a los trazos. Línea guía horizontal en las burbujas. Repintado
+  parcial del editor (la barra superior y el panel inferior ya no se repintan
+  con cada dato nuevo) + optimizaciones del hilo de audio.
 - **V0.03 (2026-12-16)** — Optimización de CPU: motor RTA (`RtaBank`) 2–4×
   más rápido con salida prácticamente idéntica (niveles bit a bit; picos con
   desvío máximo < 0.00001 dB), eliminando los `log10` por banda por muestra.

@@ -935,7 +935,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     addAndMakeVisible (brushButton);
     brushButton.setClickingTogglesState (true);
     brushButton.onClick = [this] { setBrushEnabled (brushButton.getToggleState()); };
-    brushButton.onRightClick = [this] { showBrushMenu(); };
+    brushButton.onRightClick = [this] (const juce::MouseEvent& e)
+    { showBrushMenu (e.getScreenPosition()); };
 
     clear.onClick = [this]
     {
@@ -1211,12 +1212,17 @@ void SpectrumEditor::applyAnalyzerProfile (int profileId)
 
     if (profileId == 1) // Logic
     {
-        apply (detail, "detail", 1);
+        // Same response as T-Racks: identical engine (RTA bands) and
+        // identical ballistics; only the colour palette and the X-axis
+        // labels differ.
+        apply (detail, "detail", 3);
         apply (channel, "channel", 1);
-        apply (hold, "hold", 3);
-        apply (rate, "rate", 2);
+        apply (hold, "hold", 1);
+        apply (rate, "rate", 7);
+        apply (top, "top", 3);
+        apply (range, "range", 5);
         apply (axis, "axis", 1);
-        status.setText ("Logic: 63 bandas, Mono, Peak, 2 s, 11.8 dB/s", juce::dontSendNotification);
+        status.setText ("Logic: 1/6, L+R, Peak, hold off, 1000 ms", juce::dontSendNotification);
         axis.setSelectedId (1, juce::dontSendNotification);
     }
     else // T-Racks
@@ -1663,6 +1669,9 @@ void SpectrumEditor::showSettingsMenu()
     menu.addSeparator();
     menu.addItem (13001, scUtf8 ("Estado de medición"));
 
+    menu.addSeparator();
+    menu.addItem (9001, scUtf8 ("Versión ") + juce::String (kReleaseVersion), false);
+
     juce::Component::SafePointer<SpectrumEditor> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&settings),
                         [safe] (int choice)
@@ -1680,7 +1689,7 @@ void SpectrumEditor::showSettingsMenu()
         if (group == 13)
         {
             auto& p = safe->processor;
-            juce::String text = juce::String (kUiVersion) + "\nModo: " + safe->mode.getText()
+            juce::String text = juce::String (kReleaseVersion) + "\nModo: " + safe->mode.getText()
                 + "\nFiltro: " + safe->detail.getText() + "\nCanal: " + safe->channel.getText()
                 + "\nTilt: " + safe->tilt.getText() + "\nGanancia burbujas: " + juce::String (safe->displayGain.getValue(), 1) + " dB"
                 + "\nRefs Reffrey: " + safe->presetAdapt.getText()
@@ -1882,7 +1891,7 @@ void SpectrumEditor::resized()
         graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
         // The brush lives just above the plot, always visible and outside the
         // gear/settings window.
-        brushButton.setBounds (int (graph.getX()) + 2, int (graph.getY()) - 27, 30, 24);
+        brushButton.setBounds (int (graph.getX()) + 6, int (graph.getY()) + 6, 30, 24);
         ab.setBounds (int (graph.getX() + 7), int (graph.getBottom() - 38), 88, 30);
         overlayButton.setBounds (int (graph.getX() + 101), int (graph.getBottom() - 36), 26, 26);
 
@@ -1925,7 +1934,7 @@ void SpectrumEditor::resized()
     referenceSlots.setBounds (all.removeFromBottom (32).reduced (25, 2));
     graph = all.toFloat().withTrimmedLeft (54).withTrimmedRight (96).withTrimmedTop (65).withTrimmedBottom (39);
     graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
-    brushButton.setBounds (int (graph.getX()) + 2, int (graph.getY()) - 27, 30, 24);
+    brushButton.setBounds (int (graph.getX()) + 6, int (graph.getY()) + 6, 30, 24);
 
     auto row = bottom.reduced (25, 8);
     auto r1 = row.removeFromTop (30);
@@ -2150,9 +2159,6 @@ void SpectrumEditor::paint (juce::Graphics& g)
     g.setColour (juce::Colour (0xff425365));
     g.drawHorizontalLine (43, 0.0f, float (getWidth()));
 
-    g.setColour (juce::Colour (0xff64717a));
-    g.setFont (11.0f);
-    g.drawText (kUiVersion, getWidth() - 160, 46, 148, 16, juce::Justification::centredRight);
     g.setColour (Colors::textMain);
     g.setFont (14.0f);
 
@@ -2929,6 +2935,10 @@ void SpectrumEditor::paint (juce::Graphics& g)
 
             // More transparent than before so the curve stays readable behind the
             // labels; the border keeps the bubble identifiable.
+            // Guide line across the plot through the bubble centre, the same
+            // visual aid the reference bubbles have; drawn under the label.
+            g.setColour (base.withAlpha (0.45f));
+            g.drawLine (graph.getX(), r.getCentreY(), graph.getRight(), r.getCentreY(), 1.3f);
             g.setColour (base.withAlpha (0.52f));
             g.fillRoundedRectangle (r, 8.0f);
             g.setColour (base.withAlpha (0.78f));
@@ -3312,7 +3322,7 @@ void SpectrumEditor::setBrushEnabled (bool shouldDraw)
     repaint();
 }
 
-void SpectrumEditor::showBrushMenu()
+void SpectrumEditor::showBrushMenu (const juce::Point<int>& screenPos)
 {
     juce::PopupMenu menu;
     menu.addSectionHeader (scUtf8 ("Pincel de anotaciones"));
@@ -3342,7 +3352,8 @@ void SpectrumEditor::showBrushMenu()
     menu.addItem (5, brushEnabled ? scUtf8 ("Desactivar pincel") : scUtf8 ("Activar pincel"));
 
     juce::Component::SafePointer<SpectrumEditor> safe (this);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&brushButton),
+    menu.showMenuAsync (juce::PopupMenu::Options()
+                             .withTargetScreenArea (juce::Rectangle<int> (screenPos.x, screenPos.y, 2, 2)),
                         [safe] (int choice)
     {
         if (safe == nullptr || choice == 0)
@@ -3393,6 +3404,8 @@ void SpectrumEditor::beginStroke (juce::Point<float> pos, bool forceLine)
                         juce::dontSendNotification);
         return;
     }
+
+    checkpointBubbles();
 
     Stroke s;
     s.colour = brushColour;
@@ -3620,6 +3633,7 @@ void SpectrumEditor::clearStrokes()
         return;
     }
 
+    checkpointBubbles();
     strokes.clear();
     saveStrokes();
     status.setText (scUtf8 ("Trazos borrados"), juce::dontSendNotification);
@@ -3638,6 +3652,7 @@ void SpectrumEditor::undoLastStroke()
         return;
     }
 
+    checkpointBubbles();
     strokes.pop_back();
     saveStrokes();
     status.setText (scUtf8 ("Ultimo trazo deshecho"), juce::dontSendNotification);
@@ -4184,9 +4199,18 @@ void SpectrumEditor::timerCallback()
         referenceSlots.refresh();
     }
 
-    // Repaint only when fresh analysis data arrived or the display was reset;
-    // with the transport stopped the tick becomes almost free.
-    if (displayDirty) repaint();
+    // Repaint only when fresh analysis data arrived or the display was reset,
+    // and only over the zone that can change with data: the top bar (0-44) and
+    // the bottom panel (static gradient + child components) never depend on
+    // analysis values, so they stay out of the damage region.
+    if (displayDirty)
+    {
+        auto damage = getLocalBounds();
+        damage.removeFromTop (44);
+        if (! graphView)
+            damage.removeFromBottom (255);
+        repaint (damage);
+    }
 }
 
 //==============================================================================
@@ -4269,7 +4293,7 @@ void SpectrumEditor::mouseDown (const juce::MouseEvent& e)
     {
         if (e.mods.isRightButtonDown())
         {
-            showBrushMenu();
+            showBrushMenu (e.getScreenPosition());
             return;
         }
 
@@ -4653,7 +4677,7 @@ void SpectrumEditor::updateUndoButtons()
 void SpectrumEditor::checkpointBubbles()
 {
     if (undoHistory.size() >= 100) undoHistory.erase (undoHistory.begin());
-    undoHistory.push_back (bubbles);
+    undoHistory.push_back ({ bubbles, strokes });
     redoHistory.clear();
     updateUndoButtons();
 }
@@ -4667,11 +4691,13 @@ void SpectrumEditor::undoBubbles()
                         juce::dontSendNotification);
         return;
     }
-    redoHistory.push_back (bubbles);
-    bubbles = std::move (undoHistory.back());
+    redoHistory.push_back ({ bubbles, strokes });
+    bubbles = std::move (undoHistory.back().bubbles);
+    strokes = std::move (undoHistory.back().strokes);
     undoHistory.pop_back();
     dragging = -1;
     saveBubbles();
+    saveStrokes();
     updateUndoButtons();
     repaint();
 }
@@ -4685,11 +4711,13 @@ void SpectrumEditor::redoBubbles()
                         juce::dontSendNotification);
         return;
     }
-    undoHistory.push_back (bubbles);
-    bubbles = std::move (redoHistory.back());
+    undoHistory.push_back ({ bubbles, strokes });
+    bubbles = std::move (redoHistory.back().bubbles);
+    strokes = std::move (redoHistory.back().strokes);
     redoHistory.pop_back();
     dragging = -1;
     saveBubbles();
+    saveStrokes();
     updateUndoButtons();
     repaint();
 }

@@ -246,13 +246,13 @@ public:
                             "Clic derecho: modo, color, deshacer y borrar"));
     }
 
-    std::function<void()> onRightClick;
+    std::function<void (const juce::MouseEvent&)> onRightClick;
 
     void mouseDown (const juce::MouseEvent& e) override
     {
         if (e.mods.isRightButtonDown())
         {
-            if (onRightClick) onRightClick();
+            if (onRightClick) onRightClick (e);
             return;
         }
         juce::TextButton::mouseDown (e);
@@ -283,33 +283,39 @@ public:
         const auto handleCol = getToggleState() ? juce::Colour (0xffffe2a6)
                                                 : juce::Colour (0xffb9c6d1);
 
-        // Handle: a slightly widened diagonal stick running to the upper right.
+        // Wooden handle running from the ferrule (lower-left) to the upper right.
         juce::Path handle;
-        handle.startNewSubPath (cx + 6.8f, cy - 8.2f);
-        handle.lineTo (cx + 8.6f, cy - 6.6f);
-        handle.lineTo (cx - 0.8f, cy + 2.6f);
-        handle.lineTo (cx - 2.6f, cy + 1.0f);
+        handle.startNewSubPath (cx - 2.4f, cy + 2.6f);
+        handle.lineTo (cx + 0.2f, cy - 0.2f);
+        handle.lineTo (cx + 7.6f, cy - 8.2f);
+        handle.lineTo (cx + 9.4f, cy - 6.4f);
+        handle.lineTo (cx + 2.2f, cy + 2.4f);
+        handle.lineTo (cx + 1.0f, cy + 3.6f);
         handle.closeSubPath();
         g.setColour (handleCol);
         g.fillPath (handle);
 
-        // Ferrule separating the handle from the bristles.
-        g.setColour (juce::Colour (0xff7f8b96));
-        g.drawLine (cx - 1.6f, cy + 2.0f, cx + 0.4f, cy + 4.0f, 1.3f);
+        // Metal ferrule band between the handle and the bristles.
+        g.setColour (juce::Colour (0xff8d99a5));
+        g.drawLine (cx - 3.4f, cy + 1.2f, cx + 1.6f, cy + 4.4f, 2.4f);
 
-        // Pale chisel tip pointing down-left, like the reference image.
-        juce::Path tip;
-        tip.startNewSubPath (cx - 2.2f, cy + 1.6f);
-        tip.lineTo (cx + 0.2f, cy + 4.0f);
-        tip.lineTo (cx - 5.2f, cy + 9.0f);
-        tip.lineTo (cx - 7.2f, cy + 5.8f);
-        tip.closeSubPath();
-        g.setColour (juce::Colour (0xffeef3f7));
-        g.fillPath (tip);
+        // Full bristle head: a rounded fan pointing down-left so the
+        // silhouette reads unmistakably as a paint brush.
+        juce::Path bristles;
+        bristles.startNewSubPath (cx - 2.0f, cy + 2.8f);
+        bristles.lineTo (cx - 7.6f, cy + 5.2f);
+        bristles.quadraticTo (cx - 10.6f, cy + 9.4f, cx - 7.0f, cy + 10.6f);
+        bristles.quadraticTo (cx - 4.6f, cy + 11.2f, cx - 2.6f, cy + 9.4f);
+        bristles.lineTo (cx + 0.4f, cy + 5.4f);
+        bristles.closeSubPath();
+        g.setColour (getToggleState() ? juce::Colour (0xffffd9a0)
+                                       : juce::Colour (0xffd3dde6));
+        g.fillPath (bristles);
 
-        // Thin bristle notch so the silhouette reads as a brush, not a pen.
-        g.setColour (juce::Colour (0xff9aa6b1));
-        g.drawLine (cx - 6.4f, cy + 7.4f, cx - 4.2f, cy + 5.0f, 1.0f);
+        // Two strand notches inside the head keep it from reading as a blob.
+        g.setColour (juce::Colour (0xff93a0ac));
+        g.drawLine (cx - 6.6f, cy + 7.0f, cx - 3.4f, cy + 5.6f, 1.0f);
+        g.drawLine (cx - 6.0f, cy + 9.2f, cx - 3.2f, cy + 8.0f, 1.0f);
     }
 };
 
@@ -580,8 +586,6 @@ public:
         g.setColour (juce::Colour (0xff202f3d));
         g.fillRoundedRectangle (b, 8);
         g.setColour (juce::Colour (0xffaabac7));
-        g.setFont (7.0f);
-        g.drawText ("v0.4.1", 0, 0, getWidth(), 8, juce::Justification::centred);
         g.setFont (10.0f);
         g.drawText (showTruePeak ? "TRUE PEAK" : "PEAK", 0, 8, getWidth(), 14, juce::Justification::centred);
         g.setFont (15.0f);
@@ -630,6 +634,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
+    static constexpr const char* kReleaseVersion = "0.1";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 118;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -820,7 +825,7 @@ public:
     enum class BrushTool { freehand, line };
 
     void setBrushEnabled (bool);
-    void showBrushMenu();
+    void showBrushMenu (const juce::Point<int>& screenPos);
     void beginStroke (juce::Point<float> pos, bool forceLine);
     void extendStroke (juce::Point<float> pos);
     void endStroke();
@@ -932,10 +937,11 @@ public:
     Stroke strokeDraft;
     bool drawingStroke = false, strokeIsLine = false;
     juce::Point<float> lastStrokePixel;
-    BrushTool brushTool = BrushTool::freehand;
+    BrushTool brushTool = BrushTool::line;
     juce::uint32 brushColour = 0xffeea63a;
     float brushWidth = 2.5f;
-    std::vector<std::vector<Bubble>> undoHistory, redoHistory;
+    struct EditSnapshot { std::vector<Bubble> bubbles; std::vector<Stroke> strokes; };
+    std::vector<EditSnapshot> undoHistory, redoHistory;
     bool dragRecorded = false, inspecting = false;
     juce::Point<float> inspectPoint;
     int dragging = -1;

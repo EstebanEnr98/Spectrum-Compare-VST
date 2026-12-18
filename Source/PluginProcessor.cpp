@@ -501,6 +501,18 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     int start1, len1, start2, len2;
     fifo.prepareToWrite (numSamples, start1, len1, start2, len2);
 
+    // Loop-invariant region bounds: computed once per block instead of every
+    // sample (identical values: regionStart/End are the locals set above).
+    int regionFirst = 0;
+    int regionLast = 0;
+    if (ref)
+    {
+        regionFirst = int (regionStart * srRef);
+        regionLast = int (regionEnd * srRef);
+        regionFirst = juce::jlimit (0, length - 1, regionFirst);
+        regionLast = juce::jlimit (regionFirst + 1, length, regionLast);
+    }
+    const double regionSpanSec = regionEnd - regionStart;
     for (int i = 0; i < numSamples; ++i)
     {
         float lv = l[i];
@@ -509,17 +521,14 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
         if (ref)
         {
-            int regionFirst = int (regionStart * srRef);
-            int regionLast = int (regionEnd * srRef);
-            regionFirst = juce::jlimit (0, length - 1, regionFirst);
-            regionLast = juce::jlimit (regionFirst + 1, length, regionLast);
+            // regionFirst/regionLast were hoisted above the sample loop.
 
             bool muted = false;
 
             if (useHostPosition)
             {
                 double target = hostSec + double (i) / pluginSr - syncOffset;
-                const double span = regionEnd - regionStart;
+                const double span = regionSpanSec;
 
                 if (loopEnabled && span > 1.0e-6)
                 {
