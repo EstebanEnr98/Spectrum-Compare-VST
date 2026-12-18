@@ -481,7 +481,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                                &presetPrev, &presetNext, &presetActions, &saveButton, &favoriteButton,
                                &undoButton, &redoButton, &editButton, &graphMenuToggle,
                                &peakHoldButton,
-                               &stereoButton, &monoButton, &sideButton, &freezeButton, &overlayButton,
+                               &stereoButton, &monoButton, &sideButton, &freezeButton, &overlayButton, &deltaButton,
                                &refEditor};
     for (auto* b : buttons)
     {
@@ -758,11 +758,21 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     overlayButton.onClick = [this] { setGraphLinkEnabled (! graphLinkEnabled); };
     overlayButton.onRightClick = [this] { showGraphColourMenu(); };
 
+    ab.mixColour = [this] { return mixGraphColour(); };
+    ab.refColour = [this] { return referenceGraphColour(); };
+
+    deltaButton.setTitle ("Delta");
+    deltaButton.setTooltip (scUtf8 ("Curva Delta (A-B): clic para activar o apagar; clic derecho para elegir la vista (franja aparte / solo delta)"));
+    deltaButton.setToggleState (deltaCurveEnabled, juce::dontSendNotification);
+    deltaButton.onClick = [this] { setDeltaCurveEnabled (! deltaCurveEnabled); };
+    deltaButton.onRightClick = [this] { showDeltaViewMenu(); };
+
     deltaCurveEnabled = bool (processor.getUiSetting ("deltaCurveEnabled", false));
     referenceAverageEnabled = bool (processor.getUiSetting ("referenceAverageEnabled", false));
     lufsHistoryEnabled = bool (processor.getUiSetting ("lufsHistoryEnabled", false));
     deltaViewMode = int (processor.getUiSetting ("deltaViewMode", 0));
     settingsPanel.refreshCustom();
+    deltaButton.setToggleState (deltaCurveEnabled, juce::dontSendNotification);
     resized();
 
     editMode = bool (processor.getUiSetting ("presetEditMode", false));
@@ -1898,6 +1908,7 @@ void SpectrumEditor::setDeltaCurveEnabled (bool shouldShow)
                                       : "Curva Delta (A-B) desactivada",
                     juce::dontSendNotification);
     settingsPanel.refreshCustom();
+    deltaButton.setToggleState (deltaCurveEnabled, juce::dontSendNotification);
     resized();   // the delta lane appears/disappears with the curve
     repaint();
 }
@@ -1967,6 +1978,35 @@ bool SpectrumEditor::soloDeltaActive() const
     return deltaCurveEnabled && deltaViewMode == 1
         && mixGraphEnabled && referenceGraphEnabled
         && processor.hasLoadedReference();
+}
+
+juce::Colour SpectrumEditor::mixGraphColour() const
+{
+    return axis.getSelectedId() == 2 ? Colors::trBarGradTop : Colors::logicBarGradTop;
+}
+
+juce::Colour SpectrumEditor::referenceGraphColour() const
+{
+    juce::Colour c = axis.getSelectedId() == 2 ? Colors::trOverlay : Colors::logicOverlay;
+    const int custom = int (processor.getUiSetting ("refGraphColour", 0));
+    if (custom != 0)
+        c = juce::Colour (juce::uint32 (custom));
+    return c;
+}
+
+void SpectrumEditor::showDeltaViewMenu()
+{
+    juce::PopupMenu m;
+    m.addItem (1, scUtf8 ("Franja aparte"), true, deltaViewMode == 0);
+    m.addItem (2, scUtf8 ("Solo delta"), true, deltaViewMode == 1);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&deltaButton),
+                     [this] (int choice)
+                     {
+                         if (choice == 1)
+                             setDeltaViewMode (0);
+                         else if (choice == 2)
+                             setDeltaViewMode (1);
+                     });
 }
 
 void SpectrumEditor::showFingerprintTable()
@@ -2043,6 +2083,7 @@ void SpectrumEditor::resized()
     clear.setBounds (159, 7, 68, 30);
     freezeButton.setBounds (233, 5, 36, 34);
     overlayButton.setBounds (272, 5, 36, 34);
+    deltaButton.setBounds (311, 5, 36, 34);
     editButton.setBounds (312, 7, 48, 30);
 
     genre.setBounds (364, 7, 82, 30);
@@ -2085,6 +2126,7 @@ void SpectrumEditor::resized()
         brushButton.setBounds (brushX, int (graph.getY()) + 6, 30, 24);
         ab.setBounds (int (graph.getX() + 7), int (graph.getBottom() - 38), 88, 30);
         overlayButton.setBounds (int (graph.getX() + 101), int (graph.getBottom() - 36), 26, 26);
+        deltaButton.setBounds (int (graph.getX() + 133), int (graph.getBottom() - 36), 26, 26);
 
         if (graphMenuExpanded)
         {
@@ -2143,9 +2185,10 @@ void SpectrumEditor::resized()
     load.setBounds (r1.removeFromLeft (135).reduced (2));
     refs.setBounds (r1.removeFromLeft (155).reduced (2));
     refEditor.setBounds (r1.removeFromLeft (62).reduced (2));
-    auto abArea = r1.removeFromLeft (136);
+    auto abArea = r1.removeFromLeft (172);
     ab.setBounds (abArea.removeFromLeft (100).reduced (2));
     overlayButton.setBounds (abArea.removeFromLeft (32).reduced (1));
+    deltaButton.setBounds (abArea.removeFromLeft (32).reduced (1));
     analyzerProfile.setBounds (r1.removeFromLeft (125).reduced (2));
     status.setBounds (r1.reduced (5, 0));
 

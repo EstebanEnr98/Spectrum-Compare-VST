@@ -34,6 +34,12 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.9 (2026-12-18)** — Boton Delta (triangulo) al lado del A/B: clic
+  activa o apaga la curva delta; clic derecho abre el menu para cambiar la
+  vista (franja aparte / solo delta). Las letras del switch A/B se pintan
+  con el color de su grafo: A con el color de la mezcla y B con el color de
+  la referencia (custom incluido), en cualquier modo de analizador.
+
 - **0.8 (2026-12-18)** — Nuevo apartado "Delta" en Ajustes (junto a VU, RTA,
   etc.): menu "Vista Delta" con Franja aparte (por defecto) y Solo delta, mas
   los toggles de Curva Delta y Promedio. La franja muestra la curva delta en su

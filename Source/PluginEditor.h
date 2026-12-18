@@ -190,7 +190,7 @@ public:
 class GraphActionButton : public juce::TextButton
 {
 public:
-    enum Kind { snowflake, overlay };
+    enum Kind { snowflake, overlay, delta };
     explicit GraphActionButton (Kind k) : kind (k) {}
     std::function<void()> onRightClick;
     void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isRightButtonDown()) { if (onRightClick) onRightClick(); } else juce::TextButton::mouseDown (e); }
@@ -220,13 +220,18 @@ public:
                 }
             }
         }
-        else
+        else if (kind == overlay)
         {
             juce::Path p;
             p.addRoundedRectangle (-8.0f, -4.0f, 12.0f, 8.0f, 4.0f);
             p.addRoundedRectangle (-4.0f, -4.0f, 12.0f, 8.0f, 4.0f);
             p.applyTransform (juce::AffineTransform::rotation (-juce::MathConstants<float>::pi / 4.0f).translated (x, y));
             g.strokePath (p, juce::PathStrokeType (1.6f));
+        }
+        else
+        {
+            g.setFont (juce::Font (juce::FontOptions (15.0f)).boldened());
+            g.drawText ("Δ", getLocalBounds(), juce::Justification::centred);
         }
     }
 private:
@@ -323,6 +328,8 @@ class ABButton : public juce::TextButton
 {
 public:
     ABButton() : juce::TextButton ("A: mezcla") { setTitle ("Alternar A/B"); setTooltip ("A: mezcla / B: referencia"); }
+    std::function<juce::Colour()> mixColour;  // A letter = mix graph colour
+    std::function<juce::Colour()> refColour;  // B letter = reference graph colour
     void paintButton (juce::Graphics& g, bool hover, bool down) override
     {
         auto r = getLocalBounds().toFloat().reduced (2);
@@ -335,9 +342,10 @@ public:
         if (getToggleState()) half.translate (half.getWidth(), 0);
         g.setColour (juce::Colour (hover || down ? 0xff507eae : 0xff385e87));
         g.fillRoundedRectangle (half, 5);
-        g.setColour (juce::Colour (0xffd1deed));
         g.setFont (13.0f);
+        g.setColour (mixColour != nullptr ? mixColour() : juce::Colour (0xffd1deed));
         g.drawText ("A", 0, 0, getWidth() / 2, getHeight(), juce::Justification::centred);
+        g.setColour (refColour != nullptr ? refColour() : juce::Colour (0xffd1deed));
         g.drawText ("B", getWidth() / 2, 0, getWidth() / 2, getHeight(), juce::Justification::centred);
     }
 };
@@ -634,7 +642,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.8";
+    static constexpr const char* kReleaseVersion = "0.9";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 118;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -718,6 +726,9 @@ private:
     void setLufsHistoryEnabled (bool shouldShow);
     void setDeltaViewMode (int mode);
     void showStatusDump();
+    juce::Colour mixGraphColour() const;
+    juce::Colour referenceGraphColour() const;
+    void showDeltaViewMenu();
     void showFingerprintTable();
     bool deltaCurveEnabled = false;
     bool referenceAverageEnabled = false;
@@ -932,7 +943,7 @@ public:
     ABButton ab;
     GraphViewButton graphOnly;
     SettingsIconButton settings;
-    GraphActionButton freezeButton{GraphActionButton::snowflake}, overlayButton{GraphActionButton::overlay};
+    GraphActionButton freezeButton{GraphActionButton::snowflake}, overlayButton{GraphActionButton::overlay}, deltaButton{GraphActionButton::delta};
     BrushIconButton brushButton;
     // Link toggle (chain icon): when on, mix A and reference B are drawn
     // together; when off, only the selected A/B curve is drawn.
