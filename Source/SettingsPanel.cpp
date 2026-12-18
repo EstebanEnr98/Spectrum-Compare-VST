@@ -148,6 +148,12 @@ void MeteringSettingsPanel::build()
         if (! groupNames.contains (d.group))
             groupNames.add (d.group);
 
+    // Groups whose rows are owned by the editor (uiSettings / commands)
+    // instead of the APVTS.
+    for (const char* g : { "Delta", "General" })
+        if (! groupNames.contains (g))
+            groupNames.add (g);
+
     for (int g = 0; g < groupNames.size(); ++g)
     {
         auto* b = groupButtons.add (new juce::TextButton (groupNames[g]));
@@ -235,6 +241,78 @@ void MeteringSettingsPanel::build()
         itemGroup.push_back (groupNames.indexOf (d.group));
     }
 
+    // ---- Custom rows: Delta view + General actions (editor-owned) --------
+    auto addCustomLabel = [this] (const juce::String& text, int g)
+    {
+        auto* l = itemLabels.add (new juce::Label ({}, text));
+        l->setColour (juce::Label::textColourId, kDim);
+        l->setFont (juce::Font (juce::FontOptions (12.0f)));
+        l->setJustificationType (juce::Justification::centredLeft);
+        addAndMakeVisible (l);
+        itemGroup.push_back (g);
+    };
+
+    auto addToggleRow = [this, &addCustomLabel] (const juce::String& text,
+                                                const juce::String& key, int g)
+    {
+        addCustomLabel (text, g);
+        auto* t = new juce::ToggleButton ("Off");
+        t->setColour (juce::ToggleButton::textColourId, kText);
+        t->setColour (juce::ToggleButton::tickColourId, kAccent);
+        addAndMakeVisible (t);
+        itemControls.add (t);
+        customToggles.emplace_back (key, t);
+        t->onClick = [this, key, t]
+        {
+            t->setButtonText (t->getToggleState() ? "On" : "Off");
+            if (onCustomToggle)
+                onCustomToggle (key, t->getToggleState());
+        };
+    };
+
+    auto addActionRow = [this, &addCustomLabel] (const juce::String& text,
+                                                const juce::String& key, int g)
+    {
+        addCustomLabel (text, g);
+        auto* b = new juce::TextButton (juce::String());
+        b->setColour (juce::TextButton::buttonColourId, kRail);
+        b->setColour (juce::TextButton::textColourOffId, kText);
+        addAndMakeVisible (b);
+        itemControls.add (b);
+        b->onClick = [this, key] { if (onCustomAction) onCustomAction (key); };
+    };
+
+    {
+        const int gDelta = groupNames.indexOf ("Delta");
+        const int gGen   = groupNames.indexOf ("General");
+
+        addCustomLabel ("Vista Delta", gDelta);
+        auto* box = new juce::ComboBox();
+        box->addItemList ({ "Franja aparte", "Solo delta" }, 1);
+        box->setColour (juce::ComboBox::backgroundColourId, kPanel);
+        box->setColour (juce::ComboBox::outlineColourId,    kGrid);
+        box->setColour (juce::ComboBox::textColourId,       kText);
+        box->setColour (juce::ComboBox::arrowColourId,      kAccent);
+        addAndMakeVisible (box);
+        itemControls.add (box);
+        customCombo = box;
+        box->onChange = [this]
+        {
+            if (onDeltaView && customCombo != nullptr)
+                onDeltaView (customCombo->getSelectedId() - 1);
+        };
+
+        addToggleRow ("Curva Delta (A-B)", "deltaCurve", gDelta);
+        addToggleRow ("Promedio de slots", "deltaAvg",   gDelta);
+
+        addActionRow ("Acerca de",             "about",        gGen);
+        addActionRow ("Exportar PNG",          "png",          gGen);
+        addActionRow ("Exportar CSV",          "csv",          gGen);
+        addActionRow ("Tabla de fingerprints", "fingerprints", gGen);
+        addToggleRow ("Historial LUFS",        "lufs",         gGen);
+        addActionRow ("Estado de medici\u00f3n", "state", gGen);
+    }
+
     if (! groupNames.isEmpty())
         selectGroup (0);
 }
@@ -255,6 +333,20 @@ void MeteringSettingsPanel::selectGroup (int index)
 
     resized();
     repaint();
+}
+
+void MeteringSettingsPanel::refreshCustom()
+{
+    for (auto& entry : customToggles)
+    {
+        const bool on = customToggleState != nullptr && customToggleState (entry.first);
+        entry.second->setToggleState (on, juce::dontSendNotification);
+        entry.second->setButtonText (on ? "On" : "Off");
+    }
+
+    if (customCombo != nullptr && deltaViewState != nullptr)
+        customCombo->setSelectedId (juce::jmax (1, deltaViewState() + 1),
+                                    juce::dontSendNotification);
 }
 
 //==============================================================================

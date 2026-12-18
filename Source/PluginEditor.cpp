@@ -431,6 +431,31 @@ juce::String ReferenceSlotBar::getTooltip()
 SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     : AudioProcessorEditor (&p), processor (p), settingsPanel (processor.getApvts())
 {
+    // Wire the custom (non-APVTS) settings rows: Delta view + General actions.
+    settingsPanel.customToggleState = [this] (const juce::String& k) -> bool
+    {
+        if (k == "deltaCurve") return deltaCurveEnabled;
+        if (k == "deltaAvg")   return referenceAverageEnabled;
+        if (k == "lufs")       return lufsHistoryEnabled;
+        return false;
+    };
+    settingsPanel.onCustomToggle = [this] (const juce::String& k, bool v)
+    {
+        if      (k == "deltaCurve") setDeltaCurveEnabled (v);
+        else if (k == "deltaAvg")   setReferenceAverageEnabled (v);
+        else if (k == "lufs")       setLufsHistoryEnabled (v);
+    };
+    settingsPanel.onCustomAction = [this] (const juce::String& k)
+    {
+        if      (k == "about")        showAboutBox();
+        else if (k == "png")          exportGraphPng();
+        else if (k == "csv")          exportGraphCsv();
+        else if (k == "fingerprints") showFingerprintTable();
+        else if (k == "state")        showStatusDump();
+    };
+    settingsPanel.deltaViewState = [this] { return deltaViewMode; };
+    settingsPanel.onDeltaView = [this] (int m) { setDeltaViewMode (m); };
+
     // Add all UI components
     addAndMakeVisible (signalMeter);
     setSize (1040, 780);
@@ -736,6 +761,9 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     deltaCurveEnabled = bool (processor.getUiSetting ("deltaCurveEnabled", false));
     referenceAverageEnabled = bool (processor.getUiSetting ("referenceAverageEnabled", false));
     lufsHistoryEnabled = bool (processor.getUiSetting ("lufsHistoryEnabled", false));
+    deltaViewMode = int (processor.getUiSetting ("deltaViewMode", 0));
+    settingsPanel.refreshCustom();
+    resized();
 
     editMode = bool (processor.getUiSetting ("presetEditMode", false));
     editButton.setClickingTogglesState (true);
@@ -781,12 +809,12 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     monoButton.onClick = [channelSelector] { channelSelector->setSelectedId (1, juce::sendNotificationSync); };
     sideButton.onClick = [channelSelector] { channelSelector->setSelectedId (5, juce::sendNotificationSync); };
 
-    // Gear button: full popup menu (feature toggles, exports, About, version)
-    // plus an entry that opens the floating settings window, so every feature
-    // stays reachable in hosts where the plugin has a peer.
+    // Gear button: MeteringClone's full settings view (floating window). The
+    // compact popup remains only as an offscreen/no-peer fallback.
     settings.onClick = [this]
     {
-        showSettingsMenu();
+        if (getPeer() == nullptr) showSettingsMenu();
+        else showSettings (! settingsVisible);
     };
     channel.onChange = [this]
     {
@@ -1632,7 +1660,6 @@ void SpectrumEditor::setPresetAdaptation (int id)
 void SpectrumEditor::showSettingsMenu()
 {
     juce::PopupMenu menu;
-    menu.addItem (30001, scUtf8 ("Ajustes de Ultimate Reference"));
 
     auto addOptions = [&menu] (const juce::String& title, juce::ComboBox& box, int group)
     {
@@ -1726,29 +1753,12 @@ void SpectrumEditor::showSettingsMenu()
             safe->exportGraphCsv();
             return;
         }
-        if (choice == 30001)
-        {
-            safe->showSettings (true);
-            return;
-        }
 
         int group = choice / 1000, id = choice % 1000;
 
         if (group == 13)
         {
-            auto& p = safe->processor;
-            juce::String text = juce::String (kReleaseVersion) + "\nModo: " + safe->mode.getText()
-                + "\nFiltro: " + safe->detail.getText() + "\nCanal: " + safe->channel.getText()
-                + "\nTilt: " + safe->tilt.getText() + "\nGanancia burbujas: " + juce::String (safe->displayGain.getValue(), 1) + " dB"
-                + "\nRefs Reffrey: " + safe->presetAdapt.getText()
-                + "\nAltura: " + safe->graphHeight.getText() + "\nFrecuencia de muestreo: " + juce::String (p.getCurrentSampleRate(), 0) + " Hz"
-                + "\nPico de entrada (bloque actual): " + juce::String (juce::Decibels::gainToDecibels (p.inPeak.load(), -100.0f), 1) + " dBFS"
-                + "\nA/B: " + (p.audition.load() ? juce::String ("B referencia") : juce::String ("A mezcla"));
-            text += scUtf8 ("\n\nDiagnóstico (aproximado):\nCola actual: ") + juce::String (1000.0 * p.analysisQueueSamples() / std::max (1.0, p.getCurrentSampleRate()), 1) + " ms"
-                + scUtf8 ("\nMuestras descartadas del análisis desde prepareToPlay: ") + juce::String (static_cast<juce::int64> (p.analysisDroppedSamples()))
-                + scUtf8 ("\nÚltimo callback del editor: ") + juce::String (safe->diagnosticLastCallbackMs, 1) + " ms"
-                + "\nMayor callback desde abrir editor: " + juce::String (safe->diagnosticMaxCallbackMs, 1) + " ms";
-            juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::InfoIcon, scUtf8 ("Estado de medición"), text);
+            safe->showStatusDump();
             return;
         }
 
@@ -1887,6 +1897,8 @@ void SpectrumEditor::setDeltaCurveEnabled (bool shouldShow)
     status.setText (deltaCurveEnabled ? "Curva Delta (A-B) activada"
                                       : "Curva Delta (A-B) desactivada",
                     juce::dontSendNotification);
+    settingsPanel.refreshCustom();
+    resized();   // the delta lane appears/disappears with the curve
     repaint();
 }
 
@@ -1901,6 +1913,7 @@ void SpectrumEditor::setReferenceAverageEnabled (bool shouldShow)
                                : "Promedio de slots: carga al menos dos referencias")
                         : "Promedio de slots desactivado",
                     juce::dontSendNotification);
+    settingsPanel.refreshCustom();
     repaint();
 }
 
@@ -1911,7 +1924,49 @@ void SpectrumEditor::setLufsHistoryEnabled (bool shouldShow)
     status.setText (lufsHistoryEnabled ? "Historial LUFS activado (10 min)"
                                        : "Historial LUFS desactivado",
                     juce::dontSendNotification);
+    settingsPanel.refreshCustom();
     repaint();
+}
+
+void SpectrumEditor::showStatusDump()
+{
+        auto& p = processor;
+        juce::String text = juce::String (kReleaseVersion) + "\nModo: " + mode.getText()
+            + "\nFiltro: " + detail.getText() + "\nCanal: " + channel.getText()
+            + "\nTilt: " + tilt.getText() + "\nGanancia burbujas: " + juce::String (displayGain.getValue(), 1) + " dB"
+            + "\nRefs Reffrey: " + presetAdapt.getText()
+            + "\nAltura: " + graphHeight.getText() + "\nFrecuencia de muestreo: " + juce::String (p.getCurrentSampleRate(), 0) + " Hz"
+            + "\nPico de entrada (bloque actual): " + juce::String (juce::Decibels::gainToDecibels (p.inPeak.load(), -100.0f), 1) + " dBFS"
+            + "\nA/B: " + (p.audition.load() ? juce::String ("B referencia") : juce::String ("A mezcla"));
+        text += scUtf8 ("\n\nDiagnóstico (aproximado):\nCola actual: ") + juce::String (1000.0 * p.analysisQueueSamples() / std::max (1.0, p.getCurrentSampleRate()), 1) + " ms"
+            + scUtf8 ("\nMuestras descartadas del análisis desde prepareToPlay: ") + juce::String (static_cast<juce::int64> (p.analysisDroppedSamples()))
+            + scUtf8 ("\nÚltimo callback del editor: ") + juce::String (diagnosticLastCallbackMs, 1) + " ms"
+            + "\nMayor callback desde abrir editor: " + juce::String (diagnosticMaxCallbackMs, 1) + " ms";
+        juce::AlertWindow::showMessageBoxAsync (juce::AlertWindow::InfoIcon, scUtf8 ("Estado de medición"), text);
+}
+
+void SpectrumEditor::setDeltaViewMode (int mode)
+{
+    deltaViewMode = mode == 1 ? 1 : 0;
+    processor.setUiSetting ("deltaViewMode", deltaViewMode);
+    status.setText (deltaViewMode == 0 ? "Delta: franja aparte (por defecto)"
+                                       : "Delta: solo delta",
+                    juce::dontSendNotification);
+    settingsPanel.refreshCustom();
+    resized();   // the lane appears/disappears with the view mode
+    repaint();
+}
+
+bool SpectrumEditor::deltaStripActive() const
+{
+    return deltaCurveEnabled && deltaViewMode == 0;
+}
+
+bool SpectrumEditor::soloDeltaActive() const
+{
+    return deltaCurveEnabled && deltaViewMode == 1
+        && mixGraphEnabled && referenceGraphEnabled
+        && processor.hasLoadedReference();
 }
 
 void SpectrumEditor::showFingerprintTable()
@@ -2011,6 +2066,18 @@ void SpectrumEditor::resized()
 
         graph = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (96).withTrimmedTop (65).withTrimmedBottom (38);
         graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
+        // Delta strip: "franja aparte" reserves the bottom of the plot for
+        // the delta lane; the mix/reference curves keep the upper area.
+        if (deltaCurveEnabled && deltaViewMode == 0)
+        {
+            const float laneH = juce::jmax (56.0f, graph.getHeight() * 0.30f);
+            deltaLane = graph.withTrimmedTop (graph.getHeight() - laneH);
+            graph = graph.withHeight (graph.getHeight() - laneH);
+        }
+        else
+        {
+            deltaLane = {};
+        }
         // The brush sits in the top-right corner of the plot (top-left while
         // the band-view panel is open), always visible and outside the gear
         // settings window.
@@ -2058,6 +2125,16 @@ void SpectrumEditor::resized()
     referenceSlots.setBounds (all.removeFromBottom (32).reduced (25, 2));
     graph = all.toFloat().withTrimmedLeft (54).withTrimmedRight (96).withTrimmedTop (65).withTrimmedBottom (39);
     graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
+    if (deltaCurveEnabled && deltaViewMode == 0)
+    {
+        const float laneH = juce::jmax (56.0f, graph.getHeight() * 0.30f);
+        deltaLane = graph.withTrimmedTop (graph.getHeight() - laneH);
+        graph = graph.withHeight (graph.getHeight() - laneH);
+    }
+    else
+    {
+        deltaLane = {};
+    }
     const int brushX = bandViewEnabled ? int (graph.getX()) + 6 : int (graph.getRight()) - 36;
     brushButton.setBounds (brushX, int (graph.getY()) + 6, 30, 24);
 
@@ -2367,7 +2444,8 @@ void SpectrumEditor::paint (juce::Graphics& g)
         {
             if (hz < lowHz() || hz > highHz()) continue;
             float x = xForHz (hz);
-            g.fillRect (x, graph.getY(), 1.0f, graph.getHeight());
+            g.fillRect (x, graph.getY(), 1.0f,
+                        (deltaStripActive() ? deltaLane.getBottom() : graph.getBottom()) - graph.getY());
         }
     }
 
@@ -2377,7 +2455,9 @@ void SpectrumEditor::paint (juce::Graphics& g)
         float x = xForHz (hz);
         juce::String text = hz >= 1000 ? juce::String (int (hz / 1000)) + " k" : juce::String (int (hz));
         g.setColour (juce::Colour (0xff8598a6));
-        g.drawText (text, int (x - 18), int (graph.getBottom() + 8), 40, 16, juce::Justification::centred);
+        g.drawText (text, int (x - 18),
+                    int ((deltaStripActive() ? deltaLane.getBottom() : graph.getBottom()) + 8),
+                    40, 16, juce::Justification::centred);
     }
 
     bool sixth = detail.getSelectedId() >= 3;
@@ -2913,13 +2993,18 @@ void SpectrumEditor::paint (juce::Graphics& g)
     };
 
     // The monitored source wins the overlap: A (mix) is stroked over the
-    // reference, B (reference) over the mix.
-    if (! processor.audition.load())
-        drawReferenceOverlay();
-    drawMixTrace();
-    drawGridOverlay();
-    if (processor.audition.load())
-        drawReferenceOverlay();
+    // reference, B (reference) over the mix. In "solo delta" view the traces
+    // step aside so only the delta curve (drawn below) remains.
+    const bool soloDeltaView = soloDeltaActive();
+    if (! soloDeltaView)
+    {
+        if (! processor.audition.load())
+            drawReferenceOverlay();
+        drawMixTrace();
+        drawGridOverlay();
+        if (processor.audition.load())
+            drawReferenceOverlay();
+    }
 
     // Delta curve (A-B): 0 dB sits in the middle of the graph and the half
     // height maps half the visible range. Orange = mix above reference.
@@ -2932,14 +3017,28 @@ void SpectrumEditor::paint (juce::Graphics& g)
         if (dn > 1)
         {
             g.saveState();
-            g.reduceClipRegion (graph.toNearestInt());
+            const auto deltaArea = deltaStripActive() ? deltaLane : graph;
+            g.reduceClipRegion (deltaArea.toNearestInt());
 
-            const float midY = graph.getCentreY();
-            const float pxPerDb = (graph.getHeight() * 0.5f)
+            if (deltaStripActive())
+            {
+                g.setColour (juce::Colour (0xff3e3d3d));
+                g.drawHorizontalLine (int (std::round (deltaArea.getY())),
+                                      deltaArea.getX(), deltaArea.getRight());
+                g.setColour (juce::Colour (0xff9a9a9a));
+                g.setFont (11.0f);
+                g.drawText ("Delta A-B", int (deltaArea.getX()) + 6,
+                            int (deltaArea.getY()) + 3, 90, 14,
+                            juce::Justification::centredLeft);
+            }
+
+            const float midY = deltaArea.getCentreY();
+            const float pxPerDb = (deltaArea.getHeight() * 0.5f)
                                 / juce::jmax (1.0f, rangeDb() * 0.5f);
 
             g.setColour (juce::Colours::white.withAlpha (0.25f));
-            g.drawHorizontalLine (int (std::round (midY)), graph.getX(), graph.getRight());
+            g.drawHorizontalLine (int (std::round (midY)),
+                                  deltaArea.getX(), deltaArea.getRight());
 
             for (int i = 0; i + 1 < dn; ++i)
             {

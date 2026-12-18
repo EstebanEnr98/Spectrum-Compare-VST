@@ -634,7 +634,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.7";
+    static constexpr const char* kReleaseVersion = "0.8";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 118;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -716,11 +716,17 @@ private:
     void setDeltaCurveEnabled (bool shouldShow);
     void setReferenceAverageEnabled (bool shouldShow);
     void setLufsHistoryEnabled (bool shouldShow);
+    void setDeltaViewMode (int mode);
+    void showStatusDump();
     void showFingerprintTable();
     bool deltaCurveEnabled = false;
     bool referenceAverageEnabled = false;
     int avgRefRevision = -1;
     bool lufsHistoryEnabled = false;
+    int deltaViewMode = 0;  // 0 = franja aparte (default), 1 = solo delta
+    juce::Rectangle<float> deltaLane;
+    bool deltaStripActive() const;
+    bool soloDeltaActive() const;
     std::vector<float> lufsHistory;
     juce::int64 lufsHistLastMs = 0;
     void setSoloBand (int index, bool enable);

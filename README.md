@@ -34,6 +34,14 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.8 (2026-12-18)** — Nuevo apartado "Delta" en Ajustes (junto a VU, RTA,
+  etc.): menu "Vista Delta" con Franja aparte (por defecto) y Solo delta, mas
+  los toggles de Curva Delta y Promedio. La franja muestra la curva delta en su
+  propia banda debajo del grafico; el modo solo delta oculta mezcla y
+  referencia. Apartado "General" en Ajustes con Acerca de, Export PNG/CSV,
+  Tabla de fingerprints, Historial LUFS y Estado de medicion. El boton del
+  engranaje vuelve a abrir la ventana de Ajustes (menu como antes).
+
 - **0.7 (2026-12-18)** — El boton del engranaje abre el menu completo con
   todas las funciones (Acerca de, Curva Delta, Promedio, Historial LUFS,
   Tabla de fingerprints, Exportar PNG/CSV, Version) mas una entrada
