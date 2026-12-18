@@ -12,3 +12,7 @@ src/
 *.user
 *.suo
 *.VC.db
+
+# Salidas de tests (se regeneran en cada corrida)
+spectrum-rta-white.png
+fft_comparison.csv

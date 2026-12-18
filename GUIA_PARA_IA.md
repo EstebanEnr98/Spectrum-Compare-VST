@@ -98,25 +98,38 @@ leen tests\reference_live.wav). Los principales:
   TestFFTDirect            FFT
   SpectrumReferenceLive    referencia en vivo (necesita reference_live.wav)
 
-7. Estado actual (2026-12-17)
+Suite completa (regresion contra un baseline):
+
+  bash tests/run_suite.sh            # corre los 12 tests y los compara contra
+                                     # tests/baseline/expected.txt
+  bash tests/run_suite.sh --update   # regenera el baseline con lo actual
+
+En Linux el runner levanta su propio Xvfb y un window manager (jwm). Sin WM,
+SpectrumPresetFeatures falla con "X Error: BadAtom": JUCE consulta atomos
+EWMH que solo existen con un WM corriendo (diagnostico con xtrace en
+tests/baseline/README.md). jwm se busca en $JWM_BIN, en el PATH o en
+/home/user/local-wm/usr/bin/jwm (instalado con apt-get download + dpkg-deb -x).
+
+7. Estado actual (2026-12-18)
 -----------------------------
 - Renombrado a Ultimate Reference (antes Spectrum Compare): PRODUCT_NAME,
   BUNDLE_ID com.independentaudio.ultimatereference, PLUGIN_CODE UlRf,
   target de CMake UltimateReference, getName(), textos de UI, comentarios.
   El ValueTree de sesiones escribe "UltimateReference" y aun lee el tipo
   antiguo "SpectrumCompare"; la carpeta de datos se migra sola (Source\
-  DataDirs.h). Falta recompilar en Windows para que el bundle lleve el
-  nombre nuevo.
-- Version 0.9.0; bundle Release compilado e instalado en
-  C:\Program Files\Common Files\VST3\Spectrum Compare.vst3
-  (binario 8.377.344 B, SHA-256
-  47C069DBF6058B3DB292F2938F9032FB1EE6ADE8EEAD090F95D09A72B3764D78).
+  DataDirs.h). En cada push a main, GitHub Actions compila el VST3 de
+  Windows y publica el artefacto Ultimate-Reference-VST3.zip.
+- Version de release visible en el menu del engranaje: 0.5
+  (kReleaseVersion en PluginEditor.h; historial en README.md). El numero
+  de CMake JucePlugin_Version sigue en 0.9.0. El binario instalable se
+  baja del artefacto de CI (Ultimate-Reference-VST3.zip).
 - Adaptacion de referencias Reffrey: combo "Refs Reffrey" (Refs originales,
   3, 4,5 por defecto y 6 dB/oct). Solo afecta al dibujo de las marcas de las
   canciones integradas; la formula y el detalle estan en ESTADO_ANALISIS.md.
-- Presets personales en %APPDATA%\SpectrumCompare\Presets\<Genero>\ y las 20
+- Presets personales en %APPDATA%\UltimateReference\Presets\<Genero>\ y las 20
   canciones integradas exportadas en Presets\Canciones integradas\<Genero>\.
-- No hay repositorio git: si vas a hacer cambios grandes, guarda copias.
+- Repositorio git en GitHub (EstebanEnr98/Spectrum-Compare-VST): todo se
+  commitea en main y la CI compila el VST3 de Windows en cada push.
 
 8. Que NO hay en este ZIP (y por que)
 -------------------------------------
