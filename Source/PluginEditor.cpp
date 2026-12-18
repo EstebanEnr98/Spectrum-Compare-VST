@@ -735,6 +735,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
 
     deltaCurveEnabled = bool (processor.getUiSetting ("deltaCurveEnabled", false));
     referenceAverageEnabled = bool (processor.getUiSetting ("referenceAverageEnabled", false));
+    lufsHistoryEnabled = bool (processor.getUiSetting ("lufsHistoryEnabled", false));
 
     editMode = bool (processor.getUiSetting ("presetEditMode", false));
     editButton.setClickingTogglesState (true);
@@ -1657,9 +1658,11 @@ void SpectrumEditor::showSettingsMenu()
                   true, bandViewEnabled);
     menu.addItem (15004, scUtf8 ("Curva Delta (A-B)"), true, deltaCurveEnabled);
     menu.addItem (15005, scUtf8 ("Promedio de slots cargados"), true, referenceAverageEnabled);
+    menu.addItem (15007, scUtf8 ("Historial LUFS"), true, lufsHistoryEnabled);
 
     menu.addSeparator();
     menu.addItem (13001, scUtf8 ("Estado de medición"));
+    menu.addItem (15006, scUtf8 ("Tabla de fingerprints"));
     menu.addItem (15002, scUtf8 ("Exportar PNG"));
     menu.addItem (15003, scUtf8 ("Exportar CSV"));
 
@@ -1687,6 +1690,16 @@ void SpectrumEditor::showSettingsMenu()
         if (choice == 15005)
         {
             safe->setReferenceAverageEnabled (! safe->referenceAverageEnabled);
+            return;
+        }
+        if (choice == 15006)
+        {
+            safe->showFingerprintTable();
+            return;
+        }
+        if (choice == 15007)
+        {
+            safe->setLufsHistoryEnabled (! safe->lufsHistoryEnabled);
             return;
         }
 
@@ -1876,6 +1889,55 @@ void SpectrumEditor::setReferenceAverageEnabled (bool shouldShow)
                         : "Promedio de slots desactivado",
                     juce::dontSendNotification);
     repaint();
+}
+
+void SpectrumEditor::setLufsHistoryEnabled (bool shouldShow)
+{
+    lufsHistoryEnabled = shouldShow;
+    processor.setUiSetting ("lufsHistoryEnabled", lufsHistoryEnabled);
+    status.setText (lufsHistoryEnabled ? "Historial LUFS activado (10 min)"
+                                       : "Historial LUFS desactivado",
+                    juce::dontSendNotification);
+    repaint();
+}
+
+void SpectrumEditor::showFingerprintTable()
+{
+    juce::String text;
+    text << "Slot  Nombre                Crest   Ancho   Corr    Pico    LUFS\n";
+    auto L = [] (juce::String s, int n)
+    {
+        while (s.length() < n) s += ' ';
+        return s;
+    };
+    auto R = [] (juce::String s, int n)
+    {
+        juce::String pad;
+        while (pad.length() + s.length() < n) pad += ' ';
+        return pad + s;
+    };
+    int shown = 0;
+    for (int i = 0; i < SpectrumProcessor::maxReferenceSlots; ++i)
+    {
+        SpectrumProcessor::ReferenceFingerprint fp;
+        if (! processor.referenceFingerprint (i, fp))
+            continue;
+        ++shown;
+        text << L (juce::String (i + 1), 6)
+             << L (fp.name.substring (0, 22), 23)
+             << R (juce::String (fp.crestDb, 1), 8)
+             << R (juce::String (fp.stereoWidth, 2), 8)
+             << R (juce::String (fp.correlation, 2), 8)
+             << R (juce::String (fp.peakDb, 1), 8)
+             << R (juce::String (fp.integratedLufsDb, 1), 7) << '\n';
+    }
+    if (shown == 0)
+        text = "Cargá al menos una referencia para ver sus fingerprints.";
+    else
+        text << "\nCrest = pico - RMS del archivo. Ancho = energia L-R sobre total."
+             << "\nCorr = correlacion L/R (-1 a 1). LUFS = loudness integrado del archivo.";
+    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                            "Fingerprints de referencias", text);
 }
 
 void SpectrumEditor::setSoloBand (int index, bool enable)
@@ -3094,6 +3156,70 @@ void SpectrumEditor::paint (juce::Graphics& g)
     paintStrokes (g);
 
     // Inspect tooltip
+    // Short-term LUFS history (10 min ring, one sample per second) in the
+    // bottom-right corner, clear of the brush and the band-view table.
+    if (lufsHistoryEnabled && lufsHistory.size() > 1)
+    {
+        g.saveState();
+        const int w = 250, h = 104;
+        const juce::Rectangle<int> panel (int (graph.getRight()) - w - 8,
+                                          int (graph.getBottom()) - h - 8, w, h);
+        g.setColour (Colors::panelBg.withAlpha (0.92f));
+        g.fillRoundedRectangle (panel.toFloat(), 6.0f);
+
+        float lo = 1.0e9f, hi = -1.0e9f;
+        for (const float v : lufsHistory)
+        {
+            lo = std::min (lo, v);
+            hi = std::max (hi, v);
+        }
+        const float pad = std::max (2.0f, (hi - lo) * 0.15f);
+        lo -= pad;
+        hi += pad;
+
+        const float cur = lufsHistory.back();
+        g.setColour (Colors::textMain);
+        g.setFont (11.0f);
+        g.drawText ("LUFS corto plazo - historial 10 min", panel.getX() + 8, panel.getY() + 4,
+                    w - 74, 14, juce::Justification::centredLeft);
+        g.setColour (juce::Colour (0xffe8a52e));
+        g.drawText (juce::String (cur, 1), panel.getRight() - 62, panel.getY() + 4,
+                    54, 14, juce::Justification::centredRight);
+
+        const float gx0 = float (panel.getX() + 8);
+        const float gx1 = float (panel.getRight() - 8);
+        const float gy0 = float (panel.getY() + 24);
+        const float gy1 = float (panel.getBottom() - 16);
+        auto yFor = [&] (float v)
+        {
+            return gy1 - (v - lo) / std::max (0.1f, hi - lo) * (gy1 - gy0);
+        };
+
+        g.setColour (juce::Colours::white.withAlpha (0.18f));
+        g.drawHorizontalLine (int (yFor (lo)), int (gx0), int (gx1));
+        g.drawHorizontalLine (int (yFor (hi)), int (gx0), int (gx1));
+
+        const int n = int (lufsHistory.size());
+        juce::Path path;
+        for (int i = 0; i < n; ++i)
+        {
+            const float x = gx0 + float (i) / float (n - 1) * (gx1 - gx0);
+            const float y = yFor (lufsHistory[size_t (i)]);
+            if (i == 0) path.startNewSubPath (x, y);
+            else path.lineTo (x, y);
+        }
+        g.setColour (juce::Colour (0xffe8a52e));
+        g.strokePath (path, juce::PathStrokeType (1.6f));
+
+        g.setColour (Colors::textDim);
+        g.setFont (10.0f);
+        g.drawText (juce::String (hi, 1), int (gx0), int (gy0 - 2), 44, 12,
+                    juce::Justification::centredLeft);
+        g.drawText (juce::String (lo, 1), int (gx0), int (gy1 - 10), 44, 12,
+                    juce::Justification::centredLeft);
+        g.restoreState();
+    }
+
     if (inspecting && graph.contains (inspectPoint))
     {
         float hz = hzForX (inspectPoint.x);
@@ -3926,6 +4052,23 @@ void SpectrumEditor::timerCallback()
         {
             lastPresetFolderCheckMs = presetNowMs;
             syncCustomPresetsFromDisk();
+        }
+    }
+
+    // Sample short-term LUFS once per second for the history overlay.
+    if (lufsHistoryEnabled)
+    {
+        const juce::int64 nowMs = juce::Time::getMillisecondCounter();
+        if (nowMs - lufsHistLastMs >= 1000)
+        {
+            lufsHistLastMs = nowMs;
+            const float v = processor.meterLufsShort.load();
+            if (v > -90.0f)
+            {
+                lufsHistory.push_back (v);
+                if (lufsHistory.size() > 600)
+                    lufsHistory.erase (lufsHistory.begin());
+            }
         }
     }
 

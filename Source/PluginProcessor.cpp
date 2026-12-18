@@ -2141,6 +2141,23 @@ bool SpectrumProcessor::referenceSpectrumSnapshot (int index, std::array<float, 
     return true;
 }
 
+bool SpectrumProcessor::referenceFingerprint (int index, ReferenceFingerprint& out) const
+{
+    const juce::ScopedLock lock (refsLock);
+    if (index < 0 || index >= int (references.size()) || references[size_t (index)] == nullptr)
+        return false;
+    const auto& r = references[size_t (index)];
+    out.name = r->name.isNotEmpty() ? r->name : juce::File (r->path).getFileName();
+    out.gainDb = r->gainDb;
+    out.levelDb = r->levelDb;
+    out.integratedLufsDb = r->integratedLufsDb;
+    out.crestDb = r->crestDb;
+    out.stereoWidth = r->stereoWidth;
+    out.correlation = r->correlation;
+    out.peakDb = r->peakDb;
+    return true;
+}
+
 void SpectrumProcessor::selectNextReference (int direction)
 {
     const juce::ScopedLock lock (refsLock);

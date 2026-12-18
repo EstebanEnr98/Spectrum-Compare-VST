@@ -34,6 +34,9 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.4 (2026-12-16)** — Tabla de fingerprints por ranura (crest, ancho estéreo,
+  correlación L/R, pico y LUFS integrado) en el menú del engranaje. Historial de
+  LUFS de corto plazo (10 min, muestreo por segundo) en un panel del gráfico.
 - **0.3 (2026-12-16)** — Curva Delta (A-B) en el gráfico (naranja = mezcla arriba,
   azul = abajo, 0 dB al centro). Promedio de slots: la curva B pasa a ser la media
   de las referencias cargadas. Columna "EQ" en la tabla por bandas con la

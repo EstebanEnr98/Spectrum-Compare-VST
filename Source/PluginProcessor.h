@@ -145,6 +145,20 @@ public:
     // Cached whole-file spectrum of one slot (used to average references).
     bool referenceSpectrumSnapshot (int index, std::array<float, bins>& outSpectrum,
                                     double& outSampleRate, float& outGainDb) const;
+
+    // Cached fingerprint summary of one slot (table view).
+    struct ReferenceFingerprint
+    {
+        juce::String name;
+        float gainDb = 0.0f;
+        float levelDb = -120.0f;
+        float integratedLufsDb = -120.0f;
+        float crestDb = 0.0f;
+        float stereoWidth = 0.0f;
+        float correlation = 1.0f;
+        float peakDb = -120.0f;
+    };
+    bool referenceFingerprint (int index, ReferenceFingerprint& out) const;
     // True when at least one slot holds a decoded reference (holes do not count).
     bool hasLoadedReference() const;
     juce::String referenceName (int index) const;
