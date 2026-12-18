@@ -634,7 +634,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.2";
+    static constexpr const char* kReleaseVersion = "0.3";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 118;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -696,6 +696,9 @@ private:
     float rangeDb() const;
     float releaseDb() const;
     int numBands() const;
+    void getDisplayBands (std::vector<float>& centres, std::vector<float>& lows,
+                          std::vector<float>& highs) const;
+    std::vector<float> computeAverageReferenceBands ();
 
     // UI state
     void updateVisibility();
@@ -707,6 +710,11 @@ private:
     void setGraphLinkEnabled (bool shouldLink);
     void refreshGraphVisibility();
     void setBandViewEnabled (bool shouldShow);
+    void setDeltaCurveEnabled (bool shouldShow);
+    void setReferenceAverageEnabled (bool shouldShow);
+    bool deltaCurveEnabled = false;
+    bool referenceAverageEnabled = false;
+    int avgRefRevision = -1;
     void setSoloBand (int index, bool enable);
 
     // Plot presentation: TDR Prism-style styles (bars / line / fill / half

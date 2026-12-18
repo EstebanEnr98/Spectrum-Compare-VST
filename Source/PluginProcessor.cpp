@@ -2128,6 +2128,19 @@ void SpectrumProcessor::selectReference (int index)
     refRevision.fetch_add (1);
 }
 
+bool SpectrumProcessor::referenceSpectrumSnapshot (int index, std::array<float, bins>& outSpectrum,
+                                                   double& outSampleRate, float& outGainDb) const
+{
+    const juce::ScopedLock lock (refsLock);
+    if (index < 0 || index >= int (references.size()) || references[size_t (index)] == nullptr)
+        return false;
+    const auto& r = references[size_t (index)];
+    outSpectrum = r->spectrum;
+    outSampleRate = r->sampleRate;
+    outGainDb = r->gainDb;
+    return true;
+}
+
 void SpectrumProcessor::selectNextReference (int direction)
 {
     const juce::ScopedLock lock (refsLock);

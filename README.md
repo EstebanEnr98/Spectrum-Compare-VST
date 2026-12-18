@@ -34,6 +34,10 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.3 (2026-12-16)** — Curva Delta (A-B) en el gráfico (naranja = mezcla arriba,
+  azul = abajo, 0 dB al centro). Promedio de slots: la curva B pasa a ser la media
+  de las referencias cargadas. Columna "EQ" en la tabla por bandas con la
+  corrección sugerida por rango (+/-6 dB máximo).
 - **0.2 (2026-12-16)** — Pincel en la esquina derecha del gráfico (cede el lugar a la
   vista por bandas). Al escuchar A la mezcla se dibuja sobre la referencia y al
   escuchar B al revés. Menú de Configuración: caja "Acerca de" y exportar PNG/CSV

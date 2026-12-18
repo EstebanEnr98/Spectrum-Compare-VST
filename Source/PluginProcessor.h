@@ -141,6 +141,10 @@ public:
     bool removeReference (int index);
     void clearReferences();
     int referenceCount() const;
+
+    // Cached whole-file spectrum of one slot (used to average references).
+    bool referenceSpectrumSnapshot (int index, std::array<float, bins>& outSpectrum,
+                                    double& outSampleRate, float& outGainDb) const;
     // True when at least one slot holds a decoded reference (holes do not count).
     bool hasLoadedReference() const;
     juce::String referenceName (int index) const;

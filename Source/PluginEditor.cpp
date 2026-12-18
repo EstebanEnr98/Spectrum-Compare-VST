@@ -733,6 +733,9 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     overlayButton.onClick = [this] { setGraphLinkEnabled (! graphLinkEnabled); };
     overlayButton.onRightClick = [this] { showGraphColourMenu(); };
 
+    deltaCurveEnabled = bool (processor.getUiSetting ("deltaCurveEnabled", false));
+    referenceAverageEnabled = bool (processor.getUiSetting ("referenceAverageEnabled", false));
+
     editMode = bool (processor.getUiSetting ("presetEditMode", false));
     editButton.setClickingTogglesState (true);
     editButton.setToggleState (editMode, juce::dontSendNotification);
@@ -1652,6 +1655,8 @@ void SpectrumEditor::showSettingsMenu()
     // Band view toggle lives at the root of the front menu, not in a submenu.
     menu.addItem (14001, scUtf8 ("Vista por bandas (mezcla / ref / delta)"),
                   true, bandViewEnabled);
+    menu.addItem (15004, scUtf8 ("Curva Delta (A-B)"), true, deltaCurveEnabled);
+    menu.addItem (15005, scUtf8 ("Promedio de slots cargados"), true, referenceAverageEnabled);
 
     menu.addSeparator();
     menu.addItem (13001, scUtf8 ("Estado de medición"));
@@ -1671,6 +1676,17 @@ void SpectrumEditor::showSettingsMenu()
         if (choice == 14001)
         {
             safe->setBandViewEnabled (! safe->bandViewEnabled);
+            return;
+        }
+
+        if (choice == 15004)
+        {
+            safe->setDeltaCurveEnabled (! safe->deltaCurveEnabled);
+            return;
+        }
+        if (choice == 15005)
+        {
+            safe->setReferenceAverageEnabled (! safe->referenceAverageEnabled);
             return;
         }
 
@@ -1834,6 +1850,30 @@ void SpectrumEditor::setBandViewEnabled (bool shouldShow)
                                ? "Vista por bandas: mezcla / referencia / delta"
                                : "Vista por bandas activada; carga una referencia para ver B y el delta")
                         : "Vista por bandas desactivada",
+                    juce::dontSendNotification);
+    repaint();
+}
+
+void SpectrumEditor::setDeltaCurveEnabled (bool shouldShow)
+{
+    deltaCurveEnabled = shouldShow;
+    processor.setUiSetting ("deltaCurveEnabled", deltaCurveEnabled);
+    status.setText (deltaCurveEnabled ? "Curva Delta (A-B) activada"
+                                      : "Curva Delta (A-B) desactivada",
+                    juce::dontSendNotification);
+    repaint();
+}
+
+void SpectrumEditor::setReferenceAverageEnabled (bool shouldShow)
+{
+    referenceAverageEnabled = shouldShow;
+    processor.setUiSetting ("referenceAverageEnabled", referenceAverageEnabled);
+    avgRefRevision = -1;  // force a fresh average on the next analysis tick
+    status.setText (referenceAverageEnabled
+                        ? (processor.referenceCount() > 1
+                               ? "Promedio de slots: curva B = media de las referencias cargadas"
+                               : "Promedio de slots: carga al menos dos referencias")
+                        : "Promedio de slots desactivado",
                     juce::dontSendNotification);
     repaint();
 }
@@ -2789,6 +2829,42 @@ void SpectrumEditor::paint (juce::Graphics& g)
     if (processor.audition.load())
         drawReferenceOverlay();
 
+    // Delta curve (A-B): 0 dB sits in the middle of the graph and the half
+    // height maps half the visible range. Orange = mix above reference.
+    if (deltaCurveEnabled && mixGraphEnabled && referenceGraphEnabled
+        && processor.hasLoadedReference())
+    {
+        std::vector<float> dCentres, dLows, dHighs;
+        getDisplayBands (dCentres, dLows, dHighs);
+        const int dn = int (dCentres.size());
+        if (dn > 1)
+        {
+            g.saveState();
+            g.reduceClipRegion (graph.toNearestInt());
+
+            const float midY = graph.getCentreY();
+            const float pxPerDb = (graph.getHeight() * 0.5f)
+                                / juce::jmax (1.0f, rangeDb() * 0.5f);
+
+            g.setColour (juce::Colours::white.withAlpha (0.25f));
+            g.drawHorizontalLine (int (std::round (midY)), graph.getX(), graph.getRight());
+
+            for (int i = 0; i + 1 < dn; ++i)
+            {
+                const float d0 = bandSmoothed[size_t (i)] - referenceBandSmoothed[size_t (i)];
+                const float d1 = bandSmoothed[size_t (i + 1)] - referenceBandSmoothed[size_t (i + 1)];
+                if (d0 <= -100.0f || d1 <= -100.0f)
+                    continue;
+                const float x0 = xForHz (dCentres[size_t (i)]);
+                const float x1 = xForHz (dCentres[size_t (i + 1)]);
+                g.setColour ((d0 + d1) * 0.5f >= 0.0f ? juce::Colour (0xffe8a52e)
+                                                      : juce::Colour (0xff5aa9e6));
+                g.drawLine (x0, midY - d0 * pxPerDb, x1, midY - d1 * pxPerDb, 1.6f);
+            }
+            g.restoreState();
+        }
+    }
+
     // Band view: current mix vs reference vs delta per range. Off by default,
     // enabled from the front menu.
     if (bandViewEnabled && shouldUseRta()
@@ -2817,7 +2893,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
         };
 
         const int rowH = 19;
-        const int panelW = 306;
+        const int panelW = 374;
         const int panelH = rowH * kBandRangeCount + 34;
         const int panelX = juce::jmax (int (graph.getX()) + 8, int (graph.getRight()) - panelW - 10);
         const juce::Rectangle<int> panel (panelX, int (graph.getY()) + 8, panelW, panelH);
@@ -2826,7 +2902,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
         g.fillRoundedRectangle (panel.toFloat(), 6.0f);
         g.setColour (Colors::textDim);
         g.setFont (11.0f);
-        g.drawText ("Banda            A (mezcla)   B (ref)   Delta",
+        g.drawText ("Banda            A (mezcla)   B (ref)   Delta      EQ",
                     panel.reduced (10, 3).removeFromTop (18),
                     juce::Justification::centredLeft);
 
@@ -2865,6 +2941,19 @@ void SpectrumEditor::paint (juce::Graphics& g)
                             ? (delta >= 0.0f ? "+" : "") + juce::String (delta, 1)
                             : dash,
                         panel.getX() + 228, y, 68, rowH,
+                        juce::Justification::centredRight);
+
+            // Suggested EQ correction per range: bring A to B, clamped to
+            // +/-6 dB so the hint never asks for extreme moves.
+            const float suggestion = juce::jlimit (-6.0f, 6.0f, -delta);
+            const bool showSuggestion = hasMix && hasRef && std::abs (delta) > 0.5f;
+            g.setColour (! showSuggestion ? Colors::textDim
+                         : suggestion > 0.0f ? juce::Colour (0xffe8a52e)
+                                             : juce::Colour (0xff5aa9e6));
+            g.drawText (showSuggestion
+                            ? (suggestion >= 0.0f ? "+" : "") + juce::String (suggestion, 1)
+                            : dash,
+                        panel.getX() + 300, y, 64, rowH,
                         juce::Justification::centredRight);
         }
     }
@@ -3976,6 +4065,28 @@ void SpectrumEditor::timerCallback()
                     bandHeldUntil[i] = now + holdSec;
                 }
             }
+
+            // Reference average mode: with two or more slots loaded, the B
+            // curve becomes the power-mean of the cached slot spectra (trim
+            // applied), recomputed only when the slot list changes.
+            if (referenceAverageEnabled && processor.referenceCount() > 1)
+            {
+                const int rev = processor.referenceRevision();
+                if (rev != avgRefRevision)
+                {
+                    avgRefRevision = rev;
+                    const auto avg = computeAverageReferenceBands();
+                    const int an = std::min (512, int (avg.size()));
+                    for (int i = 0; i < an; ++i)
+                    {
+                        referenceBandSmoothed[i] = avg[size_t (i)];
+                        referenceBandPower[i] = avg[size_t (i)];
+                        referenceBandPeak[i] = avg[size_t (i)];
+                        referenceBandRmsCurve[i] = avg[size_t (i)];
+                    }
+                }
+            }
+
             if (infiniteTiming) ++infFrames;
             continue;
         }
@@ -6168,6 +6279,87 @@ void SpectrumEditor::exportGraphPng()
                                  : "Error al exportar el PNG",
                               juce::dontSendNotification);
     });
+}
+
+void SpectrumEditor::getDisplayBands (std::vector<float>& centres,
+                                      std::vector<float>& lows,
+                                      std::vector<float>& highs) const
+{
+    centres.clear(); lows.clear(); highs.clear();
+    if (shouldUseRta() && ! rtaLive.getBandCentersHz().empty())
+    {
+        const auto& rc = rtaLive.getBandCentersHz();
+        const int n = std::min (512, int (rc.size()));
+        centres.assign (rc.begin(), rc.begin() + n);
+        for (int i = 0; i < n; ++i)
+        {
+            const float c = centres[size_t (i)];
+            const float lo = i == 0 ? c / 1.12f : std::sqrt (centres[size_t (i - 1)] * c);
+            const float hi = i == n - 1 ? c * 1.12f : std::sqrt (c * centres[size_t (i + 1)]);
+            lows.push_back (lo);
+            highs.push_back (hi);
+        }
+        return;
+    }
+    int n = 0, first = 0;
+    float divisions = 0.0f;
+    getBandLayout (n, first, divisions);
+    n = juce::jlimit (1, 512, n);
+    for (int i = 0; i < n; ++i)
+    {
+        float low, high;
+        getBandEdges (i, n, first, divisions, low, high);
+        centres.push_back (std::sqrt (low * high));
+        lows.push_back (low);
+        highs.push_back (high);
+    }
+}
+
+std::vector<float> SpectrumEditor::computeAverageReferenceBands ()
+{
+    std::vector<float> centres, lows, highs;
+    getDisplayBands (centres, lows, highs);
+    if (centres.empty())
+        return {};
+
+    std::vector<double> powerSum (centres.size(), 0.0);
+    int refsUsed = 0;
+
+    for (int idx = 0; idx < processor.referenceCount(); ++idx)
+    {
+        std::array<float, SpectrumProcessor::bins> spec {};
+        double sr = 0.0;
+        float gain = 0.0f;
+        if (! processor.referenceSpectrumSnapshot (idx, spec, sr, gain) || sr <= 0.0)
+            continue;
+        ++refsUsed;
+        const double binHz = sr / double (SpectrumProcessor::size);
+
+        for (size_t b = 0; b < centres.size(); ++b)
+        {
+            int k0 = int (std::ceil (lows[b] / binHz));
+            int k1 = int (std::floor (highs[b] / binHz));
+            k0 = juce::jlimit (0, SpectrumProcessor::bins - 1, k0);
+            k1 = juce::jlimit (k0, SpectrumProcessor::bins - 1, k1);
+            double p = 0.0;
+            int c = 0;
+            for (int k = k0; k <= k1; ++k)
+            {
+                p += std::pow (10.0, double (spec[size_t (k)] + gain) / 10.0);
+                ++c;
+            }
+            if (c > 0)
+                powerSum[b] += p / double (c);
+        }
+    }
+
+    if (refsUsed == 0)
+        return {};
+
+    std::vector<float> out (centres.size(), -120.0f);
+    for (size_t b = 0; b < centres.size(); ++b)
+        out[b] = float (10.0 * std::log10 (powerSum[b] / double (refsUsed) + 1.0e-12));
+    return out;
 }
 
 void SpectrumEditor::exportGraphCsv()
