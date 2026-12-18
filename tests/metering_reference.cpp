@@ -30,6 +30,13 @@ int main(int argc, char** argv)
 
     const juce::File pluginFile(argc > 1 ? argv[1]
                                          : "C:\\Users\\locop\\Downloads\\SpectrumCompare\\Metering v6.vst3");
+    if (! pluginFile.existsAsFile())
+    {
+        std::printf ("SKIP: plugin de referencia no encontrado: %s\n",
+                     pluginFile.getFullPathName().toRawUTF8());
+        return 0;
+    }
+
     const double sr = argc > 2 ? std::atof(argv[2]) : 48000.0;
     const juce::File outPng(argc > 3 ? argv[3]
                                      : "C:\\Users\\locop\\Downloads\\SpectrumCompare\\build\\metering_reference_125hz.png");

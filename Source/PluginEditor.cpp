@@ -844,20 +844,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     refEditor.onClick = [this] { showReferencePane (! referencePaneOpen); };
 
     referenceSlots.onTogglePane = [this] { showReferencePane (! referencePaneOpen); };
-    referenceSlots.onSelectSlot = [this] (int index)
-    {
-        if (index == processor.activeReferenceIndex())
-        {
-            showReferencePane (! referencePaneOpen);
-            return;
-        }
-        rtaReference.reset();
-        processor.selectReference (index);
-        refs.setSelectedId (index + 1, juce::dontSendNotification);
-        referencePanel.refreshFromProcessor();
-        referenceSlots.refresh();
-        showReferencePane (true);
-    };
+    referenceSlots.onSelectSlot = [this] (int index) { activateReferenceSlot (index); };
     referenceSlots.onLoadSlot = [this] (int index) { chooseReferenceFile (index); };
     referenceSlots.onRemoveSlot = [this] (int index)
     {
@@ -1668,8 +1655,11 @@ void SpectrumEditor::showSettingsMenu()
 
     menu.addSeparator();
     menu.addItem (13001, scUtf8 ("Estado de medición"));
+    menu.addItem (15002, scUtf8 ("Exportar PNG"));
+    menu.addItem (15003, scUtf8 ("Exportar CSV"));
 
     menu.addSeparator();
+    menu.addItem (15001, scUtf8 ("Acerca de"));
     menu.addItem (9001, scUtf8 ("Versión ") + juce::String (kReleaseVersion), false);
 
     juce::Component::SafePointer<SpectrumEditor> safe (this);
@@ -1681,6 +1671,22 @@ void SpectrumEditor::showSettingsMenu()
         if (choice == 14001)
         {
             safe->setBandViewEnabled (! safe->bandViewEnabled);
+            return;
+        }
+
+        if (choice == 15001)
+        {
+            safe->showAboutBox();
+            return;
+        }
+        if (choice == 15002)
+        {
+            safe->exportGraphPng();
+            return;
+        }
+        if (choice == 15003)
+        {
+            safe->exportGraphCsv();
             return;
         }
 
@@ -1822,6 +1828,7 @@ void SpectrumEditor::setBandViewEnabled (bool shouldShow)
 {
     bandViewEnabled = shouldShow;
     processor.setUiSetting ("bandViewEnabled", bandViewEnabled);
+    resized();  // re-positions the brush around the band-view panel
     status.setText (bandViewEnabled
                         ? (processor.hasLoadedReference()
                                ? "Vista por bandas: mezcla / referencia / delta"
@@ -1889,9 +1896,11 @@ void SpectrumEditor::resized()
 
         graph = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (96).withTrimmedTop (65).withTrimmedBottom (38);
         graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
-        // The brush sits in the top-right corner of the plot, always visible
-        // and outside the gear/settings window.
-        brushButton.setBounds (int (graph.getRight()) - 36, int (graph.getY()) + 6, 30, 24);
+        // The brush sits in the top-right corner of the plot (top-left while
+        // the band-view panel is open), always visible and outside the gear
+        // settings window.
+        const int brushX = bandViewEnabled ? int (graph.getX()) + 6 : int (graph.getRight()) - 36;
+        brushButton.setBounds (brushX, int (graph.getY()) + 6, 30, 24);
         ab.setBounds (int (graph.getX() + 7), int (graph.getBottom() - 38), 88, 30);
         overlayButton.setBounds (int (graph.getX() + 101), int (graph.getBottom() - 36), 26, 26);
 
@@ -1934,7 +1943,8 @@ void SpectrumEditor::resized()
     referenceSlots.setBounds (all.removeFromBottom (32).reduced (25, 2));
     graph = all.toFloat().withTrimmedLeft (54).withTrimmedRight (96).withTrimmedTop (65).withTrimmedBottom (39);
     graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
-    brushButton.setBounds (int (graph.getRight()) - 36, int (graph.getY()) + 6, 30, 24);
+    const int brushX = bandViewEnabled ? int (graph.getX()) + 6 : int (graph.getRight()) - 36;
+    brushButton.setBounds (brushX, int (graph.getY()) + 6, 30, 24);
 
     auto row = bottom.reduced (25, 8);
     auto r1 = row.removeFromTop (30);
@@ -4633,6 +4643,25 @@ bool SpectrumEditor::keyPressed (const juce::KeyPress& k)
             return false;
 
     const auto mods = k.getModifiers();
+
+    // Alt + 1..8 activates a reference slot; the plain 1-0 digits stay
+    // reserved for band solo.
+    if (mods.isAltDown() && ! mods.isCommandDown() && ! mods.isCtrlDown())
+    {
+        const int slotCode = k.getKeyCode();
+        int slot = -1;
+        if (slotCode >= '1' && slotCode <= '8')
+            slot = slotCode - '1';
+        else if (slotCode >= juce::KeyPress::numberPad1 && slotCode <= juce::KeyPress::numberPad8)
+            slot = slotCode - juce::KeyPress::numberPad1;
+
+        if (slot >= 0)
+        {
+            activateReferenceSlot (slot);
+            return true;
+        }
+    }
+
     if (! mods.isCommandDown() && ! mods.isCtrlDown() && ! mods.isAltDown())
     {
         if (k.getKeyCode() == 'B')
@@ -6082,6 +6111,140 @@ void SpectrumEditor::chooseReferenceFile (int slotIndex)
 
         if (safe->loadReferenceFile (file, slotIndex))
             safe->openRangeChooser();
+    });
+}
+
+void SpectrumEditor::activateReferenceSlot (int index)
+{
+    if (index == processor.activeReferenceIndex())
+    {
+        showReferencePane (! referencePaneOpen);
+        return;
+    }
+    rtaReference.reset();
+    processor.selectReference (index);
+    refs.setSelectedId (index + 1, juce::dontSendNotification);
+    referencePanel.refreshFromProcessor();
+    referenceSlots.refresh();
+    showReferencePane (true);
+}
+
+void SpectrumEditor::showAboutBox()
+{
+    const juce::String text = "Ultimate Reference\nVersión " + juce::String (kReleaseVersion)
+        + "\n\nAnalizador de espectro A/B: compará tu mezcla con tus referencias en tiempo real."
+        + "\n\n© 2026 Independent Audio";
+    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                            "Acerca de", text);
+}
+
+void SpectrumEditor::exportGraphPng()
+{
+    const juce::Image img = createComponentSnapshot (getLocalBounds(), false, 1.0f);
+    chooser = std::make_unique<juce::FileChooser> (
+        "Guardar PNG",
+        juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+            .getChildFile ("Ultimate Reference "
+                           + juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S") + ".png"),
+        "*.png");
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [safe, img] (const juce::FileChooser& c)
+    {
+        if (! safe) return;
+        const auto file = c.getResult();
+        if (file == juce::File()) return;
+        juce::FileOutputStream out (file);
+        if (! out.openedOk())
+        {
+            safe->status.setText ("No se pudo escribir el PNG", juce::dontSendNotification);
+            return;
+        }
+        juce::PNGImageFormat fmt;
+        const bool ok = fmt.writeImageToStream (img, out);
+        out.flush();
+        safe->status.setText (ok ? "PNG exportado: " + file.getFileName()
+                                 : "Error al exportar el PNG",
+                              juce::dontSendNotification);
+    });
+}
+
+void SpectrumEditor::exportGraphCsv()
+{
+    std::vector<float> centres, mixRms, mixPeak, refRms, refPeak;
+    const bool hasRef = processor.hasLoadedReference();
+
+    if (shouldUseRta() && ! rtaLive.getBandCentersHz().empty())
+    {
+        const auto& rc = rtaLive.getBandCentersHz();
+        const int n = std::min (512, int (rc.size()));
+        centres.assign (rc.begin(), rc.begin() + n);
+        mixRms.assign (bandSmoothed.begin(), bandSmoothed.begin() + n);
+        mixPeak.assign (bandPeak.begin(), bandPeak.begin() + n);
+        refRms.assign (referenceBandSmoothed.begin(), referenceBandSmoothed.begin() + n);
+        refPeak.assign (referenceBandPeak.begin(), referenceBandPeak.begin() + n);
+    }
+    else
+    {
+        int n = 0, first = 0;
+        float divisions = 0.0f;
+        getBandLayout (n, first, divisions);
+        n = juce::jlimit (1, 512, n);
+        for (int i = 0; i < n; ++i)
+        {
+            float low, high;
+            getBandEdges (i, n, first, divisions, low, high);
+            centres.push_back (std::sqrt (low * high));
+            mixRms.push_back (bandSmoothed[size_t (i)]);
+            mixPeak.push_back (bandPeak[size_t (i)]);
+            refRms.push_back (referenceBandSmoothed[size_t (i)]);
+            refPeak.push_back (referenceBandPeak[size_t (i)]);
+        }
+    }
+
+    if (centres.empty())
+    {
+        status.setText ("Sin datos que exportar", juce::dontSendNotification);
+        return;
+    }
+
+    juce::String csv = "Hz,Mix_RMS_dB,Mix_Peak_dB,Ref_RMS_dB,Ref_Peak_dB,Delta_dB\n";
+    for (size_t i = 0; i < centres.size(); ++i)
+    {
+        const float mr = mixRms[i], mp = mixPeak[i];
+        const float rr = refRms[i], rp = refPeak[i];
+        const bool mixOk = mr > -100.0f;
+        const bool refOk = hasRef && rr > -100.0f;
+        csv << juce::String (centres[i], 2) << ','
+            << (mixOk ? juce::String (mr, 2) : juce::String()) << ','
+            << (mixOk && mp > -100.0f ? juce::String (mp, 2) : juce::String()) << ','
+            << (refOk ? juce::String (rr, 2) : juce::String()) << ','
+            << (refOk && rp > -100.0f ? juce::String (rp, 2) : juce::String()) << ','
+            << (mixOk && refOk ? juce::String (mr - rr, 2) : juce::String()) << '\n';
+    }
+
+    chooser = std::make_unique<juce::FileChooser> (
+        "Guardar CSV",
+        juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+            .getChildFile ("Ultimate Reference "
+                           + juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S") + ".csv"),
+        "*.csv");
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    const juce::String text = csv;
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [safe, text] (const juce::FileChooser& c)
+    {
+        if (! safe) return;
+        const auto file = c.getResult();
+        if (file == juce::File()) return;
+        if (! file.replaceWithText (text))
+        {
+            safe->status.setText ("No se pudo escribir el CSV", juce::dontSendNotification);
+            return;
+        }
+        safe->status.setText ("CSV exportado: " + file.getFileName(), juce::dontSendNotification);
     });
 }
 

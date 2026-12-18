@@ -34,6 +34,11 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.2 (2026-12-16)** — Pincel en la esquina derecha del gráfico (cede el lugar a la
+  vista por bandas). Al escuchar A la mezcla se dibuja sobre la referencia y al
+  escuchar B al revés. Menú de Configuración: caja "Acerca de" y exportar PNG/CSV
+  del análisis. Atajos Alt+1..8 para cargar slots de referencia. Tests:
+  ConfigDump actualizado y MeteringReference salta si falta el plugin externo.
 - **0.1 (2026-12-17)** — Versión visible en Configuración (al final del menú).
   Perfil Logic con el mismo motor y respuesta que T-Racks (solo cambian colores
   y números del eje X). Pincel: icono nuevo, ubicado sobre el gráfico, menú

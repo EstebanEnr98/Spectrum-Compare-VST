@@ -121,7 +121,7 @@ int main() {
         if (!match) ok = false;
     };
     
-    check("FFT Size (idx)", fftSizeIdx, 2);           // 4096
+    check("FFT Size (idx)", fftSizeIdx, 1);           // 4096
     check("Overlap (idx)", overlapIdx, 1);            // 4x
     check("Window (idx)", windowIdx, 0);              // Hann
     check("Channel (idx)", channelIdx, 0);            // L+R

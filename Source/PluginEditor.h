@@ -634,7 +634,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.1";
+    static constexpr const char* kReleaseVersion = "0.2";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 118;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -826,6 +826,10 @@ public:
 
     void setBrushEnabled (bool);
     void showBrushMenu (const juce::Point<int>& screenPos);
+    void showAboutBox();
+    void exportGraphPng();
+    void exportGraphCsv();
+    void activateReferenceSlot (int index);
     void beginStroke (juce::Point<float> pos, bool forceLine);
     void extendStroke (juce::Point<float> pos);
     void endStroke();
