@@ -1889,9 +1889,9 @@ void SpectrumEditor::resized()
 
         graph = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (96).withTrimmedTop (65).withTrimmedBottom (38);
         graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
-        // The brush lives just above the plot, always visible and outside the
-        // gear/settings window.
-        brushButton.setBounds (int (graph.getX()) + 6, int (graph.getY()) + 6, 30, 24);
+        // The brush sits in the top-right corner of the plot, always visible
+        // and outside the gear/settings window.
+        brushButton.setBounds (int (graph.getRight()) - 36, int (graph.getY()) + 6, 30, 24);
         ab.setBounds (int (graph.getX() + 7), int (graph.getBottom() - 38), 88, 30);
         overlayButton.setBounds (int (graph.getX() + 101), int (graph.getBottom() - 36), 26, 26);
 
@@ -1934,7 +1934,7 @@ void SpectrumEditor::resized()
     referenceSlots.setBounds (all.removeFromBottom (32).reduced (25, 2));
     graph = all.toFloat().withTrimmedLeft (54).withTrimmedRight (96).withTrimmedTop (65).withTrimmedBottom (39);
     graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
-    brushButton.setBounds (int (graph.getX()) + 6, int (graph.getY()) + 6, 30, 24);
+    brushButton.setBounds (int (graph.getRight()) - 36, int (graph.getY()) + 6, 30, 24);
 
     auto row = bottom.reduced (25, 8);
     auto r1 = row.removeFromTop (30);
@@ -2298,7 +2298,11 @@ void SpectrumEditor::paint (juce::Graphics& g)
     juce::Colour sepGradBot = isTRacks ? Colors::trSepGradBot : Colors::logicSepGradBot;
 
     // Mix trace (A). Hidden independently from the reference overlay so the
-    // user can look at one graph at a time.
+    // user can look at one graph at a time. Drawn through a callable so the
+    // order can be swapped with the reference overlay: whichever source is
+    // being monitored (A: mix, B: reference) sits on top in the overlap.
+    auto drawMixTrace = [&]
+    {
     if (mixGraphEnabled)
     {
     if (shouldUseRta())
@@ -2539,7 +2543,10 @@ void SpectrumEditor::paint (juce::Graphics& g)
         }
     }
     }
+    };
 
+    auto drawGridOverlay = [&]
+    {
     // Grid overlay on bars (RTA mode)
     if (shouldUseRta() && !meteringBars.empty())
     {
@@ -2568,10 +2575,13 @@ void SpectrumEditor::paint (juce::Graphics& g)
             }
         }
     }
+    };
 
     // Reference overlay: the same RtaBank engine as the mix, drawn as bars so
     // A and B can be compared band by band with identical geometry/ballistics.
     const bool showReference = referenceGraphEnabled && processor.hasLoadedReference();
+    auto drawReferenceOverlay = [&]
+    {
     if (showReference)
     {
         const float floorDb = topDb() - rangeDb();
@@ -2758,6 +2768,16 @@ void SpectrumEditor::paint (juce::Graphics& g)
             }
         }
     }
+    };
+
+    // The monitored source wins the overlap: A (mix) is stroked over the
+    // reference, B (reference) over the mix.
+    if (! processor.audition.load())
+        drawReferenceOverlay();
+    drawMixTrace();
+    drawGridOverlay();
+    if (processor.audition.load())
+        drawReferenceOverlay();
 
     // Band view: current mix vs reference vs delta per range. Off by default,
     // enabled from the front menu.
