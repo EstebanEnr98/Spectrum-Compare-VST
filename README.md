@@ -34,6 +34,10 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.6 (2026-12-18)** — La ventana de Ajustes muestra la version en el titulo
+  (v0.6) para confirmar que build esta cargado; la version tambien sigue en la
+  ultima entrada del menu del engranaje y en la caja "Acerca de".
+
 - **0.5 (2026-12-18)** — Suite de tests automatizada con baseline: los 12 tests
   se comparan contra un valor esperado y el runner levanta su propia ventana de
   prueba (Xvfb + window manager) para que el diálogo de presets corra igual que

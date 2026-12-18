@@ -6191,7 +6191,7 @@ class SettingsWindow : public juce::DocumentWindow
 {
 public:
     SettingsWindow (SpectrumEditor& o, MeteringSettingsPanel& panel)
-        : DocumentWindow ("Ajustes de Ultimate Reference",
+        : DocumentWindow ("Ajustes de Ultimate Reference  v" + juce::String (SpectrumEditor::kReleaseVersion),
                           juce::Colour (0xff1f1e1e),
                           DocumentWindow::closeButton),
           owner (o)
