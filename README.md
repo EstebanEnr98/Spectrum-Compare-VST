@@ -34,6 +34,16 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.10 (2026-12-18)** — Menu de presets simplificado: sin el submenú
+  "Canciones" y sin el prefijo "Género:" en las carpetas (cada género queda
+  directo con sus canciones). Las canciones integradas se exportan ahora a
+  las carpetas de género de la raíz de Presets, junto a las personales (el
+  plugin las distingue por su marca interna y una migración mueve los
+  archivos de la carpeta antigua "Canciones integradas"). Además, la línea
+  guía de cada burbuja abarca solo el ancho de la burbuja (con un pequeño
+  margen) y se dibuja exactamente en su borde superior, en vez de cruzar
+  todo el gráfico.
+
 - **0.9 (2026-12-18)** — Boton Delta (triangulo) al lado del A/B: clic
   activa o apaga la curva delta; clic derecho abre el menu para cambiar la
   vista (franja aparte / solo delta). Las letras del switch A/B se pintan

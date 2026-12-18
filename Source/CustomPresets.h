@@ -16,8 +16,10 @@
 // preset file. Existing UserPresets.xml libraries are migrated once on first
 // load (the legacy XML is kept untouched as a backup).
 //
-// The reserved sub-folder "Canciones integradas" holds the built-in song
-// presets exported by the editor; it is never scanned as user presets.
+// Built-in song presets exported by the editor live in the same root genre
+// folders and carry a "builtin" / "builtinIndex" mark, which the scanner
+// skips (they are listed under their own section in the editor menu). The
+// legacy reserved sub-folder "Canciones integradas" is still skipped.
 class CustomPresets {
 public:
     static constexpr const char* presetExtension = ".scpreset";
@@ -454,6 +456,8 @@ private:
             auto v = juce::ValueTree::fromXml (*xml);
             if (! v.isValid() || ! v.hasType ("UserPreset"))
                 continue;
+            if (bool (v.getProperty ("builtin", false)) || v.hasProperty ("builtinIndex"))
+                continue;   // built-in song: listed in its own menu section
 
             auto name = v.getProperty ("name").toString().trim();
             if (name.isEmpty())

@@ -642,7 +642,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.9";
+    static constexpr const char* kReleaseVersion = "0.10";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 118;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -793,7 +793,7 @@ public:
     // pointing at the same entry by name.
     void syncCustomPresetsFromDisk();
     // Built-in songs are also exported as .scpreset files under
-    // Presets\Canciones integradas\<Genero>\ so every preset (personal and
+    // Presets\<Genero>\ so every preset (personal and
     // built-in) can be browsed, copied or reorganised from Explorer. Moving a
     // built-in file to another genre folder re-categorises the song too.
     juce::File builtinPresetsFolder() const;

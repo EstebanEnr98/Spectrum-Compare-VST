@@ -10,6 +10,23 @@
 #include <cmath>
 #include <iostream>
 
+// Counts the personal .scpreset files in a genre folder. Built-in songs are
+// exported into the same root genre folders now, so raw file counts would
+// mix both kinds.
+static int countPersonalPresets (const juce::File& dir)
+{
+    int n = 0;
+    for (const auto& f : dir.findChildFiles (juce::File::findFiles, false, "*.scpreset"))
+    {
+        auto xml = juce::XmlDocument::parse (f);
+        auto v = xml != nullptr ? juce::ValueTree::fromXml (*xml) : juce::ValueTree();
+        if (v.isValid() && v.hasType ("UserPreset")
+            && ! bool (v.getProperty ("builtin", false)) && ! v.hasProperty ("builtinIndex"))
+            ++n;
+    }
+    return n;
+}
+
 // Regression for the library folders, favourites, metadata, editable bubbles
 // and the bar-count selector reaching the RTA bank.
 int main()
@@ -180,7 +197,7 @@ int main()
         // genre sub-folder.
         const auto techDir = presetsFolder.getChildFile ("Techno");
         assert (techDir.isDirectory());
-        assert (techDir.findChildFiles (juce::File::findFiles, false, "*.scpreset").size() == 1);
+        assert (countPersonalPresets (techDir) == 1);
     }
 
     // Saved presets are read-only until Edit mode is enabled.
@@ -195,23 +212,25 @@ int main()
         assert (sp.genre.isNotEmpty());
 
     // Built-in songs are also exported as .scpreset files under
-    // Presets\Canciones integradas\<Genero>\, one per song, with their marks
-    // as bubbles; the personal-preset scanner ignores that reserved folder.
+    // Presets\<Genero>\, one per song, with their marks as bubbles; the
+    // personal-preset scanner skips them by their builtinIndex mark.
     {
-        const auto builtinRoot = presetsFolder.getChildFile ("Canciones integradas");
-        assert (builtinRoot.isDirectory());
+        const auto builtinRoot = presetsFolder;
         int builtinFileCount = 0;
         bool foundFirst = false;
         for (const auto& sub : builtinRoot.findChildFiles (juce::File::findDirectories, false))
         {
+            if (CustomPresets::isReservedFolderName (sub.getFileName()))
+                continue;
             const auto files = sub.findChildFiles (juce::File::findFiles, false, "*.scpreset");
-            builtinFileCount += files.size();
             for (const auto& f : files)
             {
                 auto xml = juce::XmlDocument::parse (f);
                 assert (xml != nullptr && xml->hasTagName ("UserPreset"));
                 auto v = juce::ValueTree::fromXml (*xml);
-                assert (bool (v.getProperty ("builtin", false)));
+                if (! bool (v.getProperty ("builtin", false)) && ! v.hasProperty ("builtinIndex"))
+                    continue;   // personal preset sharing the genre folder
+                ++builtinFileCount;
                 const int idx = int (v.getProperty ("builtinIndex", -1));
                 assert (juce::isPositiveAndBelow (idx, int (e->songPresets.size())));
                 assert (sub.getFileName()
@@ -406,10 +425,8 @@ int main()
     {
         // Correcting the genre moves the preset file to the new genre folder.
         assert (presetsFolder.getChildFile ("House").isDirectory());
-        assert (presetsFolder.getChildFile ("House")
-                    .findChildFiles (juce::File::findFiles, false, "*.scpreset").size() == 1);
-        assert (presetsFolder.getChildFile ("Techno")
-                    .findChildFiles (juce::File::findFiles, false, "*.scpreset").isEmpty());
+        assert (countPersonalPresets (presetsFolder.getChildFile ("House")) == 1);
+        assert (countPersonalPresets (presetsFolder.getChildFile ("Techno")) == 0);
     }
 
     // "Cantidad de barras" must rebuild the RTA grid (31 / 63 / 127).
@@ -597,7 +614,7 @@ int main()
     // genre folder recategorises the song and updates the selector/menu, and
     // editing the genre from the plugin moves the exported file too.
     {
-        const auto builtinRoot = presetsFolder.getChildFile ("Canciones integradas");
+        const auto builtinRoot = presetsFolder;
         juce::File firstFile;
         for (const auto& sub : builtinRoot.findChildFiles (juce::File::findDirectories, false))
             for (const auto& f : sub.findChildFiles (juce::File::findFiles, false, "*.scpreset"))

@@ -675,7 +675,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     customLibraryReady = libraryResult.wasOk();
     if (!customLibraryReady) reportPresetResult (libraryResult);
     refreshCustomPresets (1);
-    // Export the built-in songs to Presets\Canciones integradas\<Genero>\ so
+    // Export the built-in songs to Presets\<Genero>\ (root genre folders) so
     // every preset (personal and built-in) is browsable from Explorer.
     syncBuiltinPresetFiles();
 
@@ -3288,10 +3288,11 @@ void SpectrumEditor::paint (juce::Graphics& g)
 
             // More transparent than before so the curve stays readable behind the
             // labels; the border keeps the bubble identifiable.
-            // Guide line across the plot through the bubble centre, the same
-            // visual aid the reference bubbles have; drawn under the label.
+            // Short guide line sitting exactly on the top edge of the bubble and
+            // spanning only its frequency range plus a small margin, so it reads
+            // as the bubble's own marker instead of a full-width ruler.
             g.setColour (base.withAlpha (0.45f));
-            g.drawLine (graph.getX(), r.getCentreY(), graph.getRight(), r.getCentreY(), 1.3f);
+            g.drawLine (r.getX() - 8.0f, r.getY(), r.getRight() + 8.0f, r.getY(), 1.3f);
             g.setColour (base.withAlpha (0.52f));
             g.fillRoundedRectangle (r, 8.0f);
             g.setColour (base.withAlpha (0.78f));
@@ -5280,7 +5281,7 @@ void SpectrumEditor::refreshCustomPresets (int selection)
 
 void SpectrumEditor::syncCustomPresetsFromDisk()
 {
-    // Built-in songs live in Presets\Canciones integradas and can be moved
+    // Built-in songs live in Presets\<Genero> and can be moved
     // between genre folders from Explorer just like personal presets.
     syncBuiltinPresetFiles();
 
@@ -5385,7 +5386,9 @@ namespace
 
 juce::File SpectrumEditor::builtinPresetsFolder() const
 {
-    return customPresets.getBuiltinFolder();
+    // Built-ins are exported into the root genre folders next to the
+    // personal presets; the builtinIndex mark tells them apart.
+    return customPresets.getFolder();
 }
 
 juce::ValueTree SpectrumEditor::makeBuiltinPresetFile (const SongPreset& song, int index,
@@ -5452,6 +5455,36 @@ void SpectrumEditor::syncBuiltinPresetFiles (bool forceRescan)
 
     const auto root = builtinPresetsFolder();
     root.createDirectory();
+
+    // One-time migration: older builds exported the built-ins into the
+    // reserved Presets\Canciones integradas folder. They now live in the root
+    // genre folders, so move any leftovers and drop the empty reserved tree.
+    // Files the user put there by hand (not built-in marked) stay untouched.
+    const auto legacy = customPresets.getBuiltinFolder();
+    if (legacy.isDirectory())
+    {
+        const auto leftovers = legacy.findChildFiles (juce::File::findFiles, true,
+                                                      juce::String ("*") + CustomPresets::presetExtension);
+        for (const auto& f : leftovers)
+        {
+            auto xml = juce::XmlDocument::parse (f);
+            auto v = xml != nullptr ? juce::ValueTree::fromXml (*xml) : juce::ValueTree();
+            if (! v.isValid() || ! v.hasType ("UserPreset")
+                || (! bool (v.getProperty ("builtin", false)) && ! v.hasProperty ("builtinIndex")))
+                continue;
+            const auto parent = f.getParentDirectory();
+            const auto destDir = (parent == legacy) ? root : root.getChildFile (parent.getFileName());
+            if (destDir.createDirectory().failed())
+                continue;
+            auto target = destDir.getChildFile (f.getFileName());
+            if (target.existsAsFile())
+                target = uniquePresetFile (destDir, f.getFileNameWithoutExtension());
+            f.moveFileTo (target);
+        }
+        if (legacy.findChildFiles (juce::File::findFiles, true,
+                                   juce::String ("*") + CustomPresets::presetExtension).isEmpty())
+            legacy.deleteRecursively();
+    }
 
     const auto sig = computeFolderSignature (root, CustomPresets::presetExtension);
     if (! forceRescan && sig == builtinPresetSignature)
@@ -5547,10 +5580,10 @@ void SpectrumEditor::syncBuiltinPresetFiles (bool forceRescan)
         "  Presets\\<Genero>\\Mi preset.scpreset  -> genero \"<Genero>\"\n"
         "Mover el archivo a otra carpeta de genero lo recategoriza automaticamente\n"
         "(tanto presets personales como canciones integradas).\n\n"
-        "Las carpetas de genero de la raiz de Presets son tus presets personales.\n"
-        "La carpeta \"Canciones integradas\" contiene los presets de canciones que\n"
-        "vienen con el plugin, tambien organizados por genero; se pueden abrir,\n"
-        "copiar o mover igual que los personales.\n\n"
+        "Las carpetas de genero de la raiz de Presets mezclan tus presets\n"
+        "personales y las canciones integradas; el plugin los muestra cada cosa\n"
+        "en su seccion del menu. Las integradas se reconocen solas y puedes\n"
+        "abrir, copiar o mover los archivos igual que los personales.\n\n"
         "Referencias Reffrey: los archivos integrados guardan los niveles originales\n"
         "transcritos de las capturas. El plugin los adapta solo al dibujarlos en la\n"
         "escala del RTA de Ultimate Reference (compensacion de pendiente anclada en\n"
@@ -5697,7 +5730,6 @@ void SpectrumEditor::buildPresetFolderMenu (juce::PopupMenu& menu)
         if (customPresets.size() > 0)
             menu.addSeparator();
         menu.addSectionHeader (scUtf8 ("Canciones integradas"));
-        juce::PopupMenu songsMenu;
         juce::StringArray songGenres, songKeys;
 
         for (int i = 0; i < int (songPresets.size()); ++i)
@@ -5726,10 +5758,9 @@ void SpectrumEditor::buildPresetFolderMenu (juce::PopupMenu& menu)
                 if (g.toLowerCase() == songKeys[gi])
                     addEntry (folder, i + 2, songPresets[size_t (i)].name, false);
             }
-            songsMenu.addSubMenu (scUtf8 ("Género") + ": " + songGenres[gi], folder);
+            menu.addSubMenu (songGenres[gi], folder);
         }
 
-        menu.addSubMenu ("Canciones", songsMenu);
     }
 
     juce::StringArray genres, genreKeys;
@@ -5751,7 +5782,7 @@ void SpectrumEditor::buildPresetFolderMenu (juce::PopupMenu& menu)
             if (customPresets.genreAt (i).toLowerCase() == genreKeys[gi])
                 addEntry (folder, 10000 + i, customPresets.get (i)["name"].toString(),
                           customPresets.isFavoriteAt (i));
-        menu.addSubMenu (scUtf8 ("Género") + ": " + genres[gi], folder);
+        menu.addSubMenu (genres[gi], folder);
     }
 
     menu.addSeparator();
