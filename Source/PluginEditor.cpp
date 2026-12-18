@@ -781,12 +781,12 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     monoButton.onClick = [channelSelector] { channelSelector->setSelectedId (1, juce::sendNotificationSync); };
     sideButton.onClick = [channelSelector] { channelSelector->setSelectedId (5, juce::sendNotificationSync); };
 
-    // Gear button: MeteringClone's full settings view (floating window). The
-    // compact popup remains only as an offscreen/no-peer fallback.
+    // Gear button: full popup menu (feature toggles, exports, About, version)
+    // plus an entry that opens the floating settings window, so every feature
+    // stays reachable in hosts where the plugin has a peer.
     settings.onClick = [this]
     {
-        if (getPeer() == nullptr) showSettingsMenu();
-        else showSettings (! settingsVisible);
+        showSettingsMenu();
     };
     channel.onChange = [this]
     {
@@ -1632,6 +1632,7 @@ void SpectrumEditor::setPresetAdaptation (int id)
 void SpectrumEditor::showSettingsMenu()
 {
     juce::PopupMenu menu;
+    menu.addItem (30001, scUtf8 ("Ajustes de Ultimate Reference"));
 
     auto addOptions = [&menu] (const juce::String& title, juce::ComboBox& box, int group)
     {
@@ -1723,6 +1724,11 @@ void SpectrumEditor::showSettingsMenu()
         if (choice == 15003)
         {
             safe->exportGraphCsv();
+            return;
+        }
+        if (choice == 30001)
+        {
+            safe->showSettings (true);
             return;
         }
 

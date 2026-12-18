@@ -34,6 +34,13 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.7 (2026-12-18)** — El boton del engranaje abre el menu completo con
+  todas las funciones (Acerca de, Curva Delta, Promedio, Historial LUFS,
+  Tabla de fingerprints, Exportar PNG/CSV, Version) mas una entrada
+  "Ajustes de Ultimate Reference" que abre la ventana flotante de ajustes.
+  Antes el menu solo aparecia en hosts sin ventana y las funciones eran
+  inalcanzables.
+
 - **0.6 (2026-12-18)** — La ventana de Ajustes muestra la version en el titulo
   (v0.6) para confirmar que build esta cargado; la version tambien sigue en la
   ultima entrada del menu del engranaje y en la caja "Acerca de".
