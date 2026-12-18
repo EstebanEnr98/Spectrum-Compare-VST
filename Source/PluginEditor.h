@@ -634,7 +634,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.4";
+    static constexpr const char* kReleaseVersion = "0.5";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 118;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -698,6 +698,9 @@ private:
     int numBands() const;
     void getDisplayBands (std::vector<float>& centres, std::vector<float>& lows,
                           std::vector<float>& highs) const;
+    void displayCurveInto (std::vector<float>& out, const float* src, int n,
+                           const std::vector<float>& centres) const;
+    std::vector<float> dispCurveScratchRms, dispCurveScratchPeak;
     std::vector<float> computeAverageReferenceBands ();
 
     // UI state

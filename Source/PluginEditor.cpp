@@ -1267,17 +1267,17 @@ int SpectrumEditor::plotStyleId() const
     return juce::jlimit (1, 5, plotStyle.getSelectedId());
 }
 
-std::vector<float> SpectrumEditor::displayCurve (const float* src, int n,
-                                                 const std::vector<float>& centres) const
+void SpectrumEditor::displayCurveInto (std::vector<float>& out, const float* src, int n,
+                                       const std::vector<float>& centres) const
 {
-    std::vector<float> out (size_t (juce::jmax (0, n)), -120.0f);
-    if (n <= 0 || src == nullptr) return out;
+    out.assign (size_t (juce::jmax (0, n)), -120.0f);
+    if (n <= 0 || src == nullptr) return;
 
     const int sm = smoothing.getSelectedId();
     if (sm <= 1 || int (centres.size()) < n)
     {
         for (int i = 0; i < n; ++i) out[size_t (i)] = src[i];
-        return out;
+        return;
     }
 
     // Fixed fractional-octave widths, or an ERB (human auditory filter) kernel.
@@ -1320,6 +1320,13 @@ std::vector<float> SpectrumEditor::displayCurve (const float* src, int n,
             ? float (10.0 * std::log10 (powerSum / weightSum + 1.0e-12))
             : src[i];
     }
+}
+
+std::vector<float> SpectrumEditor::displayCurve (const float* src, int n,
+                                                 const std::vector<float>& centres) const
+{
+    std::vector<float> out;
+    displayCurveInto (out, src, n, centres);
     return out;
 }
 
@@ -2442,8 +2449,10 @@ void SpectrumEditor::paint (juce::Graphics& g)
 
         // Detection and spectral smoothing are applied to the display copies;
         // the engine state and the band table keep their own values.
-        std::vector<float> rmsCurve = displayCurve (bandRmsCurve.data(), n, centres);
-        std::vector<float> peakCurve = displayCurve (bandPeak.data(), n, centres);
+        displayCurveInto (dispCurveScratchRms, bandRmsCurve.data(), n, centres);
+        displayCurveInto (dispCurveScratchPeak, bandPeak.data(), n, centres);
+        std::vector<float>& rmsCurve = dispCurveScratchRms;
+        std::vector<float>& peakCurve = dispCurveScratchPeak;
         dimOutsideSolo (rmsCurve, centres);
         dimOutsideSolo (peakCurve, centres);
 
@@ -2472,13 +2481,21 @@ void SpectrumEditor::paint (juce::Graphics& g)
                 const juce::Rectangle<int> barI (slotL + 1, topY, wI, std::max (0, bottomY - topY));
                 if (barI.getHeight() > 0)
                 {
-                    g.saveState();
-                    g.reduceClipRegion (barI);
+                    // The block clip already covers the graph; only bars that
+                    // poke above it need their own clip (identical pixels,
+                    // far fewer save/restore pairs per frame).
+                    const bool overRange = barI.getY() < int (std::ceil (graph.getY()));
+                    if (overRange)
+                    {
+                        g.saveState();
+                        g.reduceClipRegion (barI);
+                    }
                     g.setGradientFill (juce::ColourGradient (barGradTop, 0.0f, float (topY), barGradBot, 0.0f, graph.getBottom(), false));
                     g.fillRect (barI);
                     g.setColour (barEdge);
                     g.fillRect (barI.getX(), topY, barI.getWidth(), 1);
-                    g.restoreState();
+                    if (overRange)
+                        g.restoreState();
                 }
 
                 if (!meteringBars.empty())
@@ -2486,11 +2503,16 @@ void SpectrumEditor::paint (juce::Graphics& g)
                     const int sepY = std::max (topY, int (meteringBars.back().getY()));
                     if (sepY < bottomY)
                     {
-                        g.saveState();
-                        g.reduceClipRegion (juce::Rectangle<int> (slotL, sepY, 1, bottomY - sepY));
+                        const bool sepOver = sepY < int (std::ceil (graph.getY()));
+                        if (sepOver)
+                        {
+                            g.saveState();
+                            g.reduceClipRegion (juce::Rectangle<int> (slotL, sepY, 1, bottomY - sepY));
+                        }
                         g.setGradientFill (juce::ColourGradient (sepGradTop, 0.0f, float (sepY), sepGradBot, 0.0f, graph.getBottom(), false));
                         g.fillRect (slotL, sepY, 1, bottomY - sepY);
-                        g.restoreState();
+                        if (sepOver)
+                            g.restoreState();
                     }
                 }
                 meteringBars.push_back (barI.toFloat());
@@ -2719,8 +2741,10 @@ void SpectrumEditor::paint (juce::Graphics& g)
             const bool showRms = ! peakOnly;
             const float fillAlpha = styleId == 3 ? 0.55f : styleId == 4 ? 0.28f : 0.16f;
 
-            std::vector<float> refRms = displayCurve (referenceBandRmsCurve.data(), n, centres);
-            std::vector<float> refPeak = displayCurve (referenceBandPeak.data(), n, centres);
+            displayCurveInto (dispCurveScratchRms, referenceBandRmsCurve.data(), n, centres);
+            displayCurveInto (dispCurveScratchPeak, referenceBandPeak.data(), n, centres);
+            std::vector<float>& refRms = dispCurveScratchRms;
+            std::vector<float>& refPeak = dispCurveScratchPeak;
             dimOutsideSolo (refRms, centres);
             dimOutsideSolo (refPeak, centres);
 

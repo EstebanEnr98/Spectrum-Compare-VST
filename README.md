@@ -34,6 +34,12 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.5 (2026-12-18)** — Suite de tests automatizada con baseline: los 12 tests
+  se comparan contra un valor esperado y el runner levanta su propia ventana de
+  prueba (Xvfb + window manager) para que el diálogo de presets corra igual que
+  en el DAW. Rendimiento: las curvas del espectro reutilizan buffers internos en
+  vez de asignar memoria en cada cuadro, con la misma imagen en pantalla.
+
 - **0.4 (2026-12-16)** — Tabla de fingerprints por ranura (crest, ancho estéreo,
   correlación L/R, pico y LUFS integrado) en el menú del engranaje. Historial de
   LUFS de corto plazo (10 min, muestreo por segundo) en un panel del gráfico.

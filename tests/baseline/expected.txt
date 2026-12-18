@@ -1,0 +1,12 @@
+SpectrumAnalyzerMeasure 0
+SpectrumMeteringReference 0
+SpectrumPeakHoldTest 0
+SpectrumPresetFeatures 0
+SpectrumReferenceEdit 0
+SpectrumReferenceLive 0
+SpectrumRtaRender 0
+SpectrumRtaResponse 0
+TestConfigDump 0
+TestFFTDirect 0
+TiltConventionTest 0
+ToneCalibrationTest 0
