@@ -270,6 +270,27 @@ void MeteringSettingsPanel::build()
         };
     };
 
+    auto addComboRow = [this, &addCustomLabel] (const juce::String& text,
+                                                const juce::String& key,
+                                                const juce::StringArray& items, int g)
+    {
+        addCustomLabel (text, g);
+        auto* box = new juce::ComboBox();
+        box->addItemList (items, 1);
+        box->setColour (juce::ComboBox::backgroundColourId, kPanel);
+        box->setColour (juce::ComboBox::outlineColourId,    kGrid);
+        box->setColour (juce::ComboBox::textColourId,       kText);
+        box->setColour (juce::ComboBox::arrowColourId,      kAccent);
+        addAndMakeVisible (box);
+        itemControls.add (box);
+        customCombos.emplace_back (key, box);
+        box->onChange = [this, key, box]
+        {
+            if (onCustomCombo != nullptr)
+                onCustomCombo (key, box->getSelectedId() - 1);
+        };
+    };
+
     auto addActionRow = [this, &addCustomLabel] (const juce::String& text,
                                                 const juce::String& key, int g)
     {
@@ -286,24 +307,16 @@ void MeteringSettingsPanel::build()
         const int gDelta = groupNames.indexOf ("Delta");
         const int gGen   = groupNames.indexOf ("General");
 
-        addCustomLabel ("Vista Delta", gDelta);
-        auto* box = new juce::ComboBox();
-        box->addItemList ({ "Franja aparte", "Solo delta" }, 1);
-        box->setColour (juce::ComboBox::backgroundColourId, kPanel);
-        box->setColour (juce::ComboBox::outlineColourId,    kGrid);
-        box->setColour (juce::ComboBox::textColourId,       kText);
-        box->setColour (juce::ComboBox::arrowColourId,      kAccent);
-        addAndMakeVisible (box);
-        itemControls.add (box);
-        customCombo = box;
-        box->onChange = [this]
-        {
-            if (onDeltaView && customCombo != nullptr)
-                onDeltaView (customCombo->getSelectedId() - 1);
-        };
+        addComboRow ("Vista Delta", "deltaView",
+                     { "Franja aparte", "Solo delta" }, gDelta);
+        addComboRow ("Lectura delta", "deltaRead",
+                     { "Peaks", "LUFS" }, gDelta);
+        addComboRow ("Ventana delta", "deltaWindow",
+                     { "Instant\u00e1neo", "Corto (1 s)", "Medio (3 s)", "Largo (10 s)" }, gDelta);
 
         addToggleRow ("Curva Delta (A-B)", "deltaCurve", gDelta);
         addToggleRow ("Promedio de slots", "deltaAvg",   gDelta);
+        addToggleRow ("Normalizar refs a -14 LUFS", "refNormLufs", gDelta);
 
         addActionRow ("Acerca de",             "about",        gGen);
         addActionRow ("Exportar PNG",          "png",          gGen);
@@ -344,9 +357,11 @@ void MeteringSettingsPanel::refreshCustom()
         entry.second->setButtonText (on ? "On" : "Off");
     }
 
-    if (customCombo != nullptr && deltaViewState != nullptr)
-        customCombo->setSelectedId (juce::jmax (1, deltaViewState() + 1),
-                                    juce::dontSendNotification);
+    if (customComboState != nullptr)
+        for (auto& entry : customCombos)
+            if (entry.second != nullptr)
+                entry.second->setSelectedId (juce::jmax (1, customComboState (entry.first) + 1),
+                                             juce::dontSendNotification);
 }
 
 //==============================================================================

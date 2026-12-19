@@ -437,6 +437,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         if (k == "deltaCurve") return deltaCurveEnabled;
         if (k == "deltaAvg")   return referenceAverageEnabled;
         if (k == "lufs")       return lufsHistoryEnabled;
+        if (k == "refNormLufs") return int (processor.getUiSetting ("refNormLufs", 1)) != 0;
         return false;
     };
     settingsPanel.onCustomToggle = [this] (const juce::String& k, bool v)
@@ -444,6 +445,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         if      (k == "deltaCurve") setDeltaCurveEnabled (v);
         else if (k == "deltaAvg")   setReferenceAverageEnabled (v);
         else if (k == "lufs")       setLufsHistoryEnabled (v);
+        else if (k == "refNormLufs") { processor.setUiSetting ("refNormLufs", v); repaint(); }
     };
     settingsPanel.onCustomAction = [this] (const juce::String& k)
     {
@@ -453,8 +455,19 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         else if (k == "fingerprints") showFingerprintTable();
         else if (k == "state")        showStatusDump();
     };
-    settingsPanel.deltaViewState = [this] { return deltaViewMode; };
-    settingsPanel.onDeltaView = [this] (int m) { setDeltaViewMode (m); };
+    settingsPanel.customComboState = [this] (const juce::String& key) -> int
+    {
+        if (key == "deltaView")   return deltaViewMode;
+        if (key == "deltaRead")   return int (processor.getUiSetting ("deltaReadMode", 0));
+        if (key == "deltaWindow") return int (processor.getUiSetting ("deltaWindow", 0));
+        return 0;
+    };
+    settingsPanel.onCustomCombo = [this] (const juce::String& key, int v)
+    {
+        if      (key == "deltaView")   setDeltaViewMode (v);
+        else if (key == "deltaRead")   { processor.setUiSetting ("deltaReadMode", v); repaint(); }
+        else if (key == "deltaWindow") { processor.setUiSetting ("deltaWindow", v);   repaint(); }
+    };
 
     // Add all UI components
     addAndMakeVisible (signalMeter);
@@ -3085,8 +3098,12 @@ void SpectrumEditor::paint (juce::Graphics& g)
 
             for (int i = 0; i + 1 < dn; ++i)
             {
-                const float d0 = bandSmoothed[size_t (i)] - referenceBandSmoothed[size_t (i)];
-                const float d1 = bandSmoothed[size_t (i + 1)] - referenceBandSmoothed[size_t (i + 1)];
+                const float m0 = deltaSeriesValid ? deltaMixSeries[size_t (i)] : bandSmoothed[size_t (i)];
+                const float r0 = deltaSeriesValid ? deltaRefSeries[size_t (i)] : referenceBandSmoothed[size_t (i)];
+                const float m1 = deltaSeriesValid ? deltaMixSeries[size_t (i + 1)] : bandSmoothed[size_t (i + 1)];
+                const float r1 = deltaSeriesValid ? deltaRefSeries[size_t (i + 1)] : referenceBandSmoothed[size_t (i + 1)];
+                const float d0 = m0 - r0;
+                const float d1 = m1 - r1;
                 if (d0 <= -100.0f || d1 <= -100.0f)
                     continue;
                 const float x0 = xForHz (dCentres[size_t (i)]);
@@ -4292,7 +4309,20 @@ void SpectrumEditor::timerCallback()
 
             rtaLive.process (rtaL, rtaR, SpectrumProcessor::hop);
             if (hasReference)
+            {
+                // Internal -14 LUFS normalisation of the reference analysis
+                // (settings toggle): both curves then differ by tonal balance
+                // and time alignment, not by the loudness each file carries.
+                const bool normOn = int (processor.getUiSetting ("refNormLufs", 1)) != 0;
+                const float normDb = normOn ? processor.referenceNormGainDb() : 0.0f;
+                if (std::abs (normDb) > 0.01f)
+                {
+                    const float g = juce::Decibels::decibelsToGain (normDb);
+                    for (auto& s : samplesRef)
+                        s *= g;
+                }
                 rtaReference.process (samplesRef.data(), samplesRef.data(), SpectrumProcessor::hop);
+            }
 
             const auto& vals = rtaLive.getBandLevelsDb();
             const auto& peaks = rtaLive.getBandPeaksDb();
@@ -4391,7 +4421,12 @@ void SpectrumEditor::timerCallback()
                 if (rev != avgRefRevision)
                 {
                     avgRefRevision = rev;
-                    const auto avg = computeAverageReferenceBands();
+                    auto avg = computeAverageReferenceBands();
+                    const bool normAvgOn = int (processor.getUiSetting ("refNormLufs", 1)) != 0;
+                    const float normAvgDb = normAvgOn ? processor.referenceNormGainDb() : 0.0f;
+                    if (std::abs (normAvgDb) > 0.01f)
+                        for (auto& v : avg)
+                            v += normAvgDb;
                     const int an = std::min (512, int (avg.size()));
                     for (int i = 0; i < an; ++i)
                     {
@@ -4401,6 +4436,55 @@ void SpectrumEditor::timerCallback()
                         referenceBandRmsCurve[i] = avg[size_t (i)];
                     }
                 }
+            }
+
+            // Delta reading series (Peaks / LUFS) with its measurement
+            // window. The window smooths both sides in the power domain so a
+            // temporal desphase between A and B stops reading as missing
+            // energy; Instantaneo keeps the raw frame (identical to the
+            // previous behaviour).
+            if (deltaCurveEnabled)
+            {
+                const int readMode = int (processor.getUiSetting ("deltaReadMode", 0));
+                const int winSel   = int (processor.getUiSetting ("deltaWindow", 0));
+                static const float kWindowSec[4] = { 0.0f, 1.0f, 3.0f, 10.0f };
+                const float winSec = kWindowSec[juce::jlimit (0, 3, winSel)];
+                float coef = 0.0f;
+                if (winSec > 0.0f)
+                {
+                    const double srNow = juce::jmax (1000.0, processor.getCurrentSampleRate());
+                    const float hopSec = float (double (SpectrumProcessor::hop) / srNow);
+                    coef = std::exp (std::log (0.1f) * hopSec / winSec);
+                }
+                const int dn = std::min (512, n);
+                for (int i = 0; i < dn; ++i)
+                {
+                    const float mv = vals[size_t (i)];
+                    const float rv = (hasReference && i < int (refVals.size()))
+                                         ? refVals[size_t (i)]
+                                         : -120.0f;
+                    auto step = [&coef, readMode] (float prev, float value) -> float
+                    {
+                        if (readMode == 1)   // LUFS: average of the energy
+                        {
+                            const double p = coef * std::pow (10.0, prev / 10.0)
+                                           + (1.0 - coef) * std::pow (10.0, value / 10.0);
+                            return float (10.0 * std::log10 (juce::jmax (1.0e-12, p)));
+                        }
+                        return coef * prev + (1.0f - coef) * value;   // Peaks
+                    };
+                    if (! deltaSeriesValid || coef <= 0.0f)
+                    {
+                        deltaMixSeries[size_t (i)] = mv;
+                        deltaRefSeries[size_t (i)] = rv;
+                    }
+                    else
+                    {
+                        deltaMixSeries[size_t (i)] = step (deltaMixSeries[size_t (i)], mv);
+                        deltaRefSeries[size_t (i)]  = step (deltaRefSeries[size_t (i)], rv);
+                    }
+                }
+                deltaSeriesValid = true;
             }
 
             if (infiniteTiming) ++infFrames;

@@ -642,7 +642,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.10";
+    static constexpr const char* kReleaseVersion = "0.11";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 118;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -906,6 +906,9 @@ public:
     std::array<float, 512> bandPower{}, bandPeak{}, bandHeld{},
                            referenceBandPower{}, referenceBandPeak{}, referenceBandSmoothed{};
     std::array<float, 512> bandSmoothed{}, bandAveraged{};
+    // Delta reading series (Peaks / LUFS with the delta window).
+    std::array<float, 512> deltaMixSeries{}, deltaRefSeries{};
+    bool deltaSeriesValid = false;
     // RMS curve (fast / medium / slow) drawn as a line over the bars.
     std::array<float, 512> bandRmsCurve{}, referenceBandRmsCurve{};
     // Infinite timing: running power average over every processed hop.

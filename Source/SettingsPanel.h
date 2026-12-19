@@ -30,8 +30,8 @@ public:
     std::function<void (const juce::String&, bool)> onCustomToggle;
     std::function<bool (const juce::String&)>       customToggleState;
     std::function<void (const juce::String&)>       onCustomAction;
-    std::function<void (int)>                       onDeltaView;
-    std::function<int()>                            deltaViewState;
+    std::function<void (const juce::String&, int)>  onCustomCombo;
+    std::function<int (const juce::String&)>        customComboState;
     void refreshCustom();
 
 private:
@@ -54,7 +54,7 @@ private:
     int current = 0;
 
     std::vector<std::pair<juce::String, juce::ToggleButton*>> customToggles;
-    juce::ComboBox* customCombo = nullptr;
+    std::vector<std::pair<juce::String, juce::ComboBox*>> customCombos;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MeteringSettingsPanel)
 };

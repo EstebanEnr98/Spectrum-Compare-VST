@@ -34,6 +34,13 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.11 (2026-12-18)** — Delta alineado: la lectura del delta se cambia
+  entre Peaks y LUFS, y la ventana de medicion entre Instantaneo, Corto (1 s),
+  Medio (3 s) y Largo (10 s) para suavizar el desfase temporal entre A y B
+  (aparece en Ajustes > Delta). Normalizacion interna de las referencias a
+  -14 LUFS (apagable en Ajustes > Delta) para que el delta compare equilibrio
+  tonal y no diferencias de loudness entre archivos.
+
 - **0.10 (2026-12-18)** — Menu de presets simplificado: sin el submenú
   "Canciones" y sin el prefijo "Género:" en las carpetas (cada género queda
   directo con sus canciones). Las canciones integradas se exportan ahora a
