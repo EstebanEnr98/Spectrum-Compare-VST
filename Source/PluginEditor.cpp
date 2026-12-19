@@ -3126,6 +3126,65 @@ void SpectrumEditor::paint (juce::Graphics& g)
                 g.drawLine (x0, midY - d0 * pxPerDb, x1, midY - d1 * pxPerDb, 1.6f);
             }
 
+            // Per-band readout: split the delta area into the fixed band
+            // ranges (20-60 ... 12k-20k) and show the average A-B of each
+            // group, scope-style, so every frequency range states its dB.
+            {
+                const bool strip = deltaStripActive();
+                const int valueY = strip ? int (deltaArea.getBottom()) - 15
+                                        : int (deltaArea.getY()) + 17;
+                const int pillW = 54;
+                g.setFont (10.0f);
+                for (int b = 0; b < kBandRangeCount; ++b)
+                {
+                    const float bx0 = xForHz (kBandRangeLow[b]);
+                    const float bx1 = xForHz (kBandRangeHigh[b]);
+                    const float bcx = (bx0 + bx1) * 0.5f;
+                    if (bcx < deltaArea.getX() || bcx > deltaArea.getRight())
+                        continue;
+                    // Vertical dividers at each band edge inside the area.
+                    g.setColour (juce::Colours::white.withAlpha (0.13f));
+                    if (bx0 >= deltaArea.getX() && bx0 <= deltaArea.getRight())
+                        g.drawVerticalLine (int (std::round (bx0)),
+                                            deltaArea.getY(), deltaArea.getBottom());
+                    if (bx1 >= deltaArea.getX() && bx1 <= deltaArea.getRight())
+                        g.drawVerticalLine (int (std::round (bx1)),
+                                            deltaArea.getY(), deltaArea.getBottom());
+                    // Average of the per-bin deltas inside this range.
+                    double sum = 0.0;
+                    int count = 0;
+                    for (int i = 0; i < dn; ++i)
+                    {
+                        const float hz = dCentres[size_t (i)];
+                        if (hz < kBandRangeLow[b] || hz >= kBandRangeHigh[b])
+                            continue;
+                        const float mv = (deltaSeriesValid ? deltaMixSeries[size_t (i)]
+                                                          : bandSmoothed[size_t (i)]) + mixSh;
+                        const float rv = (deltaSeriesValid ? deltaRefSeries[size_t (i)]
+                                                          : referenceBandSmoothed[size_t (i)]) + refSh;
+                        const float dv = mv - rv;
+                        if (dv <= -100.0f)
+                            continue;
+                        sum += dv;
+                        ++count;
+                    }
+                    if (count == 0)
+                        continue;
+                    const float avg = float (sum / count);
+                    const auto txt = (avg >= 0.0f ? juce::String ("+") : juce::String ())
+                                   + juce::String (avg, 1) + " dB";
+                    const auto col = avg >= 0.0f ? juce::Colour (0xffe8a52e)
+                                                 : juce::Colour (0xff5aa9e6);
+                    const float px = bcx - pillW * 0.5f;
+                    g.setColour (juce::Colour (0xff0e1216).withAlpha (0.70f));
+                    g.fillRoundedRectangle (px, float (valueY) - 1.5f,
+                                           float (pillW), 16.0f, 3.0f);
+                    g.setColour (col);
+                    g.drawText (txt, int (px), valueY, pillW, 13,
+                                juce::Justification::centred);
+                }
+            }
+
             // Small marker: current loudness difference between A and B.
             if (lMix > -119.0f && lRef > -119.0f)
             {

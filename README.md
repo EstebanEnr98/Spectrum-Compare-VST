@@ -34,6 +34,11 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.13 (2026-12-19)** — Delta por bandas: la franja (y Solo delta) se
+  divide en los rangos fijos 20–60 … 12k–20k Hz con líneas separadoras y,
+  en cada rango, una celda con el promedio A-B en dB (mismo color que la
+  curva: naranja si A es más fuerte, azul si lo es B), estilo panel de
+  mastering de la referencia.
 - **0.12 (2026-12-19)** — El switch A/B ahora toma todo el color del lado
   seleccionado (la mezcla para A, la referencia para B, con tus colores
   custom incluidos) y las letras se oscurecen o aclaran solas para que siempre
