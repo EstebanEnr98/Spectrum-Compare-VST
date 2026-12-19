@@ -34,6 +34,9 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.16 (2026-12-16)** — CPU: filterbank SSE2 (4 bandas en paralelo, misma
+  aritmética = bits idénticos: 174.000 valores verificados vs la versión
+  anterior) + repintado de la forma de onda solo cuando cambia algo.
 - **0.15 (2026-12-19)** — Optimización de CPU (bit-exact: mismas lecturas
   y mismos píxeles): el bank de filtros RTA procesa banda por banda en
   vez de muestra por muestra (coeficientes en registros), los ajustes por

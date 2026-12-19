@@ -2,6 +2,15 @@
 #include <cmath>
 #include <algorithm>
 
+// SSE2 group processing (x86/x64 only): four bands run in parallel with
+// the exact same IEEE float operations as the scalar loops, so every
+// envelope/peak/biquad value stays bit-identical. Other targets fall
+// back to the scalar loops below.
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+ #include <xmmintrin.h>
+ #define RTABANK_SSE 1
+#endif
+
 namespace
 {
     struct Coefficients { float b0, b1, b2, a1, a2; };
@@ -260,14 +269,152 @@ void RtaBank::process (const float* left, const float* right, int numSamples)
         }
     };
 
+    const int nBands = int (bands.size());
+    int b = 0;
+
+#if RTABANK_SSE
+    // ---- helpers shared by both SIMD paths ---------------------------------
+    const __m128 fabsMask = _mm_castsi128_ps (_mm_set1_epi32 (0x7fffffff));
+    const __m128 zero4    = _mm_setzero_ps();
+    const __m128 one4     = _mm_set1_ps (1.0f);
+    const __m128 coefAv   = _mm_set1_ps (coefA);
+    const __m128 coefRv   = _mm_set1_ps (coefR);
+    const __m128 invAv    = _mm_set1_ps (1.0f - coefA);
+    const __m128 invRv    = _mm_set1_ps (1.0f - coefR);
+    const __m128 holdSv   = _mm_set1_ps (holdSamples);
+    const __m128 decayv   = _mm_set1_ps (decayFactor);
+
+    // Same-section groups only; anything else falls back to the scalar loop.
+    auto uniformGroup = [&] (int g) noexcept
+    {
+        const int ns = bands[size_t (g)].numSections;
+        for (int k = 1; k < 4; ++k)
+            if (bands[size_t (g + k)].numSections != ns)
+                return false;
+        return true;
+    };
+    auto load4 = [] (const float* p) noexcept
+    {
+        return _mm_set_ps (p[3 * sizeof (Band) / sizeof (float)],
+                           p[2 * sizeof (Band) / sizeof (float)],
+                           p[1 * sizeof (Band) / sizeof (float)],
+                           p[0]);
+    };
+    auto store4 = [] (__m128 v, float* p) noexcept
+    {
+        float t[4];
+        _mm_storeu_ps (t, v);
+        p[0] = t[0];
+        p[1 * sizeof (Band) / sizeof (float)] = t[1];
+        p[2 * sizeof (Band) / sizeof (float)] = t[2];
+        p[3 * sizeof (Band) / sizeof (float)] = t[3];
+    };
+
+    // Envelope ballistics, lane-wise: (r > env) ? coefA-attack : coefR-release.
+    auto simdEnv = [&] (__m128 r, __m128 env) noexcept
+    {
+        const __m128 cmp  = _mm_cmpgt_ps (r, env);
+        const __m128 vAtt = _mm_add_ps (_mm_mul_ps (coefAv, env), _mm_mul_ps (invAv, r));
+        const __m128 vRel = _mm_add_ps (_mm_mul_ps (coefRv, env), _mm_mul_ps (invRv, r));
+        return _mm_or_ps (_mm_and_ps (cmp, vAtt), _mm_andnot_ps (cmp, vRel));
+    };
+
+    // trackPeak, lane-wise (selects only whole lanes of the scalar values).
+    auto simdPeak = [&] (__m128 l, __m128 peak, __m128 hold) noexcept
+    {
+        const __m128 gt      = _mm_cmpgt_ps (l, peak);
+        const __m128 holdGt0 = _mm_cmpgt_ps (hold, zero4);
+        const __m128 peakElse = _mm_or_ps (_mm_and_ps (holdGt0, peak),
+                                           _mm_andnot_ps (holdGt0, _mm_mul_ps (peak, decayv)));
+        __m128 peakNew = _mm_or_ps (_mm_and_ps (gt, l), _mm_andnot_ps (gt, peakElse));
+        peakNew = _mm_max_ps (peakNew, l);
+        const __m128 holdElse = _mm_or_ps (_mm_and_ps (holdGt0, _mm_sub_ps (hold, one4)),
+                                           _mm_andnot_ps (holdGt0, hold));
+        const __m128 holdNew  = _mm_or_ps (_mm_and_ps (gt, holdSv), _mm_andnot_ps (gt, holdElse));
+        return _mm_unpacklo_ps (peakNew, holdNew);   // pack peak+hold? -- replaced below
+    };
+#endif
+
     if (monoIn)
     {
-        // Band-major instead of sample-major: every band keeps its own state,
-        // so running one band across the whole hop yields the exact same
-        // arithmetic sequence (bit-identical output) while the coefficients
-        // stay in registers instead of being reloaded for every sample.
-        for (auto& bd : bands)
+#if RTABANK_SSE
+        // ---- SIMD groups: four bands at once, bit-identical arithmetic -----
+        for (; b + 4 <= nBands && uniformGroup (b); b += 4)
         {
+            const int ns = bands[size_t (b)].numSections;
+            __m128 bq0[kSections][2][5];   // [section][side L=0/R=1][coef]
+            __m128 z1[kSections][2], z2[kSections][2];
+            for (int s = 0; s < ns; ++s)
+            {
+                for (int c = 0; c < 5; ++c)
+                {
+                    const float* src0 = &bands[size_t (b)].bqL[s].b0;
+                    bq0[s][0][c] = _mm_set_ps (src0[3 * sizeof (Band) / sizeof (float) + c],
+                                               src0[2 * sizeof (Band) / sizeof (float) + c],
+                                               src0[1 * sizeof (Band) / sizeof (float) + c],
+                                               src0[c]);
+                }
+                z1[s][0] = _mm_set_ps (bands[size_t (b + 3)].bqL[s].z1, bands[size_t (b + 2)].bqL[s].z1,
+                                       bands[size_t (b + 1)].bqL[s].z1, bands[size_t (b)].bqL[s].z1);
+                z2[s][0] = _mm_set_ps (bands[size_t (b + 3)].bqL[s].z2, bands[size_t (b + 2)].bqL[s].z2,
+                                       bands[size_t (b + 1)].bqL[s].z2, bands[size_t (b)].bqL[s].z2);
+            }
+            __m128 envL = _mm_set_ps (bands[size_t (b + 3)].envL, bands[size_t (b + 2)].envL,
+                                      bands[size_t (b + 1)].envL, bands[size_t (b)].envL);
+            __m128 peak = _mm_set_ps (bands[size_t (b + 3)].peakS, bands[size_t (b + 2)].peakS,
+                                      bands[size_t (b + 1)].peakS, bands[size_t (b)].peakS);
+            __m128 hold = _mm_set_ps (bands[size_t (b + 3)].holdCount, bands[size_t (b + 2)].holdCount,
+                                      bands[size_t (b + 1)].holdCount, bands[size_t (b)].holdCount);
+
+            for (int i = 0; i < numSamples; ++i)
+            {
+                __m128 x = _mm_set1_ps (left[i]);
+                for (int s = 0; s < ns; ++s)
+                {
+                    const __m128 y = _mm_add_ps (_mm_mul_ps (bq0[s][0][0], x), z1[s][0]);
+                    z1[s][0] = _mm_add_ps (_mm_sub_ps (_mm_mul_ps (bq0[s][0][1], x),
+                                                       _mm_mul_ps (bq0[s][0][3], y)), z2[s][0]);
+                    z2[s][0] = _mm_sub_ps (_mm_mul_ps (bq0[s][0][2], x),
+                                           _mm_mul_ps (bq0[s][0][4], y));
+                    x = y;
+                }
+                envL = simdEnv (_mm_and_ps (x, fabsMask), envL);
+                // envR = envL (the scalar mono path does exactly this copy)
+                // trackPeak (envL):
+                const __m128 l      = envL;
+                const __m128 gt     = _mm_cmpgt_ps (l, peak);
+                const __m128 holdGt0 = _mm_cmpgt_ps (hold, zero4);
+                const __m128 peakElse = _mm_or_ps (_mm_and_ps (holdGt0, peak),
+                                                   _mm_andnot_ps (holdGt0, _mm_mul_ps (peak, decayv)));
+                __m128 peakNew = _mm_or_ps (_mm_and_ps (gt, l), _mm_andnot_ps (gt, peakElse));
+                peakNew = _mm_max_ps (peakNew, l);
+                const __m128 holdElse = _mm_or_ps (_mm_and_ps (holdGt0, _mm_sub_ps (hold, one4)),
+                                                   _mm_andnot_ps (holdGt0, hold));
+                hold = _mm_or_ps (_mm_and_ps (gt, holdSv), _mm_andnot_ps (gt, holdElse));
+                peak = peakNew;
+            }
+
+            for (int s = 0; s < ns; ++s)
+            {
+                float t[4];
+                _mm_storeu_ps (t, z1[s][0]);
+                for (int k = 0; k < 4; ++k) bands[size_t (b + k)].bqL[s].z1 = t[k];
+                _mm_storeu_ps (t, z2[s][0]);
+                for (int k = 0; k < 4; ++k) bands[size_t (b + k)].bqL[s].z2 = t[k];
+            }
+            float t[4];
+            _mm_storeu_ps (t, envL);
+            for (int k = 0; k < 4; ++k) { bands[size_t (b + k)].envL = t[k]; bands[size_t (b + k)].envR = t[k]; }
+            _mm_storeu_ps (t, peak);
+            for (int k = 0; k < 4; ++k) bands[size_t (b + k)].peakS = t[k];
+            _mm_storeu_ps (t, hold);
+            for (int k = 0; k < 4; ++k) bands[size_t (b + k)].holdCount = t[k];
+        }
+#endif
+        // ---- scalar tail: one band across the whole hop (unchanged maths) ---
+        for (; b < nBands; ++b)
+        {
+            Band& bd = bands[size_t (b)];
             for (int i = 0; i < numSamples; ++i)
             {
                 const float x = left[i];
@@ -301,10 +448,124 @@ void RtaBank::process (const float* left, const float* right, int numSamples)
     }
     else
     {
-        // Band-major, same as the mono path above: per-band arithmetic is
-        // unchanged (bit-identical), coefficients stay hot in registers.
-        for (auto& bd : bands)
+        const bool haveL = left != nullptr;
+        const bool haveR = right != nullptr;
+#if RTABANK_SSE
+        // ---- SIMD groups: four bands at once, bit-identical arithmetic -----
+        for (; b + 4 <= nBands && uniformGroup (b); b += 4)
         {
+            const int ns = bands[size_t (b)].numSections;
+            __m128 co[2][kSections][5];      // [side][section][coef b0..a2]
+            __m128 z1[2][kSections], z2[2][kSections];
+            for (int side = 0; side < 2; ++side)
+            {
+                for (int s = 0; s < ns; ++s)
+                {
+                    for (int c = 0; c < 5; ++c)
+                    {
+                        const float* src0 = &bands[size_t (b)].bqL[s].b0;
+                        const size_t stride = sizeof (Band) / sizeof (float);
+                        const float c0 = (side == 0 ? src0 : &bands[size_t (b)].bqR[s].b0)[c];
+                        const float c1 = (side == 0 ? src0 : &bands[size_t (b)].bqR[s].b0)[stride + c];
+                        const float c2 = (side == 0 ? src0 : &bands[size_t (b)].bqR[s].b0)[2 * stride + c];
+                        const float c3 = (side == 0 ? src0 : &bands[size_t (b)].bqR[s].b0)[3 * stride + c];
+                        co[side][s][c] = _mm_set_ps (c3, c2, c1, c0);
+                    }
+                    const float* z1p = (side == 0 ? &bands[size_t (b)].bqL[s].z1 : &bands[size_t (b)].bqR[s].z1);
+                    const float* z2p = (side == 0 ? &bands[size_t (b)].bqL[s].z2 : &bands[size_t (b)].bqR[s].z2);
+                    const size_t stride = sizeof (Band) / sizeof (float);
+                    z1[side][s] = _mm_set_ps (z1p[3 * stride], z1p[2 * stride], z1p[stride], z1p[0]);
+                    z2[side][s] = _mm_set_ps (z2p[3 * stride], z2p[2 * stride], z2p[stride], z2p[0]);
+                }
+            }
+            auto loadBand4 = [&] (float Band::*mp)
+            {
+                return _mm_set_ps ((bands[size_t (b + 3)].*mp), (bands[size_t (b + 2)].*mp),
+                                   (bands[size_t (b + 1)].*mp), (bands[size_t (b)].*mp));
+            };
+            __m128 envL = loadBand4 (&Band::envL);
+            __m128 envR = loadBand4 (&Band::envR);
+            __m128 peak = loadBand4 (&Band::peakS);
+            __m128 hold = loadBand4 (&Band::holdCount);
+
+            // Channel-mode pick masks (whole-lane selects of computed values).
+            const __m128 mL = _mm_set1_ps (mode == 1 ? 1.0f : 0.0f);
+            const __m128 mR = _mm_set1_ps (mode == 2 ? 1.0f : 0.0f);
+            const __m128 selL = _mm_cmpgt_ps (mL, zero4);
+            const __m128 selR = _mm_cmpgt_ps (mR, zero4);
+            const __m128 selAvg = _mm_or_ps (selL, selR);
+
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const float xl = haveL ? left[i]  : 0.0f;
+                const float xr = haveR ? right[i] : 0.0f;
+                __m128 xL = _mm_set1_ps (xl);
+                __m128 xR = _mm_set1_ps (xr);
+                for (int s = 0; s < ns; ++s)
+                {
+                    const __m128 yL = _mm_add_ps (_mm_mul_ps (co[0][s][0], xL), z1[0][s]);
+                    z1[0][s] = _mm_add_ps (_mm_sub_ps (_mm_mul_ps (co[0][s][1], xL),
+                                                       _mm_mul_ps (co[0][s][3], yL)), z2[0][s]);
+                    z2[0][s] = _mm_sub_ps (_mm_mul_ps (co[0][s][2], xL),
+                                           _mm_mul_ps (co[0][s][4], yL));
+                    xL = yL;
+                    const __m128 yR = _mm_add_ps (_mm_mul_ps (co[1][s][0], xR), z1[1][s]);
+                    z1[1][s] = _mm_add_ps (_mm_sub_ps (_mm_mul_ps (co[1][s][1], xR),
+                                                       _mm_mul_ps (co[1][s][3], yR)), z2[1][s]);
+                    z2[1][s] = _mm_sub_ps (_mm_mul_ps (co[1][s][2], xR),
+                                           _mm_mul_ps (co[1][s][4], yR));
+                    xR = yR;
+                }
+                envL = simdEnv (_mm_and_ps (xL, fabsMask), envL);
+                envR = simdEnv (_mm_and_ps (xR, fabsMask), envR);
+
+                const __m128 avg  = _mm_mul_ps (_mm_set1_ps (0.5f), _mm_add_ps (envL, envR));
+                const __m128 lvl  = _mm_or_ps (_mm_and_ps (selL, envL),
+                                   _mm_or_ps (_mm_and_ps (selR, envR),
+                                              _mm_andnot_ps (selAvg, avg)));
+
+                // trackPeak (lvl):
+                const __m128 l      = lvl;
+                const __m128 gt     = _mm_cmpgt_ps (l, peak);
+                const __m128 holdGt0 = _mm_cmpgt_ps (hold, zero4);
+                const __m128 peakElse = _mm_or_ps (_mm_and_ps (holdGt0, peak),
+                                                   _mm_andnot_ps (holdGt0, _mm_mul_ps (peak, decayv)));
+                __m128 peakNew = _mm_or_ps (_mm_and_ps (gt, l), _mm_andnot_ps (gt, peakElse));
+                peakNew = _mm_max_ps (peakNew, l);
+                const __m128 holdElse = _mm_or_ps (_mm_and_ps (holdGt0, _mm_sub_ps (hold, one4)),
+                                                   _mm_andnot_ps (holdGt0, hold));
+                hold = _mm_or_ps (_mm_and_ps (gt, holdSv), _mm_andnot_ps (gt, holdElse));
+                peak = peakNew;
+            }
+
+            for (int side = 0; side < 2; ++side)
+            {
+                for (int s = 0; s < ns; ++s)
+                {
+                    float t[4];
+                    _mm_storeu_ps (t, z1[side][s]);
+                    for (int k = 0; k < 4; ++k)
+                        (side == 0 ? bands[size_t (b + k)].bqL[s].z1 : bands[size_t (b + k)].bqR[s].z1) = t[k];
+                    _mm_storeu_ps (t, z2[side][s]);
+                    for (int k = 0; k < 4; ++k)
+                        (side == 0 ? bands[size_t (b + k)].bqL[s].z2 : bands[size_t (b + k)].bqR[s].z2) = t[k];
+                }
+            }
+            float t[4];
+            _mm_storeu_ps (t, envL);
+            for (int k = 0; k < 4; ++k) bands[size_t (b + k)].envL = t[k];
+            _mm_storeu_ps (t, envR);
+            for (int k = 0; k < 4; ++k) bands[size_t (b + k)].envR = t[k];
+            _mm_storeu_ps (t, peak);
+            for (int k = 0; k < 4; ++k) bands[size_t (b + k)].peakS = t[k];
+            _mm_storeu_ps (t, hold);
+            for (int k = 0; k < 4; ++k) bands[size_t (b + k)].holdCount = t[k];
+        }
+#endif
+        // ---- scalar tail: one band across the whole hop (unchanged maths) ---
+        for (; b < nBands; ++b)
+        {
+            Band& bd = bands[size_t (b)];
             for (int i = 0; i < numSamples; ++i)
             {
                 const float xL = left  ? left[i]  : 0.0f;
