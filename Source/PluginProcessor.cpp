@@ -209,6 +209,8 @@ bool SpectrumProcessor::isBusesLayoutSupported (const BusesLayout& layouts) cons
 //==============================================================================
 void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
+    // Denormal-free DSP for the whole block (metering, ebur128, reference).
+    const DspFtzScope ftzScope;
     juce::ScopedNoDenormals noDenormals;
     midi.clear();
 

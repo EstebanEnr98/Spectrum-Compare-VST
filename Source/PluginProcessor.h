@@ -10,6 +10,31 @@
 #include "Parameters.h"
 #include "FftAnalyzer.h"
 #include "RtaBank.h"
+
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+ #include <xmmintrin.h>
+#endif
+
+// Flush-to-zero + denormals-are-zero guard for the DSP threads. Silent tails
+// (filter states, envelopes, ebur128) decay into the subnormal range, where
+// x86 multiply/add can stall hard (measured 17x slower on denormal ops).
+// Nothing we display can reach that range: the bars floor is -200 dB (1e-10)
+// while subnormals live below -758 dB, so every rendered value and reading
+// is unchanged.
+struct DspFtzScope
+{
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+    DspFtzScope() noexcept : previous (_mm_getcsr()) { _mm_setcsr (previous | 0x8040u); }
+    ~DspFtzScope() noexcept { _mm_setcsr (previous); }
+    DspFtzScope (const DspFtzScope&) = delete;
+    DspFtzScope& operator= (const DspFtzScope&) = delete;
+
+private:
+    unsigned previous = 0;
+#else
+    DspFtzScope() noexcept = default;
+#endif
+};
 #include "Spectrogram.h"
 #include "Loudness.h"
 #include "DynamicRange.h"

@@ -4314,6 +4314,8 @@ bool SpectrumEditor::isOnBarBody (juce::Point<float> p) const
 // Timer Callback - Main analysis loop
 void SpectrumEditor::timerCallback()
 {
+    // Denormal-free analysis (filterbank, FFT, envelopes) for this tick.
+    const DspFtzScope ftzScope;
     initBinState();
     const double diagnosticStartMs = juce::Time::getMillisecondCounterHiRes();
     bool displayDirty = false;

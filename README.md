@@ -34,6 +34,11 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.18 (2026-12-19)** — FTZ/DAZ en los hilos de DSP (audio + análisis):
+  activa flush-to-zero/denormals-are-zero al estilo lsp-dsp-lib; las colas de
+  silencio dejan de caer en denormales (operaciones ~17× más lentas medidas);
+  ningún valor mostrado llega a ese rango (piso de barras −200 dB vs
+  subnormales < −758 dB) → lecturas y barras sin cambios.
 - **0.17 (2026-12-19)** — CPU: repintado condicional — el gráfico se redibuja
   solo cuando cambian las series que dibuja (fallback de 500 ms) y la forma de
   onda de referencia solo cuando cambia el playhead/zoom/región/duración
