@@ -230,8 +230,27 @@ public:
         }
         else
         {
-            g.setFont (juce::Font (juce::FontOptions (15.0f)).boldened());
-            g.drawText ("Δ", getLocalBounds(), juce::Justification::centred);
+            // Two-tone delta triangle: full outline in amber, then the
+            // right half re-stroked in blue through a clip so the seam
+            // is a clean vertical split — same colours as the delta curve.
+            juce::Path tri;
+            tri.startNewSubPath (x, y - 7.0f);
+            tri.lineTo (x - 8.0f, y + 7.0f);
+            tri.lineTo (x + 8.0f, y + 7.0f);
+            tri.closeSubPath();
+            const juce::PathStrokeType stroke (2.6f,
+                                               juce::PathStrokeType::curved,
+                                               juce::PathStrokeType::rounded);
+            g.setColour (juce::Colour (0xffe8a52e));
+            g.strokePath (tri, stroke);
+            g.saveState();
+            const int rx = int (std::round (x));
+            g.reduceClipRegion (juce::Rectangle<int> (rx, 0,
+                                                      juce::jmax (1, getWidth() - rx),
+                                                      getHeight()));
+            g.setColour (juce::Colour (0xff5aa9e6));
+            g.strokePath (tri, stroke);
+            g.restoreState();
         }
     }
 private:
@@ -658,7 +677,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.13";
+    static constexpr const char* kReleaseVersion = "0.14";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 118;
     // Reffrey reference adaptation: compensate the display slope of the

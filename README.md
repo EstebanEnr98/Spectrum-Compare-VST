@@ -34,6 +34,10 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.14 (2026-12-19)** — Icono del botón Delta: el Δ de texto pasa a un
+  triángulo vectorial bitono — mitad naranja (#e8a52e) y mitad azul
+  (#5aa9e6) con corte vertical limpio — con los mismos colores de la
+  curva delta y esquinas redondeadas.
 - **0.13 (2026-12-19)** — Delta por bandas: la franja (y Solo delta) se
   divide en los rangos fijos 20–60 … 12k–20k Hz con líneas separadoras y,
   en cada rango, una celda con el promedio A-B en dB (mismo color que la
