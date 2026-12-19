@@ -677,7 +677,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.14";
+    static constexpr const char* kReleaseVersion = "0.15";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 118;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -951,6 +951,11 @@ public:
     int infFrames = 0;
     float rmsCurveCoef = 0.0f;
     int lastRmsMode = -1;
+    // Legacy FFT path: memoised tilt correction (a pure function of
+    // sample rate and tilt), rebuilt only when one of them changes.
+    std::vector<float> tiltTable;
+    float tiltTableTilt = 0.0f;
+    double tiltTableRate = -1.0;
     std::array<double, 512> bandHeldUntil{};
     float coefAttack = 0, coefRelease = 0, coefAverage = 0;
     int bandSignature = -1;

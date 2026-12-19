@@ -262,12 +262,16 @@ void RtaBank::process (const float* left, const float* right, int numSamples)
 
     if (monoIn)
     {
-        for (int i = 0; i < numSamples; ++i)
+        // Band-major instead of sample-major: every band keeps its own state,
+        // so running one band across the whole hop yields the exact same
+        // arithmetic sequence (bit-identical output) while the coefficients
+        // stay in registers instead of being reloaded for every sample.
+        for (auto& bd : bands)
         {
-            const float x = left[i];
-
-            for (auto& bd : bands)
+            for (int i = 0; i < numSamples; ++i)
             {
+                const float x = left[i];
+
                 float y = x;
                 for (int s = 0; s < bd.numSections; ++s)
                     y = bd.bqL[s].process (y);
@@ -297,13 +301,15 @@ void RtaBank::process (const float* left, const float* right, int numSamples)
     }
     else
     {
-        for (int i = 0; i < numSamples; ++i)
+        // Band-major, same as the mono path above: per-band arithmetic is
+        // unchanged (bit-identical), coefficients stay hot in registers.
+        for (auto& bd : bands)
         {
-            const float xL = left  ? left[i]  : 0.0f;
-            const float xR = right ? right[i] : 0.0f;
-
-            for (auto& bd : bands)
+            for (int i = 0; i < numSamples; ++i)
             {
+                const float xL = left  ? left[i]  : 0.0f;
+                const float xR = right ? right[i] : 0.0f;
+
                 float yL = xL;
                 float yR = xR;
                 for (int s = 0; s < bd.numSections; ++s)

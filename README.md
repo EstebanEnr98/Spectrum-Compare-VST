@@ -34,6 +34,12 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.15 (2026-12-19)** — Optimización de CPU (bit-exact: mismas lecturas
+  y mismos píxeles): el bank de filtros RTA procesa banda por banda en
+  vez de muestra por muestra (coeficientes en registros), los ajustes por
+  tick se leen una sola vez en lugar de por hop, la tabla de tilt del
+  camino FFT se memoriza, la agregación de bandas hace una sola pasada,
+  y el escaneo de la carpeta de presets baja a cada 2.5 s.
 - **0.14 (2026-12-19)** — Icono del botón Delta: el Δ de texto pasa a un
   triángulo vectorial bitono — mitad naranja (#e8a52e) y mitad azul
   (#5aa9e6) con corte vertical limpio — con los mismos colores de la

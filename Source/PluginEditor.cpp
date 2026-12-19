@@ -4322,10 +4322,12 @@ void SpectrumEditor::timerCallback()
     syncEditorFromParams();
 
     // Pick up preset files moved, renamed or edited directly in the presets
-    // folder (checked about once per second to keep the render tick cheap).
+    // folder. Scanning the whole song library costs directory I/O, so it runs
+    // every 2.5 s instead of every 750 ms — the refresh itself is unchanged
+    // (it only reloads when the folder signature changed).
     {
         const double presetNowMs = juce::Time::getMillisecondCounterHiRes();
-        if (presetNowMs - lastPresetFolderCheckMs >= 750.0)
+        if (presetNowMs - lastPresetFolderCheckMs >= 2500.0)
         {
             lastPresetFolderCheckMs = presetNowMs;
             syncCustomPresetsFromDisk();
@@ -4373,6 +4375,58 @@ void SpectrumEditor::timerCallback()
     int processed = 0;
     bool sameMode = true;
 
+    // Per-tick analysis settings. The editor timer runs on the message
+    // thread, so the combos and UI settings cannot change while this callback
+    // runs: reading them once (instead of once per hop) keeps every value
+    // identical while skipping redundant exp/log calls and setting lookups.
+    bool infiniteTiming = false;
+    int deltaReadTick = 0;
+    float deltaCoefTick = 0.0f;
+    if (useRta)
+    {
+        // RMS curve speed follows TDR Prism's detection timing: Fast
+        // 100 ms, Default 300 ms, Gentle 600 ms, Slow 1 s. Peak + RMS uses
+        // the fast window. Infinite is a running power average over every
+        // hop (integrates the input to infinity), not an exponential one.
+        const int mdSel = mode.getSelectedId();
+        infiniteTiming = mdSel == 7;
+        const float rmsWindowMs = mdSel == 1 ? 1000.0f
+                                : mdSel == 5 ? 300.0f
+                                : mdSel == 6 ? 600.0f
+                                : (mdSel == 2 || mdSel == 4) ? 100.0f
+                                                             : 0.0f;
+        rmsCurveCoef = 0.0f;
+        if (rmsWindowMs > 0.5f)
+        {
+            const double srNow = juce::jmax (1000.0, processor.getCurrentSampleRate());
+            const float hopSec = float (double (SpectrumProcessor::hop) / srNow);
+            rmsCurveCoef = std::exp (std::log (0.1f) * hopSec / (rmsWindowMs * 0.001f));
+        }
+        if (mdSel != lastRmsMode)
+        {
+            if (mdSel == 7)
+            {
+                bandInfPower.fill (0.0);
+                referenceBandInfPower.fill (0.0);
+                infFrames = 0;
+            }
+            lastRmsMode = mdSel;
+        }
+
+        // Delta reading series settings (Peaks / LUFS + window), hoisted the
+        // same way: one read per tick instead of one per hop, same values.
+        deltaReadTick = int (processor.getUiSetting ("deltaReadMode", 0));
+        const int deltaWinTick = int (processor.getUiSetting ("deltaWindow", 0));
+        static const float kWindowSecTick[4] = { 0.0f, 1.0f, 3.0f, 10.0f };
+        const float deltaWinSec = kWindowSecTick[juce::jlimit (0, 3, deltaWinTick)];
+        if (deltaCurveEnabled && deltaWinSec > 0.0f)
+        {
+            const double srNow = juce::jmax (1000.0, processor.getCurrentSampleRate());
+            const float hopSec = float (double (SpectrumProcessor::hop) / srNow);
+            deltaCoefTick = std::exp (std::log (0.1f) * hopSec / deltaWinSec);
+        }
+    }
+
     // 8 hops per 30 Hz tick = 245,760 samples/s, enough for 192 kHz audio.
     while (processed++ < 8 && processor.popFFT (samples, &samplesRight, &samplesRef, &samplesRefRight,
                                                 &sameMode, &samplesRawL, &samplesRawR))
@@ -4404,34 +4458,6 @@ void SpectrumEditor::timerCallback()
             const auto& refPeaks = rtaReference.getBandPeaksDb();
             const int n = std::min (512, int (vals.size()));
 
-            // RMS curve speed follows TDR Prism's detection timing: Fast
-            // 100 ms, Default 300 ms, Gentle 600 ms, Slow 1 s. Peak + RMS uses
-            // the fast window. Infinite is a running power average over every
-            // hop (integrates the input to infinity), not an exponential one.
-            const int mdSel = mode.getSelectedId();
-            const bool infiniteTiming = mdSel == 7;
-            const float rmsWindowMs = mdSel == 1 ? 1000.0f
-                                    : mdSel == 5 ? 300.0f
-                                    : mdSel == 6 ? 600.0f
-                                    : (mdSel == 2 || mdSel == 4) ? 100.0f
-                                                                 : 0.0f;
-            rmsCurveCoef = 0.0f;
-            if (rmsWindowMs > 0.5f)
-            {
-                const double srNow = juce::jmax (1000.0, processor.getCurrentSampleRate());
-                const float hopSec = float (double (SpectrumProcessor::hop) / srNow);
-                rmsCurveCoef = std::exp (std::log (0.1f) * hopSec / (rmsWindowMs * 0.001f));
-            }
-            if (mdSel != lastRmsMode)
-            {
-                if (mdSel == 7)
-                {
-                    bandInfPower.fill (0.0);
-                    referenceBandInfPower.fill (0.0);
-                    infFrames = 0;
-                }
-                lastRmsMode = mdSel;
-            }
             auto smoothDb = [this] (float prev, float value) -> float
             {
                 if (rmsCurveCoef <= 0.0f) return value;
@@ -4446,9 +4472,9 @@ void SpectrumEditor::timerCallback()
                 bandPower[i] = vals[size_t (i)];
                 bandPeak[i] = i < int (peaks.size()) ? peaks[size_t (i)] : vals[size_t (i)];
 
-                const double pNow = std::pow (10.0, double (vals[size_t (i)]) / 10.0);
                 if (infiniteTiming)
                 {
+                    const double pNow = std::pow (10.0, double (vals[size_t (i)]) / 10.0);
                     const double pAvg = (bandInfPower[i] * double (infFrames) + pNow)
                                       / double (infFrames + 1);
                     bandRmsCurve[i] = float (10.0 * std::log10 (pAvg + 1.0e-12));
@@ -4465,9 +4491,9 @@ void SpectrumEditor::timerCallback()
                     referenceBandPower[i] = i < int (refPeaks.size()) ? refPeaks[size_t (i)] : refVals[size_t (i)];
                     referenceBandPeak[i] = referenceBandPower[i];
 
-                    const double rNow = std::pow (10.0, double (refVals[size_t (i)]) / 10.0);
                     if (infiniteTiming)
                     {
+                        const double rNow = std::pow (10.0, double (refVals[size_t (i)]) / 10.0);
                         const double rAvg = (referenceBandInfPower[i] * double (infFrames) + rNow)
                                           / double (infFrames + 1);
                         referenceBandRmsCurve[i] = float (10.0 * std::log10 (rAvg + 1.0e-12));
@@ -4511,20 +4537,12 @@ void SpectrumEditor::timerCallback()
             // window. The window smooths both sides in the power domain so a
             // temporal desphase between A and B stops reading as missing
             // energy; Instantaneo keeps the raw frame (identical to the
-            // previous behaviour).
+            // previous behaviour). Settings are the per-tick values hoisted
+            // above the hop loop.
             if (deltaCurveEnabled)
             {
-                const int readMode = int (processor.getUiSetting ("deltaReadMode", 0));
-                const int winSel   = int (processor.getUiSetting ("deltaWindow", 0));
-                static const float kWindowSec[4] = { 0.0f, 1.0f, 3.0f, 10.0f };
-                const float winSec = kWindowSec[juce::jlimit (0, 3, winSel)];
-                float coef = 0.0f;
-                if (winSec > 0.0f)
-                {
-                    const double srNow = juce::jmax (1000.0, processor.getCurrentSampleRate());
-                    const float hopSec = float (double (SpectrumProcessor::hop) / srNow);
-                    coef = std::exp (std::log (0.1f) * hopSec / winSec);
-                }
+                const int readMode = deltaReadTick;
+                float coef = deltaCoefTick;
                 const int dn = std::min (512, n);
                 for (int i = 0; i < dn; ++i)
                 {
@@ -4652,13 +4670,30 @@ void SpectrumEditor::timerCallback()
         const int nBins = kNumBins;
         const float binWidth = sr / fftSize;
 
+        // The tilt term is a pure function of (sample rate, tilt): fill the
+        // table once and reuse it instead of a log2 per bin per hop. Entries
+        // are built with the exact original expression, so every value is
+        // bit-identical to the inline computation.
+        if (tiltDbPerOct != 0.0f && (tiltTableTilt != tiltDbPerOct || tiltTableRate != sr))
+        {
+            tiltTableTilt = tiltDbPerOct;
+            tiltTableRate = sr;
+            tiltTable.resize (size_t (nBins));
+            for (int k = 0; k < nBins; ++k)
+            {
+                const float freq = float (k) * binWidth;
+                tiltTable[size_t (k)] = freq > 0.0f ? tiltDbPerOct * std::log2 (freq / 1000.0f)
+                                                    : 0.0f;
+            }
+        }
+
         for (int k = 0; k < nBins; ++k)
         {
             float mag = d[size_t (k)] * norm;
             float db = 20.0f * std::log10 (mag + 1e-9f);
             float freq = k * binWidth;
             if (freq > 0.0f && tiltDbPerOct != 0.0f)
-                db += tiltDbPerOct * std::log2 (freq / 1000.0f);
+                db += tiltTable[size_t (k)];
 
             if (fftInfinite)
             {
@@ -4695,7 +4730,7 @@ void SpectrumEditor::timerCallback()
                 float rmag = refD[size_t (k)] * norm;
                 float rdb = 20.0f * std::log10 (rmag + 1e-9f);
                 if (freq > 0.0f && tiltDbPerOct != 0.0f)
-                    rdb += tiltDbPerOct * std::log2 (freq / 1000.0f);
+                    rdb += tiltTable[size_t (k)];
 
                 if (fftInfinite)
                 {
@@ -4756,20 +4791,22 @@ void SpectrumEditor::timerCallback()
             startBin = juce::jlimit (0, nBins - 1, startBin);
             endBin = juce::jlimit (0, nBins - 1, endBin);
 
+            // One pass over the bin range feeding the three aggregates. Each
+            // sum still accumulates ascending in k, so every value is
+            // bit-identical to the three separate loops it replaces; only the
+            // memory traffic shrinks (one traversal instead of three).
             double bandPowerSum = 0.0;
-            for (int k = startBin; k <= endBin; ++k)
-                bandPowerSum += std::pow (10.0, s_binPower[k] / 10.0);
-            float db = (bandPowerSum > 0.0) ? float (10.0 * std::log10 (bandPowerSum + 1e-12)) : -200.0f;
-            bandPower[i] = db;
-
+            double bandSmoothedSum = 0.0;
             float bandPeakDb = -200.0f;
             for (int k = startBin; k <= endBin; ++k)
+            {
+                bandPowerSum    += std::pow (10.0, s_binPower[k] / 10.0);
                 if (s_binPeak[k] > bandPeakDb) bandPeakDb = s_binPeak[k];
-            bandPeak[i] = bandPeakDb;
-
-            double bandSmoothedSum = 0.0;
-            for (int k = startBin; k <= endBin; ++k)
                 bandSmoothedSum += std::pow (10.0, s_binSmoothed[k] / 10.0);
+            }
+            float db = (bandPowerSum > 0.0) ? float (10.0 * std::log10 (bandPowerSum + 1e-12)) : -200.0f;
+            bandPower[i] = db;
+            bandPeak[i] = bandPeakDb;
             bandSmoothed[i] = (bandSmoothedSum > 0.0) ? float (10.0 * std::log10 (bandSmoothedSum + 1e-12)) : -200.0f;
 
             if (h != 1 && (db >= bandHeld[i] || now > bandHeldUntil[i]))
@@ -4780,20 +4817,20 @@ void SpectrumEditor::timerCallback()
 
             if (hasReference)
             {
+                // Same single-pass merge as the mix side: identical sums,
+                // one traversal instead of three.
                 double rBandPowerSum = 0.0;
-                for (int k = startBin; k <= endBin; ++k)
-                    rBandPowerSum += std::pow (10.0, s_refBinPower[k] / 10.0);
-                float rdb = (rBandPowerSum > 0.0) ? float (10.0 * std::log10 (rBandPowerSum + 1e-12)) : -200.0f;
-                referenceBandPower[i] = rdb;
-
+                double rBandSmoothedSum = 0.0;
                 float rBandPeakDb = -200.0f;
                 for (int k = startBin; k <= endBin; ++k)
+                {
+                    rBandPowerSum    += std::pow (10.0, s_refBinPower[k] / 10.0);
                     if (s_refBinPeak[k] > rBandPeakDb) rBandPeakDb = s_refBinPeak[k];
-                referenceBandPeak[i] = rBandPeakDb;
-
-                double rBandSmoothedSum = 0.0;
-                for (int k = startBin; k <= endBin; ++k)
                     rBandSmoothedSum += std::pow (10.0, s_refBinSmoothed[k] / 10.0);
+                }
+                float rdb = (rBandPowerSum > 0.0) ? float (10.0 * std::log10 (rBandPowerSum + 1e-12)) : -200.0f;
+                referenceBandPower[i] = rdb;
+                referenceBandPeak[i] = rBandPeakDb;
                 referenceBandSmoothed[i] = (rBandSmoothedSum > 0.0) ? float (10.0 * std::log10 (rBandSmoothedSum + 1e-12)) : -200.0f;
             }
         }
