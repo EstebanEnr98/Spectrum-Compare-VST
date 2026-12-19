@@ -894,13 +894,9 @@ SpectrumProcessor::createReferenceFromFile (const juce::File& file, juce::String
     // this value when the reference has no marked region.
     r->integratedLufsDb = measureIntegratedLufs (r->audio, r->sampleRate, 0.0, r->durationSec());
 
-    // Internal analysis gain that places this reference at -14 LUFS so
-    // the delta compares tonal balance instead of loudness offsets. The
-    // settings toggle (refNormLufs) decides at read time whether the
-    // editor applies it to the analysis.
-    refNormGainDb.store ((r->integratedLufsDb > -119.0f)
-                             ? juce::jlimit (-24.0f, 24.0f, -14.0f - r->integratedLufsDb)
-                             : 0.0f);
+    // Cached for the delta's internal -14 LUFS levelling and for the small
+    // A-B dB marker; the bar graph keeps showing the real levels.
+    refIntegratedLufsDb.store (r->integratedLufsDb);
 
     // ---- Fingerprint: crest, stereo width and L/R correlation ----------
     {
@@ -1103,7 +1099,7 @@ void SpectrumProcessor::setMixGainDb (float decibels)             { mixGainDbVal
 float SpectrumProcessor::mixGainDb() const                        { return mixGainDbValue.load(); }
 void SpectrumProcessor::setReferenceStreamGainDb (float decibels) { refStreamGainDbValue.store (juce::jlimit (-18.0f, 18.0f, decibels)); }
 float SpectrumProcessor::referenceStreamGainDb() const            { return refStreamGainDbValue.load(); }
-float SpectrumProcessor::referenceNormGainDb() const               { return refNormGainDb.load(); }
+float SpectrumProcessor::referenceIntegratedLufs() const          { return refIntegratedLufsDb.load(); }
 
 void SpectrumProcessor::setMonoOperation (bool shouldBeMono)      { monoOperation.store (shouldBeMono); }
 bool SpectrumProcessor::isMonoOperation() const                   { return monoOperation.load(); }

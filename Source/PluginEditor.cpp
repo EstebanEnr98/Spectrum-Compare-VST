@@ -3096,12 +3096,25 @@ void SpectrumEditor::paint (juce::Graphics& g)
             g.drawHorizontalLine (int (std::round (midY)),
                                   deltaArea.getX(), deltaArea.getRight());
 
+            // Internal -14 LUFS levelling for the delta ONLY: the bar graph
+            // keeps the real levels while the delta ignores pure loudness
+            // offsets between A and B. The same measurements feed the small
+            // A-B dB marker drawn at the top-right of the delta area.
+            const float lMix = processor.meterLufsIntegrated.load();
+            const float lRef = processor.referenceIntegratedLufs();
+            float mixSh = 0.0f, refSh = 0.0f;
+            if (int (processor.getUiSetting ("refNormLufs", 1)) != 0)
+            {
+                if (lMix > -119.0f) mixSh = juce::jlimit (-24.0f, 24.0f, -14.0f - lMix);
+                if (lRef > -119.0f) refSh = juce::jlimit (-24.0f, 24.0f, -14.0f - lRef);
+            }
+
             for (int i = 0; i + 1 < dn; ++i)
             {
-                const float m0 = deltaSeriesValid ? deltaMixSeries[size_t (i)] : bandSmoothed[size_t (i)];
-                const float r0 = deltaSeriesValid ? deltaRefSeries[size_t (i)] : referenceBandSmoothed[size_t (i)];
-                const float m1 = deltaSeriesValid ? deltaMixSeries[size_t (i + 1)] : bandSmoothed[size_t (i + 1)];
-                const float r1 = deltaSeriesValid ? deltaRefSeries[size_t (i + 1)] : referenceBandSmoothed[size_t (i + 1)];
+                const float m0 = (deltaSeriesValid ? deltaMixSeries[size_t (i)] : bandSmoothed[size_t (i)]) + mixSh;
+                const float r0 = (deltaSeriesValid ? deltaRefSeries[size_t (i)] : referenceBandSmoothed[size_t (i)]) + refSh;
+                const float m1 = (deltaSeriesValid ? deltaMixSeries[size_t (i + 1)] : bandSmoothed[size_t (i + 1)]) + mixSh;
+                const float r1 = (deltaSeriesValid ? deltaRefSeries[size_t (i + 1)] : referenceBandSmoothed[size_t (i + 1)]) + refSh;
                 const float d0 = m0 - r0;
                 const float d1 = m1 - r1;
                 if (d0 <= -100.0f || d1 <= -100.0f)
@@ -3111,6 +3124,21 @@ void SpectrumEditor::paint (juce::Graphics& g)
                 g.setColour ((d0 + d1) * 0.5f >= 0.0f ? juce::Colour (0xffe8a52e)
                                                       : juce::Colour (0xff5aa9e6));
                 g.drawLine (x0, midY - d0 * pxPerDb, x1, midY - d1 * pxPerDb, 1.6f);
+            }
+
+            // Small marker: current loudness difference between A and B.
+            if (lMix > -119.0f && lRef > -119.0f)
+            {
+                const float diffDb = lMix - lRef;
+                g.setFont (10.0f);
+                g.setColour (diffDb >= 0.0f ? juce::Colour (0xffe8a52e)
+                                            : juce::Colour (0xff5aa9e6));
+                const auto txt = juce::String ("A-B ")
+                               + (diffDb >= 0.0f ? juce::String ("+") : juce::String ())
+                               + juce::String (diffDb, 1) + " dB";
+                g.drawText (txt, int (deltaArea.getRight()) - 136,
+                            int (deltaArea.getY()) + 3, 130, 14,
+                            juce::Justification::centredRight);
             }
             g.restoreState();
         }
@@ -4309,20 +4337,7 @@ void SpectrumEditor::timerCallback()
 
             rtaLive.process (rtaL, rtaR, SpectrumProcessor::hop);
             if (hasReference)
-            {
-                // Internal -14 LUFS normalisation of the reference analysis
-                // (settings toggle): both curves then differ by tonal balance
-                // and time alignment, not by the loudness each file carries.
-                const bool normOn = int (processor.getUiSetting ("refNormLufs", 1)) != 0;
-                const float normDb = normOn ? processor.referenceNormGainDb() : 0.0f;
-                if (std::abs (normDb) > 0.01f)
-                {
-                    const float g = juce::Decibels::decibelsToGain (normDb);
-                    for (auto& s : samplesRef)
-                        s *= g;
-                }
                 rtaReference.process (samplesRef.data(), samplesRef.data(), SpectrumProcessor::hop);
-            }
 
             const auto& vals = rtaLive.getBandLevelsDb();
             const auto& peaks = rtaLive.getBandPeaksDb();
@@ -4421,12 +4436,7 @@ void SpectrumEditor::timerCallback()
                 if (rev != avgRefRevision)
                 {
                     avgRefRevision = rev;
-                    auto avg = computeAverageReferenceBands();
-                    const bool normAvgOn = int (processor.getUiSetting ("refNormLufs", 1)) != 0;
-                    const float normAvgDb = normAvgOn ? processor.referenceNormGainDb() : 0.0f;
-                    if (std::abs (normAvgDb) > 0.01f)
-                        for (auto& v : avg)
-                            v += normAvgDb;
+                    const auto avg = computeAverageReferenceBands();
                     const int an = std::min (512, int (avg.size()));
                     for (int i = 0; i < an; ++i)
                     {

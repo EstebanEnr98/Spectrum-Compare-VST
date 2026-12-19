@@ -316,7 +316,7 @@ void MeteringSettingsPanel::build()
 
         addToggleRow ("Curva Delta (A-B)", "deltaCurve", gDelta);
         addToggleRow ("Promedio de slots", "deltaAvg",   gDelta);
-        addToggleRow ("Normalizar refs a -14 LUFS", "refNormLufs", gDelta);
+        addToggleRow ("Nivelar A/B a -14 LUFS (interno)", "refNormLufs", gDelta);
 
         addActionRow ("Acerca de",             "about",        gGen);
         addActionRow ("Exportar PNG",          "png",          gGen);

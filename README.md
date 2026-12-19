@@ -34,6 +34,18 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.12 (2026-12-19)** — El switch A/B ahora toma todo el color del lado
+  seleccionado (la mezcla para A, la referencia para B, con tus colores
+  custom incluidos) y las letras se oscurecen o aclaran solas para que siempre
+  se lean con buen contraste, con un separador fino en el medio. La
+  normalizacion a -14 LUFS ahora es SOLO
+  interna del delta: las barras del grafico siguen mostrando las mediciones
+  reales y el delta ignora la diferencia de volumen entre A y B (el nivelador
+  aplica a las dos canciones). Nueva marca chica "A-B +x.x dB" arriba a la derecha del area
+  delta con la diferencia de loudness actual entre ambas canciones (naranja
+  si A es mas fuerte, azul si B). El interruptor cambio de nombre a
+  "Nivelar A/B a -14 LUFS (interno)".
+
 - **0.11 (2026-12-18)** — Delta alineado: la lectura del delta se cambia
   entre Peaks y LUFS, y la ventana de medicion entre Instantaneo, Corto (1 s),
   Medio (3 s) y Largo (10 s) para suavizar el desfase temporal entre A y B

@@ -332,20 +332,36 @@ public:
     std::function<juce::Colour()> refColour;  // B letter = reference graph colour
     void paintButton (juce::Graphics& g, bool hover, bool down) override
     {
+        // The whole switch takes the selected side's colour (mix for A,
+        // reference for B, custom colours included) and the letters flip
+        // between dark and light ink so they always read with high contrast:
+        // selected letter solid, the other one muted, with a thin separator
+        // like the reference meter style.
         auto r = getLocalBounds().toFloat().reduced (2);
-        g.setColour (juce::Colour (0xff172737));
+        const bool bSide = getToggleState();
+        const juce::Colour mixC = mixColour != nullptr ? mixColour() : juce::Colour (0xffd1deed);
+        const juce::Colour refC = refColour != nullptr ? refColour() : juce::Colour (0xffd1deed);
+        const juce::Colour fill = bSide ? refC : mixC;
+        g.setColour (fill);
         g.fillRoundedRectangle (r, 8);
-        g.setColour (juce::Colour (0xff496785));
+        g.setColour (fill.darker (0.4f));
         g.drawRoundedRectangle (r, 8, 1);
-        auto half = r.reduced (3);
-        half.setWidth (half.getWidth() * 0.5f);
-        if (getToggleState()) half.translate (half.getWidth(), 0);
-        g.setColour (juce::Colour (hover || down ? 0xff507eae : 0xff385e87));
-        g.fillRoundedRectangle (half, 5);
+        if (hover || down)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.12f));
+            g.fillRoundedRectangle (r, 8);
+        }
+        const float luma = fill.getFloatRed() * 0.2126f + fill.getFloatGreen() * 0.7152f
+                         + fill.getFloatBlue() * 0.0722f;
+        const bool lightFill = luma > 0.55f;
+        const juce::Colour ink = lightFill ? juce::Colour (0xff16222d)
+                                          : juce::Colour (0xfff2f6fa);
         g.setFont (13.0f);
-        g.setColour (mixColour != nullptr ? mixColour() : juce::Colour (0xffd1deed));
+        g.setColour (ink.withAlpha (0.35f));
+        g.drawVerticalLine (int (getWidth() * 0.5f), r.getY() + 6.0f, r.getBottom() - 6.0f);
+        g.setColour (bSide ? ink.withAlpha (0.45f) : ink);
         g.drawText ("A", 0, 0, getWidth() / 2, getHeight(), juce::Justification::centred);
-        g.setColour (refColour != nullptr ? refColour() : juce::Colour (0xffd1deed));
+        g.setColour (bSide ? ink : ink.withAlpha (0.45f));
         g.drawText ("B", getWidth() / 2, 0, getWidth() / 2, getHeight(), juce::Justification::centred);
     }
 };
@@ -642,7 +658,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.11";
+    static constexpr const char* kReleaseVersion = "0.12";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 118;
     // Reffrey reference adaptation: compensate the display slope of the

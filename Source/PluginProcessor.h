@@ -209,7 +209,7 @@ public:
     float mixGainDb() const;
     void setReferenceStreamGainDb (float decibels);
     float referenceStreamGainDb() const;
-    float referenceNormGainDb() const;
+    float referenceIntegratedLufs() const;
 
     // Monitor utilities.
     void setMonoOperation (bool shouldBeMono);
@@ -428,7 +428,7 @@ private:
     std::atomic<float>  refGainDb{0.0f};
     std::atomic<float>  mixGainDbValue{0.0f};
     std::atomic<float>  refStreamGainDbValue{0.0f};
-    std::atomic<float>  refNormGainDb{0.0f};
+    std::atomic<float>  refIntegratedLufsDb{-120.0f};
     std::atomic<bool>   monoOperation{false};
     std::atomic<int>    refSampleOffsetValue{0};
     std::atomic<int>    loudnessMatchModeValue{0};
