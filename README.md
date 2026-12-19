@@ -34,6 +34,10 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.17 (2026-12-19)** — CPU: repintado condicional — el gráfico se redibuja
+  solo cuando cambian las series que dibuja (fallback de 500 ms) y la forma de
+  onda de referencia solo cuando cambia el playhead/zoom/región/duración
+  (antes: ambos se repintaban 30 veces por segundo incondicionalmente).
 - **0.16 (2026-12-16)** — CPU: filterbank SSE2 (4 bandas en paralelo, misma
   aritmética = bits idénticos: 174.000 valores verificados vs la versión
   anterior) + repintado de la forma de onda solo cuando cambia algo.

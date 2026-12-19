@@ -2528,7 +2528,30 @@ void ReferencePanel::timerCallback()
 
     updateControls();
     updateInfo();
-    wave.repaint();
+
+    // Redraw the waveform only when something it draws actually changed:
+    // playhead position, zoom, loop region or duration (content/revision and
+    // view changes repaint themselves above). A stopped, unhovered panel then
+    // costs nothing at 30 Hz instead of a full redraw every tick; the 500 ms
+    // fallback tick guarantees no stale frame can ever stick.
+    const double posNow  = processor.referencePosition();
+    const double zoomNow = wave.zoomFactor();
+    const double rStart  = processor.referenceRegionStart();
+    const double rEnd    = processor.referenceRegionEnd();
+    const double durNow  = processor.referenceDuration();
+    const juce::uint32 tickNow = juce::Time::getMillisecondCounter() / 500u;
+    if (posNow != lastWavePos || zoomNow != lastWaveZoom
+        || rStart != lastWaveRegionStart || rEnd != lastWaveRegionEnd
+        || durNow != lastWaveDuration || tickNow != lastWaveTick)
+    {
+        lastWavePos = posNow;
+        lastWaveZoom = zoomNow;
+        lastWaveRegionStart = rStart;
+        lastWaveRegionEnd = rEnd;
+        lastWaveDuration = durNow;
+        lastWaveTick = tickNow;
+        wave.repaint();
+    }
 }
 
 void ReferencePanel::updateControls()

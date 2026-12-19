@@ -241,6 +241,12 @@ private:
 
     int lastRevision = -1;
     int lastSlot = -2;
+
+    // Waveform repaint gating (timerCallback): redraw only when the playhead,
+    // zoom, loop region, duration or content changed; 500 ms fallback tick.
+    double lastWavePos = -1.0, lastWaveZoom = -1.0;
+    double lastWaveRegionStart = -1.0, lastWaveRegionEnd = -1.0, lastWaveDuration = -1.0;
+    juce::uint32 lastWaveTick = 0;
     // Start marked from the reference menu, resolved when the user marks the
     // loop end. Keeping it here makes cue and loop actions independent.
     double pendingLoopStart = -1.0;

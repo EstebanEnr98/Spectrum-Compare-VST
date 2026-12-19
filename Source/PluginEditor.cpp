@@ -4856,7 +4856,44 @@ void SpectrumEditor::timerCallback()
         damage.removeFromTop (44);
         if (! graphView)
             damage.removeFromBottom (255);
-        repaint (damage);
+        // Skip frames that would be pixel-identical: with the same series
+        // and the same LUFS values the paint draws exactly the same picture.
+        // The 500 ms fallback tick guarantees no stale frame can ever stick.
+        {
+            juce::uint32 sig = 2166136261u;
+            const auto mix = [&sig] (const void* p, size_t n)
+            {
+                const auto* b = static_cast<const unsigned char*> (p);
+                for (size_t i = 0; i < n; ++i)
+                    sig = (sig ^ b[i]) * 16777619u;
+            };
+            mix (bandPower.data(),             bandPower.size()             * sizeof (float));
+            mix (bandSmoothed.data(),          bandSmoothed.size()          * sizeof (float));
+            mix (bandPeak.data(),              bandPeak.size()              * sizeof (float));
+            mix (bandHeld.data(),              bandHeld.size()              * sizeof (float));
+            mix (bandRmsCurve.data(),          bandRmsCurve.size()          * sizeof (float));
+            mix (bandAveraged.data(),          bandAveraged.size()          * sizeof (float));
+            mix (referenceBandSmoothed.data(), referenceBandSmoothed.size() * sizeof (float));
+            mix (referenceBandPower.data(),    referenceBandPower.size()    * sizeof (float));
+            mix (referenceBandPeak.data(),     referenceBandPeak.size()     * sizeof (float));
+            mix (referenceBandRmsCurve.data(), referenceBandRmsCurve.size() * sizeof (float));
+            if (deltaCurveEnabled)
+            {
+                mix (deltaMixSeries.data(), deltaMixSeries.size() * sizeof (float));
+                mix (deltaRefSeries.data(), deltaRefSeries.size() * sizeof (float));
+            }
+            const float lufs[2] = { processor.meterLufsIntegrated.load(),
+                                    processor.referenceIntegratedLufs() };
+            mix (lufs, sizeof (lufs));
+
+            const juce::uint32 nowMs = juce::Time::getMillisecondCounter();
+            if (sig != lastFrameSig || nowMs - lastFrameMs >= 500u)
+            {
+                lastFrameSig = sig;
+                lastFrameMs  = nowMs;
+                repaint (damage);
+            }
+        }
     }
 }
 

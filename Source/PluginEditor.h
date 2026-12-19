@@ -677,7 +677,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.16";
+    static constexpr const char* kReleaseVersion = "0.17";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 118;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -946,6 +946,12 @@ public:
     bool deltaSeriesValid = false;
     // RMS curve (fast / medium / slow) drawn as a line over the bars.
     std::array<float, 512> bandRmsCurve{}, referenceBandRmsCurve{};
+
+    // Frame-signature gate (timerCallback): repaint only when the series
+    // that feed the bars/curves/marker actually changed; a 500 ms fallback
+    // tick guarantees no stale frame can ever stick.
+    juce::uint32 lastFrameSig = 0;
+    juce::uint32 lastFrameMs = 0;
     // Infinite timing: running power average over every processed hop.
     std::array<double, 512> bandInfPower{}, referenceBandInfPower{};
     int infFrames = 0;
