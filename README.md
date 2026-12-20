@@ -34,6 +34,14 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.20 (2026-12-16)** — CPU: idle-0 + ventana oculta + capa
+  estática. El processBlock deja de alimentar la cola de análisis
+  después de 2 s de silencio de entrada (el timer encuentra la cola
+  vacía y no analiza ni repinta, al estilo REFERENCE3); el timer del
+  editor y del panel se pausa mientras la ventana no está visible (FL
+  oculta el editor al cerrar el wrapper); y el fondo del gráfico (barra,
+  etiquetas, grilla y ticks) se dibuja una sola vez en una imagen y se
+  reutiliza en cada repintado.
 - **0.19 (2026-12-19)** — CPU (paquete1-4): el playhead de la referencia se
   dibuja en una capa propia (al moverse solo se repintan dos lineas finas, no
   toda la forma de onda); con la ventana minimizada se pausa el analisis del

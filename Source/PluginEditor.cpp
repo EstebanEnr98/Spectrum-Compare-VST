@@ -2401,7 +2401,7 @@ void SpectrumEditor::showGraphColourMenu()
 
 //==============================================================================
 // Paint - Main rendering with Logic vs T-Racks aesthetics
-void SpectrumEditor::paint (juce::Graphics& g)
+void SpectrumEditor::paintStaticSection (juce::Graphics& g)
 {
     g.fillAll (Colors::bg);
 
@@ -2515,6 +2515,30 @@ void SpectrumEditor::paint (juce::Graphics& g)
                     int ((deltaStripActive() ? deltaLane.getBottom() : graph.getBottom()) + 8),
                     40, 16, juce::Justification::centred);
     }
+}
+
+//==============================================================================
+// v0.20: la parte estatica del paint (fondo, barra superior, etiquetas,
+// grilla y ticks de frecuencia) se renderiza una sola vez a staticLayer y
+// se reutiliza; las trazas con datos se dibujan encima. La capa se
+// reconstruye solo cuando cambia alguna de sus entradas (sig).
+void SpectrumEditor::paint (juce::Graphics& g)
+{
+    const juce::uint64 sig = computeStaticLayerSig();
+    if (sig != staticLayerSig || ! staticLayer.isValid()
+        || staticLayer.getWidth() != getWidth() || staticLayer.getHeight() != getHeight())
+    {
+        staticLayerSig = sig;
+        staticLayer = juce::Image (juce::Image::ARGB,
+                                   juce::jmax (1, getWidth()), juce::jmax (1, getHeight()), true);
+        juce::Graphics sg (staticLayer);
+        paintStaticSection (sg);
+    }
+    g.drawImageAt (staticLayer, 0, 0);
+    // Restaura el estado que la seccion estatica dejaba antes (ultimo
+    // color de los labels de tick + fuente de 12 px) para la parte dinamica.
+    g.setColour (juce::Colour (0xff8598a6));
+    g.setFont (12.0f);
 
     bool sixth = detail.getSelectedId() >= 3;
     int count, firstBand;
@@ -3555,6 +3579,52 @@ void SpectrumEditor::paint (juce::Graphics& g)
     }
 }
 
+juce::uint64 SpectrumEditor::computeStaticLayerSig()
+{
+    juce::uint64 sig = 14695981039346656037ull;   // FNV-1a offset basis
+    auto mix = [&sig] (juce::uint64 v)
+    {
+        for (int i = 0; i < 8; ++i)
+            sig = (sig ^ ((v >> (i * 8)) & 0xffull)) * 1099511628211ull;
+    };
+    auto mixInt = [&mix] (int v) { mix (juce::uint64 (juce::uint32 (v))); };
+    auto mixFloat = [&mixInt] (float v) { mixInt (int (v * 1000.0f)); };
+    auto mixRectF = [&mixFloat] (juce::Rectangle<float> r)
+    {
+        mixFloat (r.getX()); mixFloat (r.getY());
+        mixFloat (r.getWidth()); mixFloat (r.getHeight());
+    };
+    auto mixBounds = [&mixInt] (const juce::Component& c)
+    {
+        const auto r = c.getBounds();
+        mixInt (r.getX()); mixInt (r.getY());
+        mixInt (r.getWidth()); mixInt (r.getHeight());
+    };
+
+    mixInt (getWidth());
+    mixInt (getHeight());
+    mixInt (graphView ? 1 : 0);
+    mixRectF (graph);
+    mixInt (deltaStripActive() ? 1 : 0);
+    mixRectF (deltaLane);
+    mixFloat (topDb());
+    mixFloat (rangeDb());
+    mixFloat (lowHz());
+    mixFloat (highHz());
+    mixInt (shouldUseRta() ? 1 : 0);
+    mixInt (range.getSelectedId());
+    mixInt (zoom.getSelectedId());
+    mixInt (axis.getSelectedId());
+    for (const auto* c : { &mode, &bands, &rate, &hold, &top, &range, &tilt,
+                            &channel, &axis, &anchor, &zoom, &detail, &presetAdapt })
+    {
+        mixInt (c->getSelectedId());
+        mixBounds (*c);
+    }
+    mixBounds (displayGain);
+    return sig;
+}
+
 //==============================================================================
 // Settings-panel <-> quick-controls bridge
 void SpectrumEditor::setChoiceParam (const char* id, int index)
@@ -4318,6 +4388,15 @@ void SpectrumEditor::timerCallback()
     // bookkeeping below only matter while the editor can be seen. The
     // FNV/signature gates self-heal on the first tick after restore.
     if (getPeer() != nullptr && getPeer()->isMinimised())
+        return;
+
+    // v0.20: el analisis de abajo solo importa mientras la ventana esta
+    // en pantalla - FL oculta el editor al cerrar el wrapper (no lo
+    // destruye), asi que sin este guard el timer seguia analizando un
+    // grafico invisible (medido: cerrar la ventana no bajaba el %).
+    // Se evalua peer+isVisible (no isShowing): los tests crean el editor
+    // sin ventana (peer nulo) y su tick manual debe seguir corriendo.
+    if (getPeer() != nullptr && ! isVisible())
         return;
 
     // Denormal-free analysis (filterbank, FFT, envelopes) for this tick.

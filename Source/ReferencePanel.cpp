@@ -2532,6 +2532,11 @@ void ReferencePanel::timerCallback()
     if (getPeer() != nullptr && getPeer()->isMinimised())
         return;
 
+    // v0.20: misma pausa que el editor - con la ventana oculta el panel
+    // no necesita controles, info ni playhead.
+    if (! isShowing())
+        return;
+
     const int revision = processor.referenceRevision();
     if (revision != lastRevision)
     {

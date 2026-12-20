@@ -146,6 +146,7 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     sampleRate.store (currentSampleRate);
 
     fifo.reset();
+    quietInputSamples.store (0, std::memory_order_relaxed);
     analysisDropped.store (0, std::memory_order_relaxed);
     refPosition = 0;
 
@@ -722,7 +723,19 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             refPlaying.store (false);
     }
 
-    fifo.finishedWrite (len1 + len2);
+    // v0.20 idle-0: tras 2 s de silencio de entrada, dejar de comprometer
+    // hops de analisis - el tick del editor encuentra la cola vacia, las
+    // series se congelan y no se dispara repintado (estilo REFERENCE3,
+    // data-driven). Medicion, mezcla y playback de la referencia de
+    // arriba no se tocan: la region reservada de la FIFO simplemente no
+    // se compromete y el siguiente bloque la sobrescribe.
+    if (pk < 1.0e-3f)
+        quietInputSamples.fetch_add (numSamples, std::memory_order_relaxed);
+    else
+        quietInputSamples.store (0, std::memory_order_relaxed);
+    const bool inputIdle = quietInputSamples.load (std::memory_order_relaxed)
+                         >= (unsigned long long) (2.0 * juce::jmax (1.0, sampleRate.load ())); 
+    fifo.finishedWrite (inputIdle ? 0 : len1 + len2);
 
     // Count dropped samples (diagnostic only)
     if (numSamples > len1 + len2)

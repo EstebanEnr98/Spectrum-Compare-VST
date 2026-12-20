@@ -420,6 +420,9 @@ private:
 
     // ---- Reference Track Handling (UltimateReference) ----
     std::atomic<unsigned long long> analysisDropped{0};
+    // v0.20 idle-0: muestras de silencio de entrada desde el ultimo bloque
+    // con senal (hilo de audio; relaxed para el gate del commit de la FIFO).
+    std::atomic<unsigned long long> quietInputSamples{0};
     mutable juce::CriticalSection uiLock;
     mutable juce::CriticalSection refsLock;
     std::vector<std::shared_ptr<Reference>> references;

@@ -677,7 +677,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.19";
+    static constexpr const char* kReleaseVersion = "0.20";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 118;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -694,6 +694,11 @@ public:
     ~SpectrumEditor() override;
 
     void paint (juce::Graphics&) override;
+    // v0.20: static background layer (barra superior, etiquetas, grilla
+    // y ticks) se renderiza una vez a imagen y se reutiliza en cada
+    // repintado; solo las trazas con datos se redibujan.
+    void paintStaticSection (juce::Graphics& g);
+    juce::uint64 computeStaticLayerSig();
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
@@ -1016,6 +1021,10 @@ public:
     juce::Slider displayGain;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Rectangle<float> graph;
+
+    // v0.20: cache de la capa estatica del paint.
+    juce::Image staticLayer;
+    juce::uint64 staticLayerSig = 0;
 
     // State
     std::vector<Bubble> bubbles;
