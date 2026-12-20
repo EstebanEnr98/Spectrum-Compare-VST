@@ -379,6 +379,7 @@ public:
 
     // Meter readouts (updated from audio thread)
     std::atomic<float> inPeak{0}, inRms{0}, inWidth{0};
+    std::atomic<float> inCorr{0.0f}, refCorr{-2.0f}; // stereo phase correlation; ref -2 = unavailable
     // v0.21 Match %: referencia-side width + peak/RMS (fuente del crest),
     // misma escala que inPeak/inRms/inWidth de la mezcla.
     std::atomic<float> refWidthVal{-1.0f};

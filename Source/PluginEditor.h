@@ -766,6 +766,8 @@ private:
     void setReferenceAverageEnabled (bool shouldShow);
     void setLufsHistoryEnabled (bool shouldShow);
     void setDeltaViewMode (int mode);
+    int deltaSpan() const;
+    void setDeltaSpan (int spanDb);
     void showStatusDump();
     juce::Colour mixGraphColour() const;
     juce::Colour referenceGraphColour() const;
@@ -777,8 +779,11 @@ private:
     bool referenceAverageEnabled = false;
     int avgRefRevision = -1;
     bool lufsHistoryEnabled = false;
-    int deltaViewMode = 0;  // 0 = franja aparte (default), 1 = solo delta
-    juce::Rectangle<float> deltaLane;
+    int deltaViewMode = 0;  // 0 = franja, 1 = solo delta, 2 = barras por zona
+    int deltaSpanDb = 5;    // persisted scale: +/-2, +/-5, +/-10 or +/-20 dB
+    juce::Rectangle<float> deltaLane, spanUpBtn, spanDnBtn;
+    float zoneDb[3]{};
+    bool zoneValid = false;
     bool deltaStripActive() const;
     bool soloDeltaActive() const;
     std::vector<float> lufsHistory;

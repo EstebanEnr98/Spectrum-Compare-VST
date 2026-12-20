@@ -34,6 +34,11 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.23 (2026-12-20)** — Master Scope: píldora MATCH centrada sobre la franja
+  delta, vista Barras por zona (Low 20-320 Hz / Mid 320 Hz-3 kHz / High
+  3-20 kHz) con escala fija ±6 dB y fila Fase; controles +/− para elegir
+  escala ±2/±5/±10/±20 dB, persistidos en ajustes de UI. Los promedios de
+  zona se calculan a 1 Hz y la actualización visual reutiliza el gate FNV.
 - **0.22 (2026-12-16)** — Osciloscopio + Diagnostico de mezcla (estilo
   REFERENCE3, sin branding): opcion "Osciloscopio (mezcla / ref)" en el
   menu del engranaje que dibuja las ultimas muestras mono de la mezcla y de

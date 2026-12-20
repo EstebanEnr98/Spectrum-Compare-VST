@@ -671,6 +671,8 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     inPeak.store (pk);
     inRms.store (numSamples ? float (std::sqrt (sq / numSamples)) : 0.0f);
     inWidth.store (float (std::sqrt (side / (mid + side + 1e-20))));
+    inCorr.store (juce::jlimit (-1.0f, 1.0f, float ((mid - side) / (mid + side + 1e-20))),
+                  std::memory_order_relaxed);
     // v0.22 Masterscope: la ventana avanza un bloque por processBlock.
     scopePos.store ((scopeBase + (unsigned) numSamples) & kScopeMask,
                     std::memory_order_relaxed);
@@ -679,9 +681,16 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     if (refN > 0)
     {
         refWidthVal.store (float (std::sqrt (refSideE / (refMidE + refSideE + 1e-20))));
+        refCorr.store (juce::jlimit (-1.0f, 1.0f,
+                       float ((refMidE - refSideE) / (refMidE + refSideE + 1e-20))),
+                       std::memory_order_relaxed);
         refPeakDb.store (juce::Decibels::gainToDecibels (float (refPk), -120.0f));
         refRmsDb.store (juce::Decibels::gainToDecibels (float (std::sqrt (refSq / double (refN))),
                                                         -120.0f));
+    }
+    else
+    {
+        refCorr.store (-2.0f, std::memory_order_relaxed);
     }
 
     // 5 second smoothed mix level used by the loudness match (BluPrint uses a
