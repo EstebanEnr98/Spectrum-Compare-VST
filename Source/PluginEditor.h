@@ -677,7 +677,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.21";
+    static constexpr const char* kReleaseVersion = "0.22";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 118;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -761,6 +761,7 @@ private:
     void setGraphLinkEnabled (bool shouldLink);
     void refreshGraphVisibility();
     void setBandViewEnabled (bool shouldShow);
+    void setScopeEnabled (bool shouldShow);
     void setDeltaCurveEnabled (bool shouldShow);
     void setReferenceAverageEnabled (bool shouldShow);
     void setLufsHistoryEnabled (bool shouldShow);
@@ -770,6 +771,8 @@ private:
     juce::Colour referenceGraphColour() const;
     void showDeltaViewMenu();
     void showFingerprintTable();
+    void showMixDiagnosis();
+    void copyScopeView();
     bool deltaCurveEnabled = false;
     bool referenceAverageEnabled = false;
     int avgRefRevision = -1;
@@ -962,6 +965,12 @@ public:
         matchAnchoPct = -1, matchDinPct = -1;
     juce::int64 matchLastMs = 0;
     juce::uint32 lastFrameMs = 0;
+    // v0.22 Osciloscopio: ventana mono copiada del procesador en el
+    // timer y dibujada encima del grafico cuando esta habilitado.
+    bool scopeEnabled = false;
+    std::array<float, 1024> scopeMixView{}, scopeRefView{};
+    int scopeViewN = 0;
+    bool scopeHasRef = false;
     // Infinite timing: running power average over every processed hop.
     std::array<double, 512> bandInfPower{}, referenceBandInfPower{};
     int infFrames = 0;

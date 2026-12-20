@@ -818,6 +818,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // Band view is off by default. Solo-band audition is keyboard driven:
     // keys 1-9 and 0 isolate the ten fixed ranges, Escape turns it off.
     bandViewEnabled = bool (processor.getUiSetting ("bandViewEnabled", false));
+    scopeEnabled = bool (processor.getUiSetting ("scopeEnabled", false));
     {
         const int savedBandMode = int (processor.getUiSetting ("bandAuditionMode", 0));
         const int savedBandIndex = int (processor.getUiSetting ("bandAuditionIndex", -1));
@@ -1717,9 +1718,11 @@ void SpectrumEditor::showSettingsMenu()
     menu.addItem (15004, scUtf8 ("Curva Delta (A-B)"), true, deltaCurveEnabled);
     menu.addItem (15005, scUtf8 ("Promedio de slots cargados"), true, referenceAverageEnabled);
     menu.addItem (15007, scUtf8 ("Historial LUFS"), true, lufsHistoryEnabled);
+    menu.addItem (15008, scUtf8 ("Osciloscopio (mezcla / ref)"), true, scopeEnabled);
 
     menu.addSeparator();
     menu.addItem (13001, scUtf8 ("Estado de medición"));
+    menu.addItem (15009, scUtf8 ("Diagnostico de mezcla"));
     menu.addItem (15006, scUtf8 ("Tabla de fingerprints"));
     menu.addItem (15002, scUtf8 ("Exportar PNG"));
     menu.addItem (15003, scUtf8 ("Exportar CSV"));
@@ -1758,6 +1761,17 @@ void SpectrumEditor::showSettingsMenu()
         if (choice == 15007)
         {
             safe->setLufsHistoryEnabled (! safe->lufsHistoryEnabled);
+            return;
+        }
+
+        if (choice == 15008)
+        {
+            safe->setScopeEnabled (! safe->scopeEnabled);
+            return;
+        }
+        if (choice == 15009)
+        {
+            safe->showMixDiagnosis();
             return;
         }
 
@@ -1899,6 +1913,18 @@ void SpectrumEditor::refreshGraphVisibility()
     repaint();
 }
 
+void SpectrumEditor::setScopeEnabled (bool shouldShow)
+{
+    scopeEnabled = shouldShow;
+    processor.setUiSetting ("scopeEnabled", scopeEnabled);
+    status.setText (scopeEnabled ? "Osciloscopio activado (mezcla / ref)"
+                                 : "Osciloscopio desactivado",
+                    juce::dontSendNotification);
+    if (scopeEnabled)
+        copyScopeView();
+    repaint();
+}
+
 void SpectrumEditor::setBandViewEnabled (bool shouldShow)
 {
     bandViewEnabled = shouldShow;
@@ -2020,6 +2046,141 @@ void SpectrumEditor::showDeltaViewMenu()
                          else if (choice == 2)
                              setDeltaViewMode (1);
                      });
+}
+
+// v0.22 Diagnostico de mezcla: lineas cortas con la diferencia medida
+// contra la referencia activa (mismas fuentes que Match %). Nombres
+// genericos: sin branding de terceros.
+void SpectrumEditor::showMixDiagnosis()
+{
+    const bool hasRef = processor.hasLoadedReference();
+    if (! hasRef)
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                                "Diagnostico de mezcla",
+                                                "Carga una referencia para comparar la mezcla.");
+        return;
+    }
+
+    juce::String t;
+
+    // Tono por grupos de frecuencia sobre las mismas bandas del Match %.
+    struct Group { const char* name; float lo, hi; };
+    const Group groups[] = {
+        { "Graves 40-160 Hz",  40.0f,   160.0f },
+        { "Medios 160-2k Hz",  160.0f,  2000.0f },
+        { "Agudos 2k-16k Hz", 2000.0f, 16000.0f }
+    };
+    const auto& centres = rtaLive.getBandCentersHz();
+    if (shouldUseRta() && ! centres.empty())
+    {
+        t << "Tono (mix vs ref):\n";
+        for (const auto& grp : groups)
+        {
+            double acc = 0.0;
+            int cnt = 0;
+            for (size_t i = 0; i < centres.size() && i < bandSmoothed.size(); ++i)
+            {
+                const float c = centres[i];
+                if (c < grp.lo || c >= grp.hi)
+                    continue;
+                const float a = bandSmoothed[i];
+                const float b = referenceBandSmoothed[i];
+                if (a < -100.0f && b < -100.0f)
+                    continue;
+                acc += juce::jlimit (-40.0, 40.0, double (a) - double (b));
+                ++cnt;
+            }
+            if (cnt == 0)
+            {
+                t << "  " << grp.name << ": sin datos\n";
+                continue;
+            }
+            const double avg = acc / double (cnt);
+            if (std::abs (avg) < 1.0)
+                t << "  " << grp.name << ": ok (" << juce::String (avg, 1) << " dB)\n";
+            else if (avg > 0.0)
+                t << "  " << grp.name << ": +" << juce::String (avg, 1)
+                  << " dB sobre ref - bajar " << juce::String (avg, 1) << " dB\n";
+            else
+                t << "  " << grp.name << ": " << juce::String (avg, 1)
+                  << " dB bajo ref - subir " << juce::String (-avg, 1) << " dB\n";
+        }
+    }
+    else
+        t << "Tono: sin datos (activa el RTA).\n";
+
+    // Loudness integrado.
+    {
+        const float mixLufs = processor.meterLufsIntegrated.load();
+        const float refLufs = processor.referenceIntegratedLufs();
+        if (mixLufs > -70.0f && refLufs > -70.0f)
+        {
+            const double d = double (mixLufs) - double (refLufs);
+            t << "Loudness: " << juce::String (mixLufs, 1) << " vs "
+              << juce::String (refLufs, 1) << " LUFS -> ";
+            if (std::abs (d) <= 1.0)
+                t << "ok (+/-1 LU)\n";
+            else if (d > 0.0)
+                t << juce::String (d, 1) << " LU sobre ref - bajar nivel\n";
+            else
+                t << juce::String (-d, 1) << " LU bajo ref - subir nivel\n";
+        }
+        else
+            t << "Loudness: sin datos\n";
+    }
+
+    // Ancho mid/side.
+    {
+        const float refW = processor.refWidthVal.load();
+        if (refW >= 0.0f)
+        {
+            const double d = double (processor.inWidth.load()) - double (refW);
+            t << "Ancho: " << juce::String (processor.inWidth.load(), 2) << " vs "
+              << juce::String (refW, 2) << " -> ";
+            if (std::abs (d) < 0.08)
+                t << "ok\n";
+            else if (d < 0.0)
+                t << "mas estrecha - abrir panoramas\n";
+            else
+                t << "mas ancha - cerrar panoramas\n";
+        }
+        else
+            t << "Ancho: sin datos de ref\n";
+    }
+
+    // Dinamica (crest = peak - RMS en dB).
+    {
+        const float inPk = processor.inPeak.load();
+        const float inRm = processor.inRms.load();
+        const float rfPk = processor.refPeakDb.load();
+        const float rfRm = processor.refRmsDb.load();
+        if (inPk > 0.0f && inRm > 0.0f && rfPk > -110.0f && rfRm > -110.0f)
+        {
+            const double crestMix = double (juce::Decibels::gainToDecibels (inPk, -120.0f))
+                                     - double (juce::Decibels::gainToDecibels (inRm, -120.0f));
+            const double crestRef = double (rfPk) - double (rfRm);
+            const double d = crestMix - crestRef;
+            t << "Dinamica: crest " << juce::String (crestMix, 1) << " vs "
+              << juce::String (crestRef, 1) << " dB -> ";
+            if (std::abs (d) < 1.5)
+                t << "ok\n";
+            else if (d < 0.0)
+                t << juce::String (-d, 1) << " dB mas comprimida - soltar compresion\n";
+            else
+                t << juce::String (d, 1) << " dB mas dinamica que la ref\n";
+        }
+        else
+            t << "Dinamica: sin datos\n";
+    }
+
+    if (matchOverallPct >= 0)
+        t << "Match general: " << matchOverallPct << " %\n";
+
+    t << "\nRef: " << processor.activeReferenceName();
+
+    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                            "Diagnostico de mezcla", t);
 }
 
 void SpectrumEditor::showFingerprintTable()
@@ -3538,6 +3699,50 @@ void SpectrumEditor::paint (juce::Graphics& g)
         g.restoreState();
     }
 
+    // v0.22 Osciloscopio (opcional): ultimos samples mono de mezcla y
+    // referencia encima del grafico. Off por defecto: sin cambio visual
+    // hasta que se activa desde el menu del engranaje.
+    if (scopeEnabled && scopeViewN > 1)
+    {
+        const int x0 = graph.getX();
+        const int x1 = graph.getRight();
+        const int cy = graph.getCentreY();
+        const float amp = graph.getHeight() * 0.45f;
+
+        g.setColour (juce::Colours::black.withAlpha (0.45f));
+        g.fillRect (graph);
+
+        g.saveState();
+        g.reduceClipRegion (graph.toNearestInt());
+
+        g.setColour (juce::Colours::white.withAlpha (0.20f));
+        g.drawHorizontalLine (cy, x0, x1);
+
+        auto trace = [&] (const std::array<float, 1024>& data, juce::Colour col, float alpha)
+        {
+            juce::Path p;
+            for (int i = 0; i < scopeViewN; ++i)
+            {
+                const float v = juce::jlimit (-1.0f, 1.0f, data[size_t (i)]);
+                const float x = float (x0) + float (x1 - x0) * float (i) / float (scopeViewN - 1);
+                const float y = float (cy) - v * amp;
+                if (i == 0) p.startNewSubPath (x, y);
+                else         p.lineTo (x, y);
+            }
+            g.setColour (col.withAlpha (alpha));
+            g.strokePath (p, juce::PathStrokeType (1.2f));
+        };
+        if (scopeHasRef)
+            trace (scopeRefView, juce::Colours::orange, 0.75f);
+        trace (scopeMixView, juce::Colours::white, 0.9f);
+        g.restoreState();
+
+        g.setColour (juce::Colour (0xff8598a6));
+        g.setFont (10.0f);
+        g.drawText ("scope: mix (blanco) / ref (naranja)", x0 + 6, graph.getBottom() - 15,
+                    260, 12, juce::Justification::centredLeft);
+    }
+
     if (inspecting && graph.contains (inspectPoint))
     {
         float hz = hzForX (inspectPoint.x);
@@ -4409,6 +4614,23 @@ static int matchPctFromDiff (double diff, double fullScale)
     return int (std::lround (juce::jlimit (0.0, 100.0, pct)));
 }
 
+// v0.22 Osciloscopio: trae los ultimos samples mono del procesador
+// para paint() cuando el osciloscopio esta habilitado.
+void SpectrumEditor::copyScopeView()
+{
+    scopeViewN = 1024;
+    processor.copyScopeWindow (scopeMixView.data(), scopeRefView.data(), scopeViewN);
+    scopeHasRef = false;
+    for (int i = 0; i < scopeViewN; ++i)
+    {
+        if (std::abs (scopeRefView[size_t (i)]) > 1.0e-4f)
+        {
+            scopeHasRef = true;
+            break;
+        }
+    }
+}
+
 void SpectrumEditor::timerCallback()
 {
     // Paused while the window is minimised: analysis, repaints and
@@ -5029,6 +5251,10 @@ void SpectrumEditor::timerCallback()
         }
     }
 
+    // v0.22 Osciloscopio: copia la ventana solo cuando hay pintura
+    // pendiente; el FNV de abajo la incluye en la firma del frame.
+    if (scopeEnabled && displayDirty)
+        copyScopeView();
     // Repaint only when fresh analysis data arrived or the display was reset,
     // and only over the zone that can change with data: the top bar (0-44) and
     // the bottom panel (static gradient + child components) never depend on
@@ -5071,6 +5297,11 @@ void SpectrumEditor::timerCallback()
             const int matchVals[5] = { matchOverallPct, matchTonoPct, matchLoudPct,
                                        matchAnchoPct, matchDinPct };
             mix (matchVals, sizeof (matchVals));
+            if (scopeEnabled)
+            {
+                mix (scopeMixView.data(), scopeMixView.size() * sizeof (float));
+                mix (scopeRefView.data(), scopeRefView.size() * sizeof (float));
+            }
 
             const juce::uint32 nowMs = juce::Time::getMillisecondCounter();
             if (sig != lastFrameSig || nowMs - lastFrameMs >= 500u)

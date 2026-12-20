@@ -462,6 +462,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         regionLast = juce::jlimit (regionFirst + 1, length, regionLast);
     }
     const double regionSpanSec = regionEnd - regionStart;
+    const unsigned scopeBase = scopePos.load (std::memory_order_relaxed);
     for (int i = 0; i < numSamples; ++i)
     {
         float lv = l[i];
@@ -552,6 +553,9 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 refMidE += double (rl + rr) * (rl + rr);
                 refSideE += double (rl - rr) * (rl - rr);
                 ++refN;
+                // v0.22 Masterscope: ventana mono de la referencia.
+                scopeRefData[size_t ((scopeBase + (unsigned) i) & kScopeMask)]
+                    .store (0.5f * (rl + rr), std::memory_order_relaxed);
             }
 
             if (i < int (latencyBlockMix.size()))
@@ -559,6 +563,9 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 latencyBlockMix[size_t (i)] = 0.5f * (lv + rv);
                 latencyBlockRef[size_t (i)] = 0.5f * (rl + rr);
             }
+            // v0.22 Masterscope: ventana mono de la mezcla.
+            scopeMixData[size_t ((scopeBase + (unsigned) i) & kScopeMask)]
+                .store (0.5f * (lv + rv), std::memory_order_relaxed);
 
             if (! useHostPosition && refPlayingNow)
             {
@@ -664,6 +671,9 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     inPeak.store (pk);
     inRms.store (numSamples ? float (std::sqrt (sq / numSamples)) : 0.0f);
     inWidth.store (float (std::sqrt (side / (mid + side + 1e-20))));
+    // v0.22 Masterscope: la ventana avanza un bloque por processBlock.
+    scopePos.store ((scopeBase + (unsigned) numSamples) & kScopeMask,
+                    std::memory_order_relaxed);
 
     // v0.21 Match %: ancho y crest de la referencia para el editor.
     if (refN > 0)
@@ -1063,6 +1073,24 @@ void SpectrumProcessor::setReferenceRegion (double startSeconds, double endSecon
     refPlayheadSec.store (start);
     refPosition = start * active->sampleRate;
     refRevision.fetch_add (1);
+}
+
+// v0.22: ultimos samples mono de mezcla y ref para el osciloscopio.
+void SpectrumProcessor::copyScopeWindow (float* mixOut, float* refOut, int n) const
+{
+    if (n <= 0)
+        return;
+    const int m = juce::jmin (n, scopeLen);
+    const unsigned base = scopePos.load (std::memory_order_relaxed);
+    for (int i = 0; i < m; ++i)
+    {
+        const unsigned idx = (base + (unsigned) (scopeLen - m) + (unsigned) i)
+                             & kScopeMask;
+        mixOut[i] = scopeMixData[idx].load (std::memory_order_relaxed);
+        refOut[i] = scopeRefData[idx].load (std::memory_order_relaxed);
+    }
+    for (int i = m; i < n; ++i)
+        mixOut[i] = refOut[i] = 0.0f;
 }
 
 bool SpectrumProcessor::autoLoopLoudestSection (double preferredSpanSec)

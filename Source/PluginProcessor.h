@@ -206,6 +206,8 @@ public:
     // v0.21: mueve el loop a la seccion mas fuerte de la referencia activa
     // (preferredSpanSec <= 0 = ventana de 8 s o la mitad de la pista).
     bool autoLoopLoudestSection (double preferredSpanSec);
+    // v0.22: copia los ultimos n samples mono (mezcla y ref) para el scope.
+    void copyScopeWindow (float* mixOut, float* refOut, int n) const;
 
     void setReferenceLoop (bool shouldLoop);
     bool isReferenceLoop() const;
@@ -430,6 +432,12 @@ private:
     // v0.20 idle-0: muestras de silencio de entrada desde el ultimo bloque
     // con senal (hilo de audio; relaxed para el gate del commit de la FIFO).
     std::atomic<unsigned long long> quietInputSamples{0};
+    // v0.22 Masterscope lite: ultimos samples mono (mezcla y ref) para el
+    // osciloscopio del editor; relaxed porque solo sincroniza la vista.
+    static constexpr int scopeLen = 2048;
+    static constexpr unsigned kScopeMask = static_cast<unsigned> (scopeLen - 1);
+    std::array<std::atomic<float>, scopeLen> scopeMixData{}, scopeRefData{};
+    std::atomic<unsigned> scopePos{0};
     mutable juce::CriticalSection uiLock;
     mutable juce::CriticalSection refsLock;
     std::vector<std::shared_ptr<Reference>> references;

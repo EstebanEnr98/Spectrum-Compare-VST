@@ -34,6 +34,15 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.22 (2026-12-16)** — Osciloscopio + Diagnostico de mezcla (estilo
+  REFERENCE3, sin branding): opcion "Osciloscopio (mezcla / ref)" en el
+  menu del engranaje que dibuja las ultimas muestras mono de la mezcla y de
+  la referencia encima del grafico (ventana de 2048 samples escrita en el
+  hilo de audio, repintado por firma FNV, off por defecto), y accion
+  "Diagnostico de mezcla" que muestra lineas cortas con la diferencia
+  medida contra la referencia activa: tono por bandas (40-160 / 160-2k /
+  2k-16k Hz), loudness (LUFS), ancho (mid/side) y dinamica (crest), con la
+  sugerencia de ajuste.
 - **0.21 (2026-12-16)** — Match % + auto-loop (funciones estilo
   REFERENCE3): lectura **Match** en la esquina del gráfico con el % de
   coincidencia de tono (RMS de la diferencia por banda), loudness (LUFS
