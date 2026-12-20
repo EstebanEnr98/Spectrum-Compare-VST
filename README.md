@@ -34,6 +34,12 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.19 (2026-12-19)** — CPU (paquete1-4): el playhead de la referencia se
+  dibuja en una capa propia (al moverse solo se repintan dos lineas finas, no
+  toda la forma de onda); con la ventana minimizada se pausa el analisis del
+  timer; el escaneo de la carpeta de presets corre solo al abrir un menu de
+  presets (no cada 2.5 s); y processBlock recorre el buffer una sola vez
+  (medicion + mezcla en el mismo ciclo, misma aritmetica = bits identicos).
 - **0.18 (2026-12-19)** — FTZ/DAZ en los hilos de DSP (audio + análisis):
   activa flush-to-zero/denormals-are-zero al estilo lsp-dsp-lib; las colas de
   silencio dejan de caer en denormales (operaciones ~17× más lentas medidas);

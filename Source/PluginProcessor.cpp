@@ -225,32 +225,11 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const float* r = numCh > 1 ? buffer.getReadPointer (1) : l;
 
     // ---- Metering (audio thread) -----------------------------------------
+    // Peak/RMS/width accumulators: folded into the reference mix loop below so
+    // the input buffer is traversed once instead of twice (same per-sample
+    // arithmetic in the same order — bit-identical values).
     float pk = 0;
     double sq = 0, mid = 0, side = 0;
-
-    for (int i = 0; i < numSamples; ++i)
-    {
-        const float lv = l[i];
-        const float rv = r[i];
-        pk = std::max (pk, std::max (std::abs (lv), std::abs (rv)));
-        sq += (double (lv) * lv + double (rv) * rv) * 0.5;
-        mid += (lv + rv) * (lv + rv);
-        side += (lv - rv) * (lv - rv);
-    }
-
-    inPeak.store (pk);
-    inRms.store (numSamples ? float (std::sqrt (sq / numSamples)) : 0.0f);
-    inWidth.store (float (std::sqrt (side / (mid + side + 1e-20))));
-
-    // 5 second smoothed mix level used by the loudness match (BluPrint uses a
-    // 5 s listen window). One-pole on the mean square keeps it cheap.
-    {
-        const double blockMean = numSamples ? sq / numSamples : 0.0;
-        const double srNow = juce::jmax (8000.0, sampleRate.load());
-        const float alpha = float (1.0 - std::exp (-double (numSamples) / (srNow * 5.0)));
-        mixMeanSquare += alpha * (float (blockMean) - mixMeanSquare);
-        mixRmsDb.store (juce::Decibels::gainToDecibels (std::sqrt (juce::jmax (0.0f, mixMeanSquare)), -120.0f));
-    }
 
     // True peak / LUFS metering (chunked to avoid stack overflow)
     double blockTrue = 0;
@@ -290,43 +269,6 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             }
         }
     }
-
-    // Publish maximum since editor's previous read
-    auto publishMaximum = [] (std::atomic<float>& target, float value)
-    {
-        float old = target.load (std::memory_order_relaxed);
-        while (value > old && !target.compare_exchange_weak (old, value,
-                                                              std::memory_order_relaxed,
-                                                              std::memory_order_relaxed)) {}
-    };
-
-    publishMaximum (pendingSamplePeak, pk);
-    publishMaximum (pendingTruePeak, float (blockTrue));
-
-    if (resetMeterPeaks.exchange (false))
-    {
-        meterPeakMax.store (0);
-        meterTruePeakMax.store (0);
-        peakHoldRemaining = truePeakHoldRemaining = 0;
-    }
-
-    // Separate audio-thread peak holds; 1 second hold, followed by 18 dB/s release
-    const double elapsed = double (numSamples) / sampleRate.load();
-
-    auto advanceHold = [elapsed] (float current, float value, double& remaining)
-    {
-        if (value > 0.0f && value >= current)
-        {
-            remaining = 1.0;
-            return value;
-        }
-        const double releaseTime = std::max (0.0, elapsed - remaining);
-        remaining = std::max (0.0, remaining - elapsed);
-        return std::max (value, current * float (std::pow (10.0, -18.0 * releaseTime / 20.0)));
-    };
-
-    meterPeakMax.store (advanceHold (meterPeakMax.load(), pk, peakHoldRemaining));
-    meterTruePeakMax.store (advanceHold (meterTruePeakMax.load(), float (blockTrue), truePeakHoldRemaining));
 
     loudnessSamples = std::min (loudnessSamples + size_t (numSamples),
                                 size_t (std::ceil (sampleRate.load() * 3.0)));
@@ -519,6 +461,11 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     {
         float lv = l[i];
         float rv = r[i];
+        // Metering accumulators (former separate pass over the buffer).
+        pk = std::max (pk, std::max (std::abs (lv), std::abs (rv)));
+        sq += (double (lv) * lv + double (rv) * rv) * 0.5;
+        mid += (lv + rv) * (lv + rv);
+        side += (lv - rv) * (lv - rv);
         float rl = 0, rr = 0;
 
         if (ref)
@@ -700,6 +647,58 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         buffer.setSample (0, i, outL);
         if (numCh > 1) buffer.setSample (1, i, outR);
     }
+
+    // Metering results (accumulated in the mix loop above) and peak publishing.
+    inPeak.store (pk);
+    inRms.store (numSamples ? float (std::sqrt (sq / numSamples)) : 0.0f);
+    inWidth.store (float (std::sqrt (side / (mid + side + 1e-20))));
+
+    // 5 second smoothed mix level used by the loudness match (BluPrint uses a
+    // 5 s listen window). One-pole on the mean square keeps it cheap.
+    {
+        const double blockMean = numSamples ? sq / numSamples : 0.0;
+        const double srNow = juce::jmax (8000.0, sampleRate.load());
+        const float alpha = float (1.0 - std::exp (-double (numSamples) / (srNow * 5.0)));
+        mixMeanSquare += alpha * (float (blockMean) - mixMeanSquare);
+        mixRmsDb.store (juce::Decibels::gainToDecibels (std::sqrt (juce::jmax (0.0f, mixMeanSquare)), -120.0f));
+    }
+
+    // Publish maximum since editor's previous read
+    auto publishMaximum = [] (std::atomic<float>& target, float value)
+    {
+        float old = target.load (std::memory_order_relaxed);
+        while (value > old && !target.compare_exchange_weak (old, value,
+                                                              std::memory_order_relaxed,
+                                                              std::memory_order_relaxed)) {}
+    };
+
+    publishMaximum (pendingSamplePeak, pk);
+    publishMaximum (pendingTruePeak, float (blockTrue));
+
+    if (resetMeterPeaks.exchange (false))
+    {
+        meterPeakMax.store (0);
+        meterTruePeakMax.store (0);
+        peakHoldRemaining = truePeakHoldRemaining = 0;
+    }
+
+    // Separate audio-thread peak holds; 1 second hold, followed by 18 dB/s release
+    const double elapsed = double (numSamples) / sampleRate.load();
+
+    auto advanceHold = [elapsed] (float current, float value, double& remaining)
+    {
+        if (value > 0.0f && value >= current)
+        {
+            remaining = 1.0;
+            return value;
+        }
+        const double releaseTime = std::max (0.0, elapsed - remaining);
+        remaining = std::max (0.0, remaining - elapsed);
+        return std::max (value, current * float (std::pow (10.0, -18.0 * releaseTime / 20.0)));
+    };
+
+    meterPeakMax.store (advanceHold (meterPeakMax.load(), pk, peakHoldRemaining));
+    meterTruePeakMax.store (advanceHold (meterTruePeakMax.load(), float (blockTrue), truePeakHoldRemaining));
 
     if (ref)
     {

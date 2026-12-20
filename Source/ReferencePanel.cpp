@@ -652,10 +652,43 @@ void ReferenceWaveform::drawOverview (juce::Graphics& g, const juce::Rectangle<f
     g.setColour (juce::Colours::white.withAlpha (0.55f));
     g.drawRect (juce::Rectangle<float> (vx1, area.getY(), juce::jmax (2.0f, vx2 - vx1), area.getHeight()), 1.0f);
 
-    // Playhead.
-    const float px = xForOverview (processor.referencePosition());
-    g.setColour (refPlay);
-    g.drawVerticalLine (int (px), area.getY(), area.getBottom());
+}
+
+void ReferencePlayheadLayer::paint (juce::Graphics& g)
+{
+    const auto& w = owner;
+    if (w.waveMin.empty() || w.waveMax.empty() || w.duration <= 1.0e-9)
+        return;
+
+    // Overview strip playhead.
+    {
+        const auto area = w.overviewArea();
+        const float px = w.xForOverview (w.processor.referencePosition());
+        g.setColour (refPlay);
+        g.drawVerticalLine (int (px), area.getY(), area.getBottom());
+    }
+
+    // Plot playhead and head marker.
+    {
+        const auto p = w.plotArea();
+        const double position = w.processor.referencePosition();
+        if (position >= w.viewStart && position <= w.viewEnd)
+        {
+            const float px = w.xForTime (position);
+            g.setColour (refPlay);
+            g.drawVerticalLine (int (px), p.getY() - 1.0f, p.getBottom());
+
+            juce::Path head;
+            head.addTriangle (px - 4.0f, p.getY() - 1.0f, px + 4.0f, p.getY() - 1.0f,
+                              px, p.getY() + 5.0f);
+            g.fillPath (head);
+        }
+    }
+}
+
+void ReferenceWaveform::resized()
+{
+    playheadLayer.setBounds (getLocalBounds());
 }
 
 void ReferenceWaveform::paint (juce::Graphics& g)
@@ -675,10 +708,6 @@ void ReferenceWaveform::paint (juce::Graphics& g)
                     getLocalBounds(), juce::Justification::centred);
         return;
     }
-
-    // Follow the playhead while it is running and the view is zoomed in.
-    if (followPlayhead && processor.isReferencePlaying())
-        ensureVisible (processor.referencePosition());
 
     const auto ruler = rulerArea();
     const auto cues = cueLane();
@@ -806,20 +835,6 @@ void ReferenceWaveform::paint (juce::Graphics& g)
         g.setFont (juce::Font (juce::FontOptions (9.0f)));
         g.drawText (clockText (cueDragTime), int (x) - 28, int (p.getBottom()) - 16, 56, 12,
                     juce::Justification::centred, false);
-    }
-
-    // Playhead.
-    const double position = processor.referencePosition();
-    if (position >= viewStart && position <= viewEnd)
-    {
-        const float px = xForTime (position);
-        g.setColour (refPlay);
-        g.drawVerticalLine (int (px), p.getY() - 1.0f, p.getBottom());
-
-        juce::Path head;
-        head.addTriangle (px - 4.0f, p.getY() - 1.0f, px + 4.0f, p.getY() - 1.0f,
-                          px, p.getY() + 5.0f);
-        g.fillPath (head);
     }
 
     // Hover readout.
@@ -2512,6 +2527,11 @@ void ReferencePanel::resized()
 
 void ReferencePanel::timerCallback()
 {
+    // Paused while the window is minimised: controls, info readout and
+    // waveform gates below only matter while the panel can be seen.
+    if (getPeer() != nullptr && getPeer()->isMinimised())
+        return;
+
     const int revision = processor.referenceRevision();
     if (revision != lastRevision)
     {
@@ -2529,20 +2549,27 @@ void ReferencePanel::timerCallback()
     updateControls();
     updateInfo();
 
+    // Follow the playhead while it is running and the view is zoomed in.
+    if (wave.isFollowing() && processor.isReferencePlaying())
+        wave.ensureVisible (processor.referencePosition());
+
     // Redraw the waveform only when something it draws actually changed:
-    // playhead position, zoom, loop region or duration (content/revision and
-    // view changes repaint themselves above). A stopped, unhovered panel then
-    // costs nothing at 30 Hz instead of a full redraw every tick; the 500 ms
-    // fallback tick guarantees no stale frame can ever stick.
+    // zoom, loop region, duration, view range or content (revision repaints
+    // itself above). Playhead-only movement repaints just the thin playhead
+    // layer — the waveform itself does not draw the playhead any more. The
+    // 500 ms fallback tick guarantees no stale frame can ever stick.
     const double posNow  = processor.referencePosition();
     const double zoomNow = wave.zoomFactor();
     const double rStart  = processor.referenceRegionStart();
     const double rEnd    = processor.referenceRegionEnd();
     const double durNow  = processor.referenceDuration();
+    const double viewA   = wave.visibleStart();
+    const double viewB   = wave.visibleEnd();
     const juce::uint32 tickNow = juce::Time::getMillisecondCounter() / 500u;
-    if (posNow != lastWavePos || zoomNow != lastWaveZoom
-        || rStart != lastWaveRegionStart || rEnd != lastWaveRegionEnd
-        || durNow != lastWaveDuration || tickNow != lastWaveTick)
+    const bool posChanged = posNow != lastWavePos;
+    if (zoomNow != lastWaveZoom || rStart != lastWaveRegionStart || rEnd != lastWaveRegionEnd
+        || durNow != lastWaveDuration || tickNow != lastWaveTick
+        || viewA != lastWaveViewStart || viewB != lastWaveViewEnd)
     {
         lastWavePos = posNow;
         lastWaveZoom = zoomNow;
@@ -2550,7 +2577,14 @@ void ReferencePanel::timerCallback()
         lastWaveRegionEnd = rEnd;
         lastWaveDuration = durNow;
         lastWaveTick = tickNow;
+        lastWaveViewStart = viewA;
+        lastWaveViewEnd = viewB;
         wave.repaint();
+    }
+    else if (posChanged)
+    {
+        lastWavePos = posNow;
+        wave.repaintPlayhead();
     }
 }
 

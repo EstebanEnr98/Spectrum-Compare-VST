@@ -677,7 +677,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.18";
+    static constexpr const char* kReleaseVersion = "0.19";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 118;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -1040,7 +1040,6 @@ public:
     // genre folder re-categorises it).
     CustomPresets customPresets { getUltimateReferenceDataDir().getChildFile ("Presets") };
     bool customLibraryReady = false;
-    double lastPresetFolderCheckMs = 0.0;
     juce::String builtinPresetSignature { "<uninitialized>" };
     std::vector<SongPreset> songPresets;
     bool graphView = false, settingsOpen = false;

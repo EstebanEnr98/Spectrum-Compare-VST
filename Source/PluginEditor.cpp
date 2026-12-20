@@ -4314,6 +4314,12 @@ bool SpectrumEditor::isOnBarBody (juce::Point<float> p) const
 // Timer Callback - Main analysis loop
 void SpectrumEditor::timerCallback()
 {
+    // Paused while the window is minimised: analysis, repaints and
+    // bookkeeping below only matter while the editor can be seen. The
+    // FNV/signature gates self-heal on the first tick after restore.
+    if (getPeer() != nullptr && getPeer()->isMinimised())
+        return;
+
     // Denormal-free analysis (filterbank, FFT, envelopes) for this tick.
     const DspFtzScope ftzScope;
     initBinState();
@@ -4323,18 +4329,8 @@ void SpectrumEditor::timerCallback()
 
     syncEditorFromParams();
 
-    // Pick up preset files moved, renamed or edited directly in the presets
-    // folder. Scanning the whole song library costs directory I/O, so it runs
-    // every 2.5 s instead of every 750 ms — the refresh itself is unchanged
-    // (it only reloads when the folder signature changed).
-    {
-        const double presetNowMs = juce::Time::getMillisecondCounterHiRes();
-        if (presetNowMs - lastPresetFolderCheckMs >= 2500.0)
-        {
-            lastPresetFolderCheckMs = presetNowMs;
-            syncCustomPresetsFromDisk();
-        }
-    }
+    // Preset folder scans run only when a preset menu opens (showPresetMenu
+    // and buildPresetFolderMenu) and right after mutations — not on a timer.
 
     // Sample short-term LUFS once per second for the history overlay.
     if (lufsHistoryEnabled)

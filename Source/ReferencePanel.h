@@ -14,11 +14,34 @@
 //   Double click ...... add a cue at that time
 //   Right click ....... cue menu / loop menu
 //   Overview strip .... drag to pan, click to centre
+class ReferenceWaveform;
+
+// Playhead layer: draws only the moving playhead marks (overview strip line,
+// plot line and head triangle) on a transparent child component. The waveform
+// then skips repainting when only the playhead moved — this layer repaints
+// two thin lines instead of the whole pane.
+class ReferencePlayheadLayer : public juce::Component
+{
+public:
+    explicit ReferencePlayheadLayer (ReferenceWaveform& w) : owner (w)
+    {
+        setInterceptsMouseClicks (false, false);
+    }
+
+    void paint (juce::Graphics& g) override;
+
+private:
+    ReferenceWaveform& owner;
+};
+
 class ReferenceWaveform : public juce::Component,
                           public juce::TooltipClient
 {
 public:
-    explicit ReferenceWaveform (SpectrumProcessor& p) : processor (p) {}
+    explicit ReferenceWaveform (SpectrumProcessor& p) : processor (p)
+    {
+        addAndMakeVisible (playheadLayer);
+    }
 
     std::function<void (double)> onSeek;
     std::function<void (double, double)> onLoopChanged;
@@ -51,6 +74,9 @@ public:
     double visibleStart() const { return viewStart; }
     double visibleEnd() const { return viewEnd; }
     double zoomFactor() const;
+
+    void resized() override;
+    void repaintPlayhead() { playheadLayer.repaint(); }
 
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -101,6 +127,8 @@ private:
     double viewStart = 0.0, viewEnd = 0.0;
     bool followPlayhead = true;
 
+    friend class ReferencePlayheadLayer;
+
     bool readOnly = false;
     bool previewActive = false;
     double previewStart = 0.0, previewEnd = 0.0;
@@ -120,6 +148,8 @@ private:
 
     float hoverX = -1.0f;
     bool hoverPlot = false;
+
+    ReferencePlayheadLayer playheadLayer { *this };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ReferenceWaveform)
 };
@@ -247,6 +277,7 @@ private:
     double lastWavePos = -1.0, lastWaveZoom = -1.0;
     double lastWaveRegionStart = -1.0, lastWaveRegionEnd = -1.0, lastWaveDuration = -1.0;
     juce::uint32 lastWaveTick = 0;
+    double lastWaveViewStart = -1.0, lastWaveViewEnd = -1.0;
     // Start marked from the reference menu, resolved when the user marks the
     // loop end. Keeping it here makes cue and loop actions independent.
     double pendingLoopStart = -1.0;
