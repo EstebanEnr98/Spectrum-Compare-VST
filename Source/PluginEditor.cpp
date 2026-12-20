@@ -2582,6 +2582,23 @@ void SpectrumEditor::paint (juce::Graphics& g)
     juce::Colour sepGradTop = isTRacks ? Colors::trSepGradTop : Colors::logicSepGradTop;
     juce::Colour sepGradBot = isTRacks ? Colors::trSepGradBot : Colors::logicSepGradBot;
 
+    // v0.21 Match %: lectura estilo REFERENCE3 arriba a la derecha del
+    // grafico (solo con referencia cargada; el gate FNV del timer ya
+    // repinta cuando los valores cambian).
+    if (matchOverallPct >= 0)
+    {
+        juce::String matchText = juce::String ("Match ") + juce::String (matchOverallPct)
+                                + juce::String (" %");
+        if (matchTonoPct >= 0)  matchText << juce::String ("   tono ")  << matchTonoPct;
+        if (matchLoudPct >= 0)  matchText << juce::String ("  loud ")  << matchLoudPct;
+        if (matchAnchoPct >= 0) matchText << juce::String ("  ancho ") << matchAnchoPct;
+        if (matchDinPct >= 0)   matchText << juce::String ("  din ")   << matchDinPct;
+        g.setColour (juce::Colour (0xff8598a6));
+        g.setFont (12.0f);
+        g.drawText (matchText, graph.getRight() - 360, graph.getY() + 4, 356, 16,
+                    juce::Justification::centredRight);
+    }
+
     // Mix trace (A). Hidden independently from the reference overlay so the
     // user can look at one graph at a time. Drawn through a callable so the
     // order can be swapped with the reference overlay: whichever source is
@@ -4382,6 +4399,16 @@ bool SpectrumEditor::isOnBarBody (juce::Point<float> p) const
 
 //==============================================================================
 // Timer Callback - Main analysis loop
+// v0.21: maps a difference to a 0-100 match percentage (fullScale = the
+// difference that scores 0; diffs are used as absolute values).
+static int matchPctFromDiff (double diff, double fullScale)
+{
+    if (! std::isfinite (diff))
+        return -1;
+    const double pct = 100.0 * (1.0 - std::abs (diff) / fullScale);
+    return int (std::lround (juce::jlimit (0.0, 100.0, pct)));
+}
+
 void SpectrumEditor::timerCallback()
 {
     // Paused while the window is minimised: analysis, repaints and
@@ -4923,6 +4950,85 @@ void SpectrumEditor::timerCallback()
         referenceSlots.refresh();
     }
 
+    // v0.21 Match % (estilo REFERENCE3): tono, loudness, ancho y dinamica
+    // mapeados a 0-100 contra la referencia; -1 = sin datos. Se actualiza
+    // a 1 Hz para que los numeros no titilen bloque a bloque.
+    {
+        const juce::int64 nowMatchMs = juce::Time::getMillisecondCounter();
+        if (! hasReference)
+        {
+            matchOverallPct = matchTonoPct = matchLoudPct = matchAnchoPct = matchDinPct = -1;
+            matchLastMs = 0;
+        }
+        else if (matchLastMs == 0 || nowMatchMs - matchLastMs >= 1000)
+        {
+            matchLastMs = nowMatchMs;
+            matchOverallPct = matchTonoPct = matchLoudPct = matchAnchoPct = matchDinPct = -1;
+            int sum = 0, dims = 0;
+
+            // Tono: RMS (dB) de la diferencia A-B por banda; bandas en
+            // silencio de ambos lados se ignoran y el diff se recorta a +-40 dB.
+            if (useRta && ! rtaLive.getBandCentersHz().empty())
+            {
+                const int n = std::min (int (bandSmoothed.size()), int (referenceBandSmoothed.size()));
+                double acc = 0.0;
+                int cnt = 0;
+                for (int i = 0; i < n; ++i)
+                {
+                    const float a = bandSmoothed[size_t (i)];
+                    const float b = referenceBandSmoothed[size_t (i)];
+                    if (a < -100.0f && b < -100.0f)
+                        continue;
+                    const double d = juce::jlimit (-40.0, 40.0, double (a) - double (b));
+                    acc += d * d;
+                    ++cnt;
+                }
+                if (cnt > 0)
+                {
+                    matchTonoPct = matchPctFromDiff (std::sqrt (acc / double (cnt)), 6.0);
+                    sum += matchTonoPct;
+                    ++dims;
+                }
+            }
+
+            // Loudness: LUFS integrado de la mezcla vs el de la referencia.
+            const float mixLufs = processor.meterLufsIntegrated.load();
+            const float refLufs = processor.referenceIntegratedLufs();
+            if (mixLufs > -70.0f && refLufs > -70.0f)
+            {
+                matchLoudPct = matchPctFromDiff (double (mixLufs) - double (refLufs), 6.0);
+                sum += matchLoudPct;
+                ++dims;
+            }
+
+            // Ancho: ratio mid/side de la entrada vs el de la referencia.
+            const float refW = processor.refWidthVal.load();
+            if (refW >= 0.0f)
+            {
+                matchAnchoPct = matchPctFromDiff (double (processor.inWidth.load()) - double (refW), 0.5);
+                sum += matchAnchoPct;
+                ++dims;
+            }
+
+            // Dinamica: crest (peak-RMS) de la entrada vs el de la referencia.
+            const float inPk = processor.inPeak.load();
+            const float inRm = processor.inRms.load();
+            const float rfPk = processor.refPeakDb.load();
+            const float rfRm = processor.refRmsDb.load();
+            if (inPk > 0.0f && inRm > 0.0f && rfPk > -110.0f && rfRm > -110.0f)
+            {
+                const double crestMix = double (juce::Decibels::gainToDecibels (inPk, -120.0f))
+                                       - double (juce::Decibels::gainToDecibels (inRm, -120.0f));
+                matchDinPct = matchPctFromDiff (crestMix - (double (rfPk) - double (rfRm)), 6.0);
+                sum += matchDinPct;
+                ++dims;
+            }
+
+            if (dims > 0)
+                matchOverallPct = sum / dims;
+        }
+    }
+
     // Repaint only when fresh analysis data arrived or the display was reset,
     // and only over the zone that can change with data: the top bar (0-44) and
     // the bottom panel (static gradient + child components) never depend on
@@ -4962,6 +5068,9 @@ void SpectrumEditor::timerCallback()
             const float lufs[2] = { processor.meterLufsIntegrated.load(),
                                     processor.referenceIntegratedLufs() };
             mix (lufs, sizeof (lufs));
+            const int matchVals[5] = { matchOverallPct, matchTonoPct, matchLoudPct,
+                                       matchAnchoPct, matchDinPct };
+            mix (matchVals, sizeof (matchVals));
 
             const juce::uint32 nowMs = juce::Time::getMillisecondCounter();
             if (sig != lastFrameSig || nowMs - lastFrameMs >= 500u)

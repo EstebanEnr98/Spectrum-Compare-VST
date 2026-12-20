@@ -1941,6 +1941,8 @@ void ReferencePanel::showReferenceMenu()
     loopMenu.addItem (207, u8 ("Duplicar loop (x2)"), hasReference && ! syncMode);
     loopMenu.addItem (208, u8 ("Mover loop atras"), hasReference && ! syncMode);
     loopMenu.addItem (209, u8 ("Mover loop adelante"), hasReference && ! syncMode);
+    loopMenu.addSeparator();
+    loopMenu.addItem (210, u8 ("Loop: seccion mas fuerte (auto)"), hasReference && ! syncMode);
 
     juce::PopupMenu syncMenu;
     syncMenu.addItem (300, u8 ("Set: tomar el playhead del DAW"), hasReference);
@@ -2172,6 +2174,20 @@ void ReferencePanel::showReferenceMenu()
                             {
                                 proc.moveReferenceLoop (1);
                                 safe->wave.zoomToRegion();
+                            }
+                            else if (result == 210)
+                            {
+                                // v0.21: auto-loop de la seccion mas fuerte
+                                // (RMS envelope + ventana deslizante dentro
+                                // del processor; no bloquea el hilo de audio).
+                                const double span = proc.referenceRegionEnd()
+                                                  - proc.referenceRegionStart();
+                                if (proc.autoLoopLoudestSection (span >= 0.5 ? span : 0.0))
+                                {
+                                    proc.setReferenceLoop (true);
+                                    proc.setUiSetting ("refLoop", true);
+                                    safe->wave.zoomToRegion();
+                                }
                             }
                             else if (result == 300)
                             {

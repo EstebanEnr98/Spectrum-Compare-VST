@@ -34,6 +34,13 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.21 (2026-12-16)** — Match % + auto-loop (funciones estilo
+  REFERENCE3): lectura **Match** en la esquina del gráfico con el % de
+  coincidencia de tono (RMS de la diferencia por banda), loudness (LUFS
+  integrado), ancho (mid/side) y dinámica (crest) contra la referencia,
+  actualizada a 1 Hz; y **Loop: sección más fuerte** en el menú de
+  referencia (envolvente RMS + ventana deslizante sobre el PCM en memoria,
+  sin bloquear el hilo de audio).
 - **0.20 (2026-12-16)** — CPU: idle-0 + ventana oculta + capa
   estática. El processBlock deja de alimentar la cola de análisis
   después de 2 s de silencio de entrada (el timer encuentra la cola

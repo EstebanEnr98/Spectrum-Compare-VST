@@ -231,6 +231,10 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // arithmetic in the same order — bit-identical values).
     float pk = 0;
     double sq = 0, mid = 0, side = 0;
+    // v0.21 Match %: acumuladores del lado de la referencia (solo
+    // muestras de ref audibles; no tocan la salida).
+    double refSq = 0, refMidE = 0, refSideE = 0, refPk = 0;
+    int refN = 0;
 
     // True peak / LUFS metering (chunked to avoid stack overflow)
     double blockTrue = 0;
@@ -541,6 +545,13 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             {
                 rl = sample (0) * refTrim;
                 rr = sample (1) * refTrim;
+                // v0.21 Match %: mismas formulas de ancho/crest que el
+                // lado de la mezcla (mid/side sobre rl, rr).
+                refPk = std::max (refPk, double (std::max (std::abs (rl), std::abs (rr))));
+                refSq += double (rl) * rl + double (rr) * rr;
+                refMidE += double (rl + rr) * (rl + rr);
+                refSideE += double (rl - rr) * (rl - rr);
+                ++refN;
             }
 
             if (i < int (latencyBlockMix.size()))
@@ -653,6 +664,15 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     inPeak.store (pk);
     inRms.store (numSamples ? float (std::sqrt (sq / numSamples)) : 0.0f);
     inWidth.store (float (std::sqrt (side / (mid + side + 1e-20))));
+
+    // v0.21 Match %: ancho y crest de la referencia para el editor.
+    if (refN > 0)
+    {
+        refWidthVal.store (float (std::sqrt (refSideE / (refMidE + refSideE + 1e-20))));
+        refPeakDb.store (juce::Decibels::gainToDecibels (float (refPk), -120.0f));
+        refRmsDb.store (juce::Decibels::gainToDecibels (float (std::sqrt (refSq / double (refN))),
+                                                        -120.0f));
+    }
 
     // 5 second smoothed mix level used by the loudness match (BluPrint uses a
     // 5 s listen window). One-pole on the mean square keeps it cheap.
@@ -1043,6 +1063,86 @@ void SpectrumProcessor::setReferenceRegion (double startSeconds, double endSecon
     refPlayheadSec.store (start);
     refPosition = start * active->sampleRate;
     refRevision.fetch_add (1);
+}
+
+bool SpectrumProcessor::autoLoopLoudestSection (double preferredSpanSec)
+{
+    Reference* r = nullptr;
+    {
+        const juce::ScopedLock lock (refsLock);
+        r = active.get();
+    }
+    if (r == nullptr || r->audio.getNumSamples() < 64)
+        return false;
+
+    // Message-thread only: los swaps de ref ocurren en este mismo hilo,
+    // asi que el escaneo corre sin el lock y jamas bloquea el hilo de
+    // audio (que solo try-lockea refsLock).
+    const double sr = r->sampleRate > 0.0 ? r->sampleRate : 44100.0;
+    const double duration = r->durationSec();
+    if (duration < 0.5)
+        return false;
+
+    double span = preferredSpanSec;
+    if (span < 0.5)
+        span = juce::jmin (8.0, duration * 0.5);
+    span = juce::jmin (span, duration);
+
+    const int n = r->audio.getNumSamples();
+    const int ch = r->audio.getNumChannels();
+    const int hop = juce::jmax (1, int (sr * 0.02));          // envolvente de 20 ms
+    const double hopSec = double (hop) / sr;
+    const int hops = n / hop;
+    if (hops < 2)
+        return false;
+
+    std::vector<double> env (size_t (hops), 0.0);
+    for (int h = 0; h < hops; ++h)
+    {
+        double acc = 0.0;
+        const int s0 = h * hop;
+        for (int c = 0; c < ch; ++c)
+        {
+            const float* d = r->audio.getReadPointer (c, s0);
+            for (int i = 0; i < hop; ++i)
+                acc += double (d[i]) * double (d[i]);
+        }
+        env[size_t (h)] = acc;
+    }
+
+    // Ventana deslizante de 'span' sobre la energia -> argmax.
+    const int win = juce::jmax (1, int (span / hopSec + 0.5));
+    double run = 0.0, best = -1.0;
+    int bestH = 0;
+    for (int h = 0; h < hops; ++h)
+    {
+        run += env[size_t (h)];
+        if (h >= win)
+            run -= env[size_t (h - win)];
+        if (h >= win - 1 && run > best)
+        {
+            best = run;
+            bestH = h - win + 1;
+        }
+    }
+
+    const double start = juce::jlimit (0.0, juce::jmax (0.0, duration - span),
+                                       double (bestH) * hopSec);
+    const double end = juce::jmin (duration, start + span);
+    {
+        const juce::ScopedLock lock (refsLock);
+        if (active.get() != r)      // el swap ocurrio durante el escaneo
+            return false;
+        r->regionStartSec = start;
+        r->regionEndSec = end;
+        refRegionStartSec.store (start);
+        refRegionEndSec.store (end);
+        refSeekSec.store (start);
+        refPlayheadSec.store (start);
+        refPosition = start * r->sampleRate;
+        refRevision.fetch_add (1);
+    }
+    return true;
 }
 
 double SpectrumProcessor::referenceRegionStart() const

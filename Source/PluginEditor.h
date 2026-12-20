@@ -677,7 +677,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.20";
+    static constexpr const char* kReleaseVersion = "0.21";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 118;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -956,6 +956,11 @@ public:
     // that feed the bars/curves/marker actually changed; a 500 ms fallback
     // tick guarantees no stale frame can ever stick.
     juce::uint32 lastFrameSig = 0;
+
+    // v0.21 Match % (-1 = sin datos); se recalcula a 1 Hz en timerCallback.
+    int matchOverallPct = -1, matchTonoPct = -1, matchLoudPct = -1,
+        matchAnchoPct = -1, matchDinPct = -1;
+    juce::int64 matchLastMs = 0;
     juce::uint32 lastFrameMs = 0;
     // Infinite timing: running power average over every processed hop.
     std::array<double, 512> bandInfPower{}, referenceBandInfPower{};
