@@ -778,6 +778,10 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         refRmsDb.store (juce::Decibels::gainToDecibels (float (std::sqrt (refSq / double (refN))),
                                                         -120.0f));
     }
+    else
+    {
+        refCorr.store (-2.0f, std::memory_order_relaxed);
+    }
 
     // 5 second smoothed mix level used by the loudness match (BluPrint uses a
     // 5 s listen window). One-pole on the mean square keeps it cheap.
