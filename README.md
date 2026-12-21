@@ -34,6 +34,14 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.24 (2026-12-21)** — Fix de Match LUFS: la ganancia de la mezcla
+  (`mixGainDb`) solo se aplicaba a la salida de audio, mientras que la de la
+  referencia (`refGainDb`) entraba ademas en el espectro y en el medidor; al
+  usar "Match referencia a -14 LUFS" el audio quedaba igualado pero el
+  grafico mostraba la mezcla ~5.5 dB por encima de la referencia (chips del
+  delta) mientras el marcador A-B marcaba 0.0. Ahora `mixGainDb` entra
+  tambien en el analisis de A (espectro, LUFS ebur128, peak/RMS/ancho),
+  simetrico con `refTrim` en B, y dejo de re-aplicarse en la salida.
 - **0.23 (2026-12-16)** — Panel de medicion (Master Scope, estilo
   REFERENCE3, sin branding) + fix de audio: pildora **MATCH** centrada
   arriba de la franja delta (reemplaza el texto de la esquina mientras hay
