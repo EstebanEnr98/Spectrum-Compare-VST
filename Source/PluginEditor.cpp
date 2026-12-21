@@ -2113,7 +2113,7 @@ void SpectrumEditor::showMixDiagnosis()
     // Loudness integrado.
     {
         const float mixLufs = processor.meterLufsIntegrated.load();
-        const float refLufs = processor.referenceIntegratedLufs();
+        const float refLufs = processor.referenceIntegratedLufsLive();
         if (mixLufs > -70.0f && refLufs > -70.0f)
         {
             const double d = double (mixLufs) - double (refLufs);
@@ -3303,7 +3303,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
             // offsets between A and B. The same measurements feed the small
             // A-B dB marker drawn at the top-right of the delta area.
             const float lMix = processor.meterLufsIntegrated.load();
-            const float lRef = processor.referenceIntegratedLufs();
+            const float lRef = processor.referenceIntegratedLufsLive();
             float mixSh = 0.0f, refSh = 0.0f;
             if (int (processor.getUiSetting ("refNormLufs", 1)) != 0)
             {
@@ -5215,7 +5215,7 @@ void SpectrumEditor::timerCallback()
 
             // Loudness: LUFS integrado de la mezcla vs el de la referencia.
             const float mixLufs = processor.meterLufsIntegrated.load();
-            const float refLufs = processor.referenceIntegratedLufs();
+            const float refLufs = processor.referenceIntegratedLufsLive();
             if (mixLufs > -70.0f && refLufs > -70.0f)
             {
                 matchLoudPct = matchPctFromDiff (double (mixLufs) - double (refLufs), 6.0);
@@ -5292,7 +5292,7 @@ void SpectrumEditor::timerCallback()
                 mix (deltaRefSeries.data(), deltaRefSeries.size() * sizeof (float));
             }
             const float lufs[2] = { processor.meterLufsIntegrated.load(),
-                                    processor.referenceIntegratedLufs() };
+                                    processor.referenceIntegratedLufsLive() };
             mix (lufs, sizeof (lufs));
             const int matchVals[5] = { matchOverallPct, matchTonoPct, matchLoudPct,
                                        matchAnchoPct, matchDinPct };

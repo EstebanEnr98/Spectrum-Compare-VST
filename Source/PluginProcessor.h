@@ -240,6 +240,9 @@ public:
     void setReferenceStreamGainDb (float decibels);
     float referenceStreamGainDb() const;
     float referenceIntegratedLufs() const;
+    // v0.23 fix: integrado EN VIVO de la referencia (fallback al de archivo)
+    // mientras no haya frames de ref medidos).
+    float referenceIntegratedLufsLive() const;
 
     // Monitor utilities.
     void setMonoOperation (bool shouldBeMono);
@@ -509,6 +512,13 @@ private:
 
     ebur128_state* loudnessState = nullptr;
     int loudnessChannels = 2;
+    // v0.23 fix: estado ebur128 propio de la referencia (integrado vivo).
+    ebur128_state* refLoudnessState = nullptr;
+    const Reference* refLoudnessOwner = nullptr;
+    int refLoudnessChannels = 0;
+    size_t refLoudnessSamples = 0;
+    std::atomic<float> refLufsIntegratedLive{-120.0f};
+    std::vector<float> refLoudScratch;
     std::vector<float> rmsHistory;
     size_t rmsIndex = 0, rmsCount = 0;
     double rmsSum = 0;

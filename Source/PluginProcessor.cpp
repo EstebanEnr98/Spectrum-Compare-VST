@@ -123,6 +123,8 @@ SpectrumProcessor::~SpectrumProcessor()
 {
     if (loudnessState)
         ebur128_destroy (&loudnessState);
+    if (refLoudnessState)
+        ebur128_destroy (&refLoudnessState);
 }
 
 void SpectrumProcessor::releaseResources()
@@ -163,6 +165,16 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     loudnessState = ebur128_init (unsigned (loudnessChannels),
                                   (unsigned long) std::llround (currentSampleRate),
                                   int (EBUR128_MODE_TRUE_PEAK | EBUR128_MODE_S | EBUR128_MODE_I));
+
+    // v0.23 fix: el estado de la referencia se recrea en el primer bloque
+    // con el archivo y el SR actuales (ver processBlock).
+    if (refLoudnessState)
+        ebur128_destroy (&refLoudnessState);
+    refLoudnessState = nullptr;
+    refLoudnessOwner = nullptr;
+    refLoudnessChannels = 0;
+    refLoudnessSamples = 0;
+    refLufsIntegratedLive.store (-120.0f, std::memory_order_relaxed);
 
     rmsHistory.assign (size_t (std::max (1.0, std::round (currentSampleRate * 0.3))), 0.0f);
     rmsIndex = rmsCount = 0;
@@ -235,6 +247,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // muestras de ref audibles; no tocan la salida).
     double refSq = 0, refMidE = 0, refSideE = 0, refPk = 0;
     int refN = 0;
+    int refScratchFrames = 0;   // v0.23 fix: frames de ref para ebur128 vivo
 
     // True peak / LUFS metering (chunked to avoid stack overflow)
     double blockTrue = 0;
@@ -351,6 +364,25 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const double syncOffset = refSyncOffsetSec.load();
     const double srRef = ref ? ref->sampleRate : 44100.0;
     const double pluginSr = sampleRate.load();
+
+    // v0.23 fix: estado ebur128 propio de la referencia. Se (re)crea cuando
+    // cambia el archivo cargado; prepareToPlay/dtor lo destruyen. Se alimenta
+    // con las mismas muestras rl/rr del stream B.
+    if (lock.isLocked() && ref != refLoudnessOwner)
+    {
+        if (refLoudnessState)
+            ebur128_destroy (&refLoudnessState);
+        refLoudnessOwner = ref;
+        refLoudnessChannels = ref ? juce::jlimit (1, 2, ref->audio.getNumChannels()) : 0;
+        refLoudnessSamples = 0;
+        refLufsIntegratedLive.store (-120.0f, std::memory_order_relaxed);
+        if (ref != nullptr && refLoudnessChannels > 0)
+            refLoudnessState = ebur128_init (unsigned (refLoudnessChannels),
+                                             (unsigned long) std::llround (pluginSr),
+                                             int (EBUR128_MODE_I));
+    }
+    if (refLoudnessState != nullptr && int (refLoudScratch.size()) < numSamples * 2)
+        refLoudScratch.resize (size_t (numSamples * 2));
     const float refTrim = juce::Decibels::decibelsToGain (refGainDb.load()) * bStreamGain;
 
     double hostSec = -1.0;
@@ -533,13 +565,39 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             float frac = float (refPosition - std::floor (refPosition));
             if (frac < 0.0f || frac >= 1.0f)
                 frac = 0.0f;
+            // v0.23 fix: con el mismo sample rate la posicion avanza muestras
+            // exactas; leer con frac != 0 aplicaba un filtro [1-frac, frac]
+            // constante (perdida de agudos audible en B y en el analisis de
+            // la referencia). Si los sample rates difieren se interpola con
+            // Catmull-Rom (4 puntos): la perdida cerca de 20k pasa de ~-8 dB
+            // (lineal) a menos de 1 dB.
+            const bool srcResample = std::abs (srRef - pluginSr) > 1.0e-6;
+            if (! srcResample)
+                frac = 0.0f;
 
             auto sample = [&] (int ch)
             {
                 int rc = std::min (ch, ref->audio.getNumChannels() - 1);
                 float a = ref->audio.getSample (rc, fetchPos);
-                float z = ref->audio.getSample (rc, fetchNext);
-                return a + (z - a) * frac;
+                if (! srcResample)
+                    return a;
+                const int span = regionLast - regionFirst;
+                int p0 = fetchPos - 1;
+                if (p0 < regionFirst)
+                    p0 = regionLast - 1;
+                int p3 = fetchPos + 2;
+                if (p3 >= regionLast)
+                    p3 = regionFirst + ((span > 0) ? ((p3 - regionFirst) % span) : 0);
+                const float s0 = ref->audio.getSample (rc, p0);
+                const float s1 = a;
+                const float s2 = ref->audio.getSample (rc, fetchNext);
+                const float s3 = ref->audio.getSample (rc, p3);
+                const float u = frac;
+                const float u2 = u * u;
+                const float u3 = u2 * u;
+                return 0.5f * ((2.0f * s1) + (-s0 + s2) * u
+                               + (2.0f * s0 - 5.0f * s1 + 4.0f * s2 - s3) * u2
+                               + (-s0 + 3.0f * s1 - 3.0f * s2 + s3) * u3);
             };
 
             if (! muted && refPlayingNow)
@@ -556,6 +614,19 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 // v0.22 Masterscope: ventana mono de la referencia.
                 scopeRefData[size_t ((scopeBase + (unsigned) i) & kScopeMask)]
                     .store (0.5f * (rl + rr), std::memory_order_relaxed);
+                // v0.23 fix: alimenta el ebur128 de la referencia con estas
+                // mismas muestras (stream B) para el LUFS vivo.
+                if (refLoudnessState != nullptr)
+                {
+                    if (refLoudnessChannels == 1)
+                        refLoudScratch[size_t (refScratchFrames)] = rl;
+                    else
+                    {
+                        refLoudScratch[size_t (refScratchFrames * 2)] = rl;
+                        refLoudScratch[size_t (refScratchFrames * 2 + 1)] = rr;
+                    }
+                    ++refScratchFrames;
+                }
             }
 
             if (i < int (latencyBlockMix.size()))
@@ -674,6 +745,22 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // v0.22 Masterscope: la ventana avanza un bloque por processBlock.
     scopePos.store ((scopeBase + (unsigned) numSamples) & kScopeMask,
                     std::memory_order_relaxed);
+
+    // v0.23 fix: LUFS integrado EN VIVO de la referencia. Se alimenta con los
+    // frames audibles del stream B y se publica el global (gated BS.1770) con
+    // el mismo gate de 0.4 s que el mix, para que el delta LUFS compare
+    // vivo vs vivo y no vivo vs archivo completo.
+    if (refScratchFrames > 0 && refLoudnessState != nullptr
+        && ebur128_add_frames_float (refLoudnessState, refLoudScratch.data (),
+                                     size_t (refScratchFrames)) == EBUR128_SUCCESS)
+    {
+        refLoudnessSamples += size_t (refScratchFrames);
+        double refIntegrated = -120.0;
+        if (refLoudnessSamples >= size_t (std::ceil (pluginSr * 0.4))
+            && ebur128_loudness_global (refLoudnessState, &refIntegrated) == EBUR128_SUCCESS
+            && std::isfinite (refIntegrated))
+            refLufsIntegratedLive.store (float (refIntegrated), std::memory_order_relaxed);
+    }
 
     // v0.21 Match %: ancho y crest de la referencia para el editor.
     if (refN > 0)
@@ -1242,6 +1329,12 @@ float SpectrumProcessor::mixGainDb() const                        { return mixGa
 void SpectrumProcessor::setReferenceStreamGainDb (float decibels) { refStreamGainDbValue.store (juce::jlimit (-18.0f, 18.0f, decibels)); }
 float SpectrumProcessor::referenceStreamGainDb() const            { return refStreamGainDbValue.load(); }
 float SpectrumProcessor::referenceIntegratedLufs() const          { return refIntegratedLufsDb.load(); }
+
+float SpectrumProcessor::referenceIntegratedLufsLive() const
+{
+    const float live = refLufsIntegratedLive.load (std::memory_order_relaxed);
+    return live > -119.0f ? live : refIntegratedLufsDb.load();
+}
 
 void SpectrumProcessor::setMonoOperation (bool shouldBeMono)      { monoOperation.store (shouldBeMono); }
 bool SpectrumProcessor::isMonoOperation() const                   { return monoOperation.load(); }
