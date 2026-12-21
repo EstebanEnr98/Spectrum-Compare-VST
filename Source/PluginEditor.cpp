@@ -4868,6 +4868,7 @@ void SpectrumEditor::timerCallback()
 
     std::array<float, SpectrumProcessor::hop> samples{}, samplesRight{}, samplesRef{}, samplesRefRight{};
     std::array<float, SpectrumProcessor::hop> samplesRawL{}, samplesRawR{};
+    std::array<float, SpectrumProcessor::hop> samplesRawRefL{}, samplesRawRefR{}, refSideBuf{};
     int processed = 0;
     bool sameMode = true;
 
@@ -4925,7 +4926,8 @@ void SpectrumEditor::timerCallback()
 
     // 8 hops per 30 Hz tick = 245,760 samples/s, enough for 192 kHz audio.
     while (processed++ < 8 && processor.popFFT (samples, &samplesRight, &samplesRef, &samplesRefRight,
-                                                &sameMode, &samplesRawL, &samplesRawR))
+                                                &sameMode, &samplesRawL, &samplesRawR,
+                                                &samplesRawRefL, &samplesRawRefR))
     {
         displayDirty = true;   // a hop arrived: the curves may change
         if (!sameMode) continue;
@@ -4946,7 +4948,26 @@ void SpectrumEditor::timerCallback()
 
             rtaLive.process (rtaL, rtaR, SpectrumProcessor::hop);
             if (hasReference)
-                rtaReference.process (samplesRef.data(), samplesRef.data(), SpectrumProcessor::hop);
+            {
+                // v0.23 fix: el banco de la referencia corre en el MISMO dominio
+                // de canales que el live (par estereo crudo + mismo mapeo del
+                // combo). Antes entraba el downmix mono (fifoRef) y el promedio
+                // de envolventes del live superaba al env del downmix donde el
+                // contenido es ancho: la ref parecia filtrada desde ~200 Hz.
+                const float* rtaRefL = samplesRawRefL.data();
+                const float* rtaRefR = samplesRawRefR.data();
+                if (chMode == 2)      rtaRefR = rtaRefL;
+                else if (chMode == 3) rtaRefL = rtaRefR;
+                else if (chMode == 5)
+                {
+                    for (int s = 0; s < SpectrumProcessor::hop; ++s)
+                        refSideBuf[size_t (s)] = 0.5f * (samplesRawRefL[size_t (s)]
+                                                       - samplesRawRefR[size_t (s)]);
+                    rtaRefL = refSideBuf.data();
+                    rtaRefR = refSideBuf.data();
+                }
+                rtaReference.process (rtaRefL, rtaRefR, SpectrumProcessor::hop);
+            }
 
             const auto& vals = rtaLive.getBandLevelsDb();
             const auto& peaks = rtaLive.getBandPeaksDb();

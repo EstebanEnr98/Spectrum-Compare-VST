@@ -680,6 +680,8 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             fifoRawRight[k]   = rv;
             fifoRef[k]        = choose (rl, rr);
             fifoRefRight[k]   = mode == 3 ? rr : fifoRef[k];
+            fifoRawRefLeft[k]  = rl;
+            fifoRawRefRight[k] = rr;
         }
 
         // Band audition: filter both streams with the same band-pass so the
@@ -899,7 +901,9 @@ bool SpectrumProcessor::popFFT (std::array<float, hop>& dst,
                                 std::array<float, hop>* refRight,
                                 bool* matchesCurrentMode,
                                 std::array<float, hop>* rawLeft,
-                                std::array<float, hop>* rawRight)
+                                std::array<float, hop>* rawRight,
+                                std::array<float, hop>* rawRefLeft,
+                                std::array<float, hop>* rawRefRight)
 {
     if (fifo.getNumReady() < hop)
         return false;
@@ -920,7 +924,9 @@ bool SpectrumProcessor::popFFT (std::array<float, hop>& dst,
         if (refLeft)    (*refLeft)[size_t (i)] = fifoRef[idx];
         if (refRight)   (*refRight)[size_t (i)] = fifoRefRight[idx];
         if (rawLeft)    (*rawLeft)[size_t (i)] = fifoRawLeft[idx];
-        if (rawRight)   (*rawRight)[size_t (i)] = fifoRawRight[idx];
+        if (rawRight)    (*rawRight)[size_t (i)] = fifoRawRight[idx];
+        if (rawRefLeft)  (*rawRefLeft)[size_t (i)] = fifoRawRefLeft[idx];
+        if (rawRefRight) (*rawRefRight)[size_t (i)] = fifoRawRefRight[idx];
     }
 
     fifo.finishedRead (l1 + l2);

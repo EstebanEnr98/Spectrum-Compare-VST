@@ -373,7 +373,9 @@ public:
                  std::array<float, hop>* refRight = nullptr,
                  bool* matchesCurrentMode = nullptr,
                  std::array<float, hop>* rawLeft = nullptr,
-                 std::array<float, hop>* rawRight = nullptr);
+                 std::array<float, hop>* rawRight = nullptr,
+                 std::array<float, hop>* rawRefLeft = nullptr,
+                 std::array<float, hop>* rawRefRight = nullptr);
 
     // Atomic state for editor (lock-free readouts)
     std::atomic<bool> audition{false};
@@ -538,6 +540,7 @@ private:
     // mode averages the two envelopes exactly like MeteringClone (averaging
     // the mono mix instead cancels uncorrelated stereo content).
     std::array<float, size * 8> fifoRawLeft{}, fifoRawRight{};
+    std::array<float, size * 8> fifoRawRefLeft{}, fifoRawRefRight{};
     std::array<unsigned char, size * 8> fifoMode{};
 
     // Cached parameter snapshots to avoid unnecessary DSP reconfig
