@@ -310,14 +310,18 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     double blockTrue = 0;
     constexpr int chunkSize = 512;
     float interleaved[chunkSize * 2];
+    // v0.24: la ganancia de A (mixGainDb) entra tambien en el analisis
+    // (espectro, LUFS, peak/RMS/width), simetrico con refTrim en B, para
+    // que el Match se vea igual de los dos lados. La salida no la re-aplica.
+    const float aStreamGain = juce::Decibels::decibelsToGain (mixGainDbValue.load());
 
     for (int start = 0; start < numSamples; start += chunkSize)
     {
         int num = std::min (chunkSize, numSamples - start);
         for (int i = 0; i < num; ++i)
         {
-            float lv = l[start + i];
-            float rv = r[start + i];
+            float lv = l[start + i] * aStreamGain;
+            float rv = r[start + i] * aStreamGain;
             interleaved[i * loudnessChannels] = lv;
             if (loudnessChannels > 1)
                 interleaved[i * 2 + 1] = rv;
@@ -394,7 +398,6 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const bool outputReference = audition.load() && ref;
     const bool overlapReference = refOverlapEnabled.load() && ref;
     const float overlapGain = refOverlapGain.load();
-    const float aStreamGain = juce::Decibels::decibelsToGain (mixGainDbValue.load());
     const float bStreamGain = juce::Decibels::decibelsToGain (refStreamGainDbValue.load());
     const bool monoMonitor = monoOperation.load();
     const int sampleTrim = refSampleOffsetValue.load();
@@ -560,8 +563,8 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const unsigned scopeBase = scopePos.load (std::memory_order_relaxed);
     for (int i = 0; i < numSamples; ++i)
     {
-        float lv = l[i];
-        float rv = r[i];
+        float lv = l[i] * aStreamGain;
+        float rv = r[i] * aStreamGain;
         // Metering accumulators (former separate pass over the buffer).
         pk = std::max (pk, std::max (std::abs (lv), std::abs (rv)));
         sq += (double (lv) * lv + double (rv) * rv) * 0.5;
@@ -773,8 +776,8 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         if (bandMode == 2)
         {
             // Difference: filtered mix minus the aligned filtered reference.
-            outL = mixL * aStreamGain - refL;
-            outR = mixR * aStreamGain - refR;
+            outL = mixL - refL;
+            outR = mixR - refR;
         }
         else if (outputReference)
         {
@@ -788,15 +791,15 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             const float mr = bandMode == 1 ? mixR : rv;
             const float bl = bandMode == 1 ? refL : rl;
             const float br = bandMode == 1 ? refR : rr;
-            outL = ml * aStreamGain + bl * overlapGain;
-            outR = mr * aStreamGain + br * overlapGain;
+            outL = ml + bl * overlapGain;
+            outR = mr + br * overlapGain;
         }
         else
         {
             const float ml = bandMode == 1 ? mixL : lv;
             const float mr = bandMode == 1 ? mixR : rv;
-            outL = ml * aStreamGain;
-            outR = mr * aStreamGain;
+            outL = ml;
+            outR = mr;
         }
 
         if (monoMonitor)
