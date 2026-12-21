@@ -34,6 +34,20 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.23 (2026-12-16)** — Panel de medicion (Master Scope, estilo
+  REFERENCE3, sin branding) + fix de audio: pildora **MATCH** centrada
+  arriba de la franja delta (reemplaza el texto de la esquina mientras hay
+  delta activo), vista **"Barras por zona"** nueva en el menu Delta (Low
+  20-320 / Mid 320-3k / High 3k-20k con el promedio mix-ref, escala +/-6 y
+  umbral +/-1 de alerta) mas fila **Fase** (correlacion mix -1..+1), botones
+  **+/-** al borde izquierdo de la franja que ciclan la escala del delta
+  (+/-2/5/10/20, defecto +/-5, con radios en el menu), escala del delta
+  propia (antes dependia del Range del grafico). Fix de audio: el lector de
+  la referencia ya no aplica el filtro lineal de agudos (muestra exacta con
+  el mismo sample rate, Catmull-Rom cuando los SR difieren) y el delta de
+  LUFS / MATCH ahora comparan el integrado **en vivo** de la mezcla contra
+  el integrado **en vivo** de la referencia (antes: vivo vs archivo
+  completo), con la referencia midida por su propio ebur128.
 - **0.22 (2026-12-16)** — Osciloscopio + Diagnostico de mezcla (estilo
   REFERENCE3, sin branding): opcion "Osciloscopio (mezcla / ref)" en el
   menu del engranaje que dibuja las ultimas muestras mono de la mezcla y de

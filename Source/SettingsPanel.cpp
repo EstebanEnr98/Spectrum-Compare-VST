@@ -308,7 +308,7 @@ void MeteringSettingsPanel::build()
         const int gGen   = groupNames.indexOf ("General");
 
         addComboRow ("Vista Delta", "deltaView",
-                     { "Franja aparte", "Solo delta" }, gDelta);
+                     { "Franja aparte", "Solo delta", "Barras por zona" }, gDelta);
         addComboRow ("Lectura delta", "deltaRead",
                      { "Peaks", "LUFS" }, gDelta);
         addComboRow ("Ventana delta", "deltaWindow",

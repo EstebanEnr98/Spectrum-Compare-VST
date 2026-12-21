@@ -775,7 +775,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     ab.refColour = [this] { return referenceGraphColour(); };
 
     deltaButton.setTitle ("Delta");
-    deltaButton.setTooltip (scUtf8 ("Curva Delta (A-B): clic para activar o apagar; clic derecho para elegir la vista (franja aparte / solo delta)"));
+    deltaButton.setTooltip (scUtf8 ("Curva Delta (A-B): clic para activar o apagar; clic derecho para elegir la vista (franja aparte / solo delta / barras por zona)"));
     deltaButton.setToggleState (deltaCurveEnabled, juce::dontSendNotification);
     deltaButton.onClick = [this] { setDeltaCurveEnabled (! deltaCurveEnabled); };
     deltaButton.onRightClick = [this] { showDeltaViewMenu(); };
@@ -1997,19 +1997,48 @@ void SpectrumEditor::showStatusDump()
 
 void SpectrumEditor::setDeltaViewMode (int mode)
 {
-    deltaViewMode = mode == 1 ? 1 : 0;
+    deltaViewMode = (mode == 1 || mode == 2) ? mode : 0;
     processor.setUiSetting ("deltaViewMode", deltaViewMode);
     status.setText (deltaViewMode == 0 ? "Delta: franja aparte (por defecto)"
-                                       : "Delta: solo delta",
+                    : deltaViewMode == 1 ? "Delta: solo delta"
+                                         : "Delta: barras por zona",
                     juce::dontSendNotification);
     settingsPanel.refreshCustom();
     resized();   // the lane appears/disappears with the view mode
     repaint();
 }
 
+// v0.23: escala del delta en +/-dB (defecto +/-5, estilo REF3).
+int SpectrumEditor::deltaSpan() const
+{
+    const int s = int (processor.getUiSetting ("deltaSpan", 5));
+    return (s == 2 || s == 5 || s == 10 || s == 20) ? s : 5;
+}
+
+void SpectrumEditor::setDeltaSpan (int span)
+{
+    if (span != 2 && span != 5 && span != 10 && span != 20)
+        span = 5;
+    processor.setUiSetting ("deltaSpan", span);
+    status.setText (juce::String ("Escala delta: +/-") + juce::String (span) + " dB",
+                    juce::dontSendNotification);
+    repaint();
+}
+
+void SpectrumEditor::cycleDeltaSpan (int dir)
+{
+    const int spans[4] = { 2, 5, 10, 20 };
+    int idx = 1;   // defecto +/-5
+    const int cur = deltaSpan();
+    for (int i = 0; i < 4; ++i)
+        if (spans[i] == cur) idx = i;
+    idx = juce::jlimit (0, 3, idx + (dir >= 0 ? 1 : -1));
+    setDeltaSpan (spans[idx]);
+}
+
 bool SpectrumEditor::deltaStripActive() const
 {
-    return deltaCurveEnabled && deltaViewMode == 0;
+    return deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2);
 }
 
 bool SpectrumEditor::soloDeltaActive() const
@@ -2038,6 +2067,15 @@ void SpectrumEditor::showDeltaViewMenu()
     juce::PopupMenu m;
     m.addItem (1, scUtf8 ("Franja aparte"), true, deltaViewMode == 0);
     m.addItem (2, scUtf8 ("Solo delta"), true, deltaViewMode == 1);
+    m.addItem (3, scUtf8 ("Barras por zona"), true, deltaViewMode == 2);
+    m.addSeparator();
+    {
+        const int spans[4] = { 2, 5, 10, 20 };
+        const int cur = deltaSpan();
+        for (int i = 0; i < 4; ++i)
+            m.addItem (10 + i, juce::String ("Escala +/-") + juce::String (spans[i]) + " dB",
+                       true, cur == spans[i]);
+    }
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&deltaButton),
                      [this] (int choice)
                      {
@@ -2045,6 +2083,13 @@ void SpectrumEditor::showDeltaViewMenu()
                              setDeltaViewMode (0);
                          else if (choice == 2)
                              setDeltaViewMode (1);
+                         else if (choice == 3)
+                             setDeltaViewMode (2);
+                         else if (choice >= 10 && choice <= 13)
+                         {
+                             const int spans[4] = { 2, 5, 10, 20 };
+                             setDeltaSpan (spans[choice - 10]);
+                         }
                      });
 }
 
@@ -2281,9 +2326,9 @@ void SpectrumEditor::resized()
 
         graph = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (96).withTrimmedTop (65).withTrimmedBottom (38);
         graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
-        // Delta strip: "franja aparte" reserves the bottom of the plot for
-        // the delta lane; the mix/reference curves keep the upper area.
-        if (deltaCurveEnabled && deltaViewMode == 0)
+        // Delta strip: "franja aparte" y "barras por zona" reservan el fondo
+        // del plot para la franja; las curvas mix/ref quedan arriba.
+        if (deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2))
         {
             const float laneH = juce::jmax (56.0f, graph.getHeight() * 0.30f);
             deltaLane = graph.withTrimmedTop (graph.getHeight() - laneH);
@@ -2341,7 +2386,7 @@ void SpectrumEditor::resized()
     referenceSlots.setBounds (all.removeFromBottom (32).reduced (25, 2));
     graph = all.toFloat().withTrimmedLeft (54).withTrimmedRight (96).withTrimmedTop (65).withTrimmedBottom (39);
     graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
-    if (deltaCurveEnabled && deltaViewMode == 0)
+    if (deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2))
     {
         const float laneH = juce::jmax (56.0f, graph.getHeight() * 0.30f);
         deltaLane = graph.withTrimmedTop (graph.getHeight() - laneH);
@@ -2746,7 +2791,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
     // v0.21 Match %: lectura estilo REFERENCE3 arriba a la derecha del
     // grafico (solo con referencia cargada; el gate FNV del timer ya
     // repinta cuando los valores cambian).
-    if (matchOverallPct >= 0)
+    if (matchOverallPct >= 0 && ! deltaStripActive() && ! soloDeltaActive())
     {
         juce::String matchText = juce::String ("Match ") + juce::String (matchOverallPct)
                                 + juce::String (" %");
@@ -3283,20 +3328,37 @@ void SpectrumEditor::paint (juce::Graphics& g)
                 g.setColour (juce::Colour (0xff3e3d3d));
                 g.drawHorizontalLine (int (std::round (deltaArea.getY())),
                                       deltaArea.getX(), deltaArea.getRight());
-                g.setColour (juce::Colour (0xff9a9a9a));
-                g.setFont (11.0f);
-                g.drawText ("Delta A-B", int (deltaArea.getX()) + 6,
-                            int (deltaArea.getY()) + 3, 90, 14,
-                            juce::Justification::centredLeft);
+                // v0.23: botones de escala +/-N (reemplazan al label "Delta A-B").
+                spanUpBtn = juce::Rectangle<float> (deltaArea.getX() + 6.0f,
+                                                    deltaArea.getY() + 3.0f, 28.0f, 14.0f);
+                spanDnBtn = juce::Rectangle<float> (deltaArea.getX() + 36.0f,
+                                                    deltaArea.getY() + 3.0f, 28.0f, 14.0f);
+                if (deltaViewMode == 0)
+                {
+                    auto drawSpanBtn = [&g] (const juce::Rectangle<float>& b, const juce::String& t)
+                    {
+                        g.setColour (juce::Colour (0xcc172a3c));
+                        g.fillRoundedRectangle (b, 3.0f);
+                        g.setColour (juce::Colours::white.withAlpha (0.85f));
+                        g.setFont (10.0f);
+                        g.drawText (t, b.toNearestInt(), juce::Justification::centred);
+                    };
+                    drawSpanBtn (spanUpBtn, "+" + juce::String (deltaSpan()));
+                    drawSpanBtn (spanDnBtn, "-" + juce::String (deltaSpan()));
+                }
             }
 
             const float midY = deltaArea.getCentreY();
+            // v0.23: escala propia del delta (+/-span dB al borde de la franja).
             const float pxPerDb = (deltaArea.getHeight() * 0.5f)
-                                / juce::jmax (1.0f, rangeDb() * 0.5f);
+                                / juce::jmax (1.0f, float (deltaSpan()));
 
-            g.setColour (juce::Colours::white.withAlpha (0.25f));
-            g.drawHorizontalLine (int (std::round (midY)),
-                                  deltaArea.getX(), deltaArea.getRight());
+            if (deltaViewMode != 2)
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.25f));
+                g.drawHorizontalLine (int (std::round (midY)),
+                                      deltaArea.getX(), deltaArea.getRight());
+            }
 
             // Internal -14 LUFS levelling for the delta ONLY: the bar graph
             // keeps the real levels while the delta ignores pure loudness
@@ -3311,6 +3373,81 @@ void SpectrumEditor::paint (juce::Graphics& g)
                 if (lRef > -119.0f) refSh = juce::jlimit (-24.0f, 24.0f, -14.0f - lRef);
             }
 
+            // v0.23: vista "Barras por zona" (Low/Mid/High + Fase) dentro de
+            // la franja. Escala +/-6 fija, umbral +/-1 dB para el color de
+            // alerta; valores crudos de zoneDb (analisis a 1 Hz) + el mismo
+            // shift de normalizacion -14 LUFS de la curva.
+            if (deltaViewMode == 2)
+            {
+                static const char* zNames[3] = { "Low", "Mid", "High" };
+                static const char* zRanges[3] = { "20-320", "320-3k", "3k-20k" };
+                const float shift = mixSh - refSh;
+                const float top = deltaArea.getY();
+                const float bot = deltaArea.getBottom();
+                const float y0 = top + 18.0f;
+                const float rowH = (bot - y0) / 4.0f;
+                const float labelW = 96.0f;
+                const float valueW = 66.0f;
+                const float barX0 = deltaArea.getX() + labelW;
+                const float barX1 = deltaArea.getRight() - valueW;
+                const float barMid = (barX0 + barX1) * 0.5f;
+                const float barHalf = (barX1 - barX0) * 0.5f;
+                g.setFont (10.0f);
+                for (int z = 0; z < 3; ++z)
+                {
+                    const float ry = y0 + rowH * float (z);
+                    g.setColour (juce::Colour (0xff9a9a9a));
+                    g.drawText (juce::String (zNames[z]) + " " + juce::String (zRanges[z]) + " Hz",
+                                int (deltaArea.getX()) + 6, int (ry),
+                                int (labelW) - 8, int (rowH),
+                                juce::Justification::centredLeft);
+                    g.setColour (juce::Colours::white.withAlpha (0.18f));
+                    g.drawHorizontalLine (int (std::round (ry + rowH * 0.5f)), barX0, barX1);
+                    g.drawVerticalLine (int (std::round (barMid)), ry + 2.0f, ry + rowH - 2.0f);
+                    if (! zoneValid)
+                        continue;
+                    const float raw = zoneDb[z] + shift;
+                    const float v = juce::jlimit (-6.0f, 6.0f, raw);
+                    const float w = (v / 6.0f) * barHalf;
+                    const bool alert = std::abs (raw) >= 1.0f;
+                    const juce::Colour col = ! alert ? juce::Colour (0xff8598a6)
+                                             : (v >= 0.0f ? juce::Colour (0xffe8a52e)
+                                                          : juce::Colour (0xff5aa9e6));
+                    g.setColour (col);
+                    const float bx = w >= 0.0f ? barMid : barMid + w;
+                    g.fillRect (bx, ry + rowH * 0.5f - 4.0f, std::abs (w), 8.0f);
+                    const auto txt = (v >= 0.0f ? juce::String ("+") : juce::String ())
+                                   + juce::String (v, 1) + " dB";
+                    g.drawText (txt, int (barX1) + 4, int (ry),
+                                int (valueW) - 6, int (rowH),
+                                juce::Justification::centredLeft);
+                }
+                // Fila Fase: correlacion mix -1..+1 (centro0).
+                {
+                    const float ry = y0 + rowH * 3.0f;
+                    const float corr = juce::jlimit (-1.0f, 1.0f, processor.inCorr.load());
+                    g.setColour (juce::Colour (0xff9a9a9a));
+                    g.drawText ("Fase", int (deltaArea.getX()) + 6, int (ry),
+                                int (labelW) - 8, int (rowH),
+                                juce::Justification::centredLeft);
+                    g.setColour (juce::Colours::white.withAlpha (0.18f));
+                    g.drawHorizontalLine (int (std::round (ry + rowH * 0.5f)), barX0, barX1);
+                    g.drawVerticalLine (int (std::round (barMid)), ry + 2.0f, ry + rowH - 2.0f);
+                    const float w = corr * barHalf;
+                    const juce::Colour col = corr < 0.0f ? juce::Colour (0xffe8a52e)
+                                                         : juce::Colour (0xff5aa9e6);
+                    g.setColour (col);
+                    const float bx = w >= 0.0f ? barMid : barMid + w;
+                    g.fillRect (bx, ry + rowH * 0.5f - 4.0f, std::abs (w), 8.0f);
+                    const auto txt = (corr >= 0.0f ? juce::String ("+") : juce::String ())
+                                   + juce::String (corr, 2);
+                    g.drawText (txt, int (barX1) + 4, int (ry),
+                                int (valueW) - 6, int (rowH),
+                                juce::Justification::centredLeft);
+                }
+            }
+
+            if (deltaViewMode != 2)
             for (int i = 0; i + 1 < dn; ++i)
             {
                 const float m0 = (deltaSeriesValid ? deltaMixSeries[size_t (i)] : bandSmoothed[size_t (i)]) + mixSh;
@@ -3331,6 +3468,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
             // Per-band readout: split the delta area into the fixed band
             // ranges (20-60 ... 12k-20k) and show the average A-B of each
             // group, scope-style, so every frequency range states its dB.
+            if (deltaViewMode != 2)
             {
                 const bool strip = deltaStripActive();
                 const int valueY = strip ? int (deltaArea.getBottom()) - 15
@@ -3385,6 +3523,22 @@ void SpectrumEditor::paint (juce::Graphics& g)
                     g.drawText (txt, int (px), valueY, pillW, 13,
                                 juce::Justification::centred);
                 }
+            }
+
+            // v0.23: pildora MATCH centrada arriba del area delta (estilo
+            // REFERENCE3; el texto de la esquina se oculta mientras hay delta).
+            {
+                const auto pill = juce::Rectangle<float> (
+                    deltaArea.getX() + (deltaArea.getWidth() - 120.0f) * 0.5f,
+                    deltaArea.getY() + 2.0f, 120.0f, 16.0f);
+                g.setColour (juce::Colour (0xcc172a3c));
+                g.fillRoundedRectangle (pill, 4.0f);
+                g.setColour (juce::Colours::white.withAlpha (0.9f));
+                g.setFont (10.0f);
+                const juce::String txt = matchOverallPct >= 0
+                    ? juce::String ("MATCH: ") + juce::String (matchOverallPct) + "%"
+                    : juce::String ("MATCH: -%");
+                g.drawText (txt, pill.toNearestInt(), juce::Justification::centred);
             }
 
             // Small marker: current loudness difference between A and B.
@@ -5181,6 +5335,8 @@ void SpectrumEditor::timerCallback()
         {
             matchOverallPct = matchTonoPct = matchLoudPct = matchAnchoPct = matchDinPct = -1;
             matchLastMs = 0;
+            zoneValid = false;
+            zoneDb[0] = zoneDb[1] = zoneDb[2] = 0.0f;
         }
         else if (matchLastMs == 0 || nowMatchMs - matchLastMs >= 1000)
         {
@@ -5210,6 +5366,39 @@ void SpectrumEditor::timerCallback()
                     matchTonoPct = matchPctFromDiff (std::sqrt (acc / double (cnt)), 6.0);
                     sum += matchTonoPct;
                     ++dims;
+                }
+            }
+
+            // v0.23: promedios de zona mix-ref (20-320 / 320-3k / 3k-20k) a
+            // 1 Hz, misma fuente que el dim de tono; recorte +/-40 dB.
+            {
+                zoneValid = false;
+                zoneDb[0] = zoneDb[1] = zoneDb[2] = 0.0f;
+                if (useRta && ! rtaLive.getBandCentersHz().empty())
+                {
+                    const auto& zc = rtaLive.getBandCentersHz();
+                    const int zn = std::min (512, int (zc.size()));
+                    int zCnt[3] = { 0, 0, 0 };
+                    double zSum[3] = { 0.0, 0.0, 0.0 };
+                    for (int i = 0; i < zn; ++i)
+                    {
+                        const float hz = zc[size_t (i)];
+                        if (hz < 20.0f || hz >= 20000.0f)
+                            continue;
+                        const int z = hz < 320.0f ? 0 : (hz < 3000.0f ? 1 : 2);
+                        const float a = bandSmoothed[size_t (i)];
+                        const float b = referenceBandSmoothed[size_t (i)];
+                        if (a < -100.0f && b < -100.0f)
+                            continue;
+                        zSum[z] += juce::jlimit (-40.0, 40.0, double (a) - double (b));
+                        ++zCnt[z];
+                    }
+                    for (int z = 0; z < 3; ++z)
+                        if (zCnt[z] > 0)
+                        {
+                            zoneDb[z] = float (zSum[z] / zCnt[z]);
+                            zoneValid = true;
+                        }
                 }
             }
 
@@ -5297,6 +5486,16 @@ void SpectrumEditor::timerCallback()
             const int matchVals[5] = { matchOverallPct, matchTonoPct, matchLoudPct,
                                        matchAnchoPct, matchDinPct };
             mix (matchVals, sizeof (matchVals));
+            mix (zoneDb, sizeof (zoneDb));
+            {
+                const int zflag[1] = { zoneValid ? 1 : 0 };
+                mix (zflag, sizeof (zflag));
+            }
+            {
+                const float corrPair[2] = { processor.inCorr.load(),
+                                            processor.refCorr.load() };
+                mix (corrPair, sizeof (corrPair));
+            }
             if (scopeEnabled)
             {
                 mix (scopeMixView.data(), scopeMixView.size() * sizeof (float));
@@ -5387,6 +5586,15 @@ void SpectrumEditor::mouseDown (const juce::MouseEvent& e)
     dragging = -1;
     panPending = false;
     panningGraph = false;
+
+    // v0.23: botones de escala del delta (+N / -N) en la franja: consumen
+    // el click antes del zoom/brush.
+    if (deltaStripActive() && deltaViewMode == 0
+        && (spanUpBtn.contains (e.position) || spanDnBtn.contains (e.position)))
+    {
+        cycleDeltaSpan (spanUpBtn.contains (e.position) ? +1 : -1);
+        return;
+    }
 
     // Brush mode takes over the plot: left-drag draws, right-click opens the
     // brush menu (tool, colour, erase) instead of the bubble menu.

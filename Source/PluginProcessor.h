@@ -382,10 +382,14 @@ public:
 
     // Meter readouts (updated from audio thread)
     std::atomic<float> inPeak{0}, inRms{0}, inWidth{0};
+    // v0.23: correlacion mix (Emid-Eside)/(Emid+Eside) en -1..+1 (fila Fase).
+    std::atomic<float> inCorr{0.0f};
     // v0.21 Match %: referencia-side width + peak/RMS (fuente del crest),
     // misma escala que inPeak/inRms/inWidth de la mezcla.
     std::atomic<float> refWidthVal{-1.0f};
     std::atomic<float> refPeakDb{-120.0f}, refRmsDb{-120.0f};
+    // v0.23: correlacion de la referencia (-2 = sin datos).
+    std::atomic<float> refCorr{-2.0f};
     std::atomic<float> mixRmsDb{-120.0f};   // 5 s smoothed mix level for matching
     std::atomic<float> meterPeak{0}, meterTruePeak{0};
     std::atomic<float> meterPeakMax{0}, meterTruePeakMax{0};
