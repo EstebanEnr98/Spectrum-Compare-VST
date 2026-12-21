@@ -478,6 +478,13 @@ private:
     std::atomic<bool>   refOverlapEnabled{false};
     std::atomic<float>  refOverlapGain{0.0f};
     std::atomic<float>  refGainDb{0.0f};
+    // v0.23 fix: re-muestreo de la referencia con sinc enventanado (Kaiser
+    // beta6.5,49 taps,1024 fases). Con SR igual no se usa (frac=0 = exacto).
+    static constexpr int kResTaps = 49;
+    static constexpr int kResPhases = 1024;
+    std::vector<float> resampleTable;
+    double resampleTableSrIn = -1.0, resampleTableSrOut = -1.0;
+    void rebuildResampleTable (double srIn, double srOut);
     std::atomic<float>  mixGainDbValue{0.0f};
     std::atomic<float>  refStreamGainDbValue{0.0f};
     std::atomic<float>  refIntegratedLufsDb{-120.0f};

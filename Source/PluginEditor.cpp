@@ -1994,6 +1994,12 @@ void SpectrumEditor::showStatusDump()
             + "\nTilt: " + tilt.getText() + "\nGanancia burbujas: " + juce::String (displayGain.getValue(), 1) + " dB"
             + "\nRefs Reffrey: " + presetAdapt.getText()
             + "\nAltura: " + graphHeight.getText() + "\nFrecuencia de muestreo: " + juce::String (p.getCurrentSampleRate(), 0) + " Hz"
+            + "\nSR del archivo: " + (p.hasLoadedReference()
+                ? juce::String (p.referenceSampleRate(), 0) + " Hz"
+                : juce::String ("sin referencia"))
+            + "\nResampleo: " + (p.hasLoadedReference()
+                && std::abs (p.referenceSampleRate() - p.getCurrentSampleRate()) > 1.0e-6
+                ? "ON" : "OFF")
             + "\nPico de entrada (bloque actual): " + juce::String (juce::Decibels::gainToDecibels (p.inPeak.load(), -100.0f), 1) + " dBFS"
             + "\nA/B: " + (p.audition.load() ? juce::String ("B referencia") : juce::String ("A mezcla"));
         text += scUtf8 ("\n\nDiagnóstico (aproximado):\nCola actual: ") + juce::String (1000.0 * p.analysisQueueSamples() / std::max (1.0, p.getCurrentSampleRate()), 1) + " ms"
