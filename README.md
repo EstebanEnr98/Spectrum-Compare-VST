@@ -34,6 +34,18 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.26 (2026-12-22)** — Match fiable + restyle delta estilo REFERENCE3:
+  dos bugs en el Match %. (1) Al parar el DAW las bandas caian al piso y
+  `inRms` llegaba a 0, asi que el promedio se calculaba sobre 2 dimensiones
+  en vez de 4 y el Match saltaba de 87 a 49 con la misma cancion; ahora sin
+ senal no se recalcula y se conservan los ultimos valores. (2) `ancho` y
+  `din` se leian de un solo processBlock (11.6 ms): el ancho daba 0 o 100 y
+  el crest 0-50% por azar; ahora ambos se publican con EMA de tau=1 s en
+  `PluginProcessor`. UI: fila de match centrada arriba del grafico con cada
+  sub-score en su hueco (antes una linea corrida en la esquina), sin las dos
+  pildoras duplicadas del lane, y estilo REFERENCE3 (curva cian unica,
+  banda neutra gris, chips de escala blancos, barras de zona azules sobre
+  linea base blanca, fase mix cian / ref gris).
 - **0.25 (2026-12-21)** — Display vivo tras Stop: al pulsar Stop en el DAW
   el analizador se congelaba en el ultimo frame (barras clavadas con picos
   fantasma) en lugar de decaer a la linea de piso. El DAW deja de llamar a
