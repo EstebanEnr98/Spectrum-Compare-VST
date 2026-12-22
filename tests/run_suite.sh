@@ -18,6 +18,7 @@ UPDATE="${1:-}"
 DISPLAY_NUM="${SUITE_DISPLAY:-:97}"
 
 TESTS="
+ConfigRebuildTest
 SpectrumAnalyzerMeasure
 SpectrumMeteringReference
 SpectrumPeakHoldTest

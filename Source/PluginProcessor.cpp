@@ -3094,10 +3094,11 @@ void SpectrumProcessor::syncConfigs (double sr)
                             || fLow != snap.freqLow
                             || fHigh != snap.freqHigh
                             || tilt != snap.rtaTilt
-                            || rtaChanIdx != snap.fftChannel;
+                            || rtaChanIdx != snap.rtaChannel;
 
     if (rtaStructural)
     {
+        ++configRebuildsRta;
         RtaBank::Config rc;
         rc.sampleRate            = sr;
         rc.filtersPerOct         = 3 << juce::jlimit (0, 2, filtIdx); // 3, 6, 12
@@ -3117,7 +3118,7 @@ void SpectrumProcessor::syncConfigs (double sr)
         snap.freqLow       = fLow;
         snap.freqHigh      = fHigh;
         snap.rtaTilt       = tilt;
-        snap.fftChannel    = rtaChanIdx;
+        snap.rtaChannel    = rtaChanIdx;
     }
     else if (attack != snap.attack || release != snap.release || holdMs != snap.hold)
     {
@@ -3172,6 +3173,7 @@ void SpectrumProcessor::syncAnalyzerConfig (double sr, bool forceRebuild)
 
     if (fftStructural || forceRebuild)
     {
+        ++configRebuildsAnalyzer;
         FftAnalyzer::Config c;
         c.sampleRate  = sr;
         c.fftSize     = fftSize;

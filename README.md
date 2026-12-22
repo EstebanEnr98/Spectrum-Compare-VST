@@ -34,6 +34,14 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.29 (2026-12-22)** — Fix del ping-pong de `fftChannel`: `syncConfigs`
+  (rtaChannelMode) y `syncAnalyzerConfig` (analyzerChannelMode) usaban el
+  mismo campo de snapshot (`snap.fftChannel`), así que con canales distintos
+  cada bloque reconstruía ambos en ping-pong (rebuilds crecientes). El RTA
+  ahora tiene su propio `snap.rtaChannel` y `fftChannel` es exclusivo del
+  analyzer. Regresión cubierta por `tests/config_rebuild.cpp`
+  (ConfigRebuildTest en la suite): pre-fix falla (+1/bloque), post-fix
+  estable; audio sin cambios con los defaults. Suite 13/13.
 - **0.28 (2026-12-22)** — Fase 1 del diagnóstico de CPU: se eliminaron las
   siete llamadas `.process()` del fan-out de medidores en `processBlock`
   (peakMeter, loudness, dr, phaseScope, vuPpm, analyzer, spectrogram). Un

@@ -420,6 +420,11 @@ public:
     int analysisQueueSamples() const noexcept { return fifo.getNumReady(); }
     unsigned long long analysisDroppedSamples() const noexcept { return analysisDropped.load(std::memory_order_relaxed); }
 
+    // v0.29: contadores acumulados de rebuild de config (regresion del
+    // ping-pong del snapshot fftChannel compartido; tests/config_rebuild.cpp).
+    std::atomic<int> configRebuildsAnalyzer{0};
+    std::atomic<int> configRebuildsRta{0};
+
     // UI settings persistence (ValueTree for non-APVTS settings)
     juce::ValueTree preset{"Preset"};          // Bubbles, custom presets
     juce::ValueTree uiSettings{"UiSettings"};  // Editor UI state
@@ -569,6 +574,9 @@ private:
     struct Snapshot
     {
         int  fftSize = -1, fftWindow = -1, fftOverlap = -1, fftChannel = -1, numBars = -1;
+        // v0.29: canal propio del RTA (fftChannel es exclusivo del
+        // analyzer; compartirlo causaba ping-pong de rebuilds por bloque).
+        int  rtaChannel = -1;
         int  timeMode = -1, displayMode = -1;
         float tilt = -1.0f;
         float averaging = -1.0f, aRelease = -1.0f;

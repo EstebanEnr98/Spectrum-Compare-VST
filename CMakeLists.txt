@@ -190,4 +190,13 @@ if(SPECTRUM_BUILD_TESTS)
     target_link_libraries(TestConfigDump PRIVATE UltimateReference juce::juce_audio_utils juce::juce_dsp)
     target_include_directories(TestConfigDump PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/UltimateReference_artefacts/JuceLibraryCode)
     target_compile_definitions(TestConfigDump PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 _USE_MATH_DEFINES)
+
+    juce_add_console_app(
+        ConfigRebuildTest
+        PRODUCT_NAME "Config Rebuild Test"
+    )
+    target_sources(ConfigRebuildTest PRIVATE tests/config_rebuild.cpp)
+    target_link_libraries(ConfigRebuildTest PRIVATE UltimateReference juce::juce_audio_utils juce::juce_dsp)
+    target_include_directories(ConfigRebuildTest PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/UltimateReference_artefacts/JuceLibraryCode third_party/libebur128)
+    target_compile_definitions(ConfigRebuildTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 _USE_MATH_DEFINES)
 endif()

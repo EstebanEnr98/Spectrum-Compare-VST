@@ -1,3 +1,4 @@
+ConfigRebuildTest 0
 SpectrumAnalyzerMeasure 0
 SpectrumMeteringReference 0
 SpectrumPeakHoldTest 0
