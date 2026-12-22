@@ -34,6 +34,16 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.25 (2026-12-21)** — Display vivo tras Stop: al pulsar Stop en el DAW
+  el analizador se congelaba en el ultimo frame (barras clavadas con picos
+  fantasma) en lugar de decaer a la linea de piso. El DAW deja de llamar a
+  `processBlock`, la FIFO nunca llega a `hop` y `popFFT` devolvia false, asi
+  que el display no se volvia a repintar; no existia ningun mecanismo idle.
+  Ahora `popFFT` sintetiza hops de silencio limitados a tiempo real (gracia
+  de 150 ms para no pisar audio real) cuando la FIFO viene corta, de modo que
+  la pelota de release existente lleve las barras al suelo. No toca
+  `processBlock` (el invariante de transparencia sigue intacto) y el boton
+  de congelar sigue funcionando.
 - **0.24 (2026-12-21)** — Fix de Match LUFS: la ganancia de la mezcla
   (`mixGainDb`) solo se aplicaba a la salida de audio, mientras que la de la
   referencia (`refGainDb`) entraba ademas en el espectro y en el medidor; al
