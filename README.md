@@ -34,6 +34,16 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.27 (2026-12-22)** — Fix del sesgo de 3.01 dB en Dinámica: los dos
+  acumuladores de RMS no usaban la misma normalización — `sq` de la mezcla
+  acumulaba `(L²+R²)*0.5` (media) mientras `refSq` de la referencia
+  acumulaba `L²+R²` (suma, √2 veces más). El pico sí era comparable, pero
+  el RMS de B leía +3.01 dB de más y dejaba el crest de B 3.01 dB bajo:
+  `matchPctFromDiff(3.01, 6.0) = 49.83 → 50`, así que `din` se clavaba en
+  50 aunque la dinámica real coincidiera (diff ≈ 0 dB → debería marcar
+  ≈100 y el Match ≈99%). `refSq` ahora acumula `*0.5`, misma convención
+  que `sq`. Además la fila de match pasa a la sección delta (centrada
+  sobre el lane), que es donde REFERENCE3 muestra su MATCH.
 - **0.26 (2026-12-22)** — Match fiable + restyle delta estilo REFERENCE3:
   dos bugs en el Match %. (1) Al parar el DAW las bandas caian al piso y
   `inRms` llegaba a 0, asi que el promedio se calculaba sobre 2 dimensiones
