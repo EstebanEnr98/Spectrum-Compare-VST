@@ -2795,18 +2795,36 @@ void SpectrumEditor::paint (juce::Graphics& g)
     // v0.21 Match %: lectura estilo REFERENCE3 arriba a la derecha del
     // grafico (solo con referencia cargada; el gate FNV del timer ya
     // repinta cuando los valores cambian).
-    if (matchOverallPct >= 0 && ! deltaStripActive() && ! soloDeltaActive())
+    // v0.25: fila de match centrada arriba del grafico (estilo REFERENCE3:
+    // texto cian sin caja). Sustituye a la linea de esquina y a las dos
+    // pildoras duplicadas del lane delta.
+    if (matchOverallPct >= 0)
     {
-        juce::String matchText = juce::String ("Match ") + juce::String (matchOverallPct)
-                                + juce::String (" %");
-        if (matchTonoPct >= 0)  matchText << juce::String ("   tono ")  << matchTonoPct;
-        if (matchLoudPct >= 0)  matchText << juce::String ("  loud ")  << matchLoudPct;
-        if (matchAnchoPct >= 0) matchText << juce::String ("  ancho ") << matchAnchoPct;
-        if (matchDinPct >= 0)   matchText << juce::String ("  din ")   << matchDinPct;
-        g.setColour (juce::Colour (0xff8598a6));
-        g.setFont (12.0f);
-        g.drawText (matchText, graph.getRight() - 360, graph.getY() + 4, 356, 16,
-                    juce::Justification::centredRight);
+        struct Item { const char* label; int value; int slot; };
+        Item items[5];
+        int n = 0;
+        items[n++] = { "MATCH", matchOverallPct, 74 };
+        if (matchTonoPct  >= 0) items[n++] = { "tono",   matchTonoPct,  66 };
+        if (matchLoudPct  >= 0) items[n++] = { "loud",   matchLoudPct,  66 };
+        if (matchAnchoPct >= 0) items[n++] = { "ancho",  matchAnchoPct, 74 };
+        if (matchDinPct   >= 0) items[n++] = { "din",    matchDinPct,   58 };
+        int total = 0;
+        for (int i = 0; i < n; ++i) total += items[i].slot;
+        const int rowY = graph.getY() + 4;
+        float x = graph.getCentreX() - total * 0.5f;
+        for (int i = 0; i < n; ++i)
+        {
+            const bool isGlobal = (i == 0);
+            g.setFont (isGlobal ? 13.0f : 10.5f);
+            g.setColour (juce::Colour (0xff4fc3f7).withAlpha (isGlobal ? 1.0f : 0.85f));
+            const auto txt = juce::String (items[i].label)
+                           + (isGlobal ? juce::String (" ") : juce::String (" "))
+                           + juce::String (items[i].value)
+                           + (isGlobal ? juce::String ("%") : juce::String ());
+            g.drawText (txt, int (x), rowY, items[i].slot, 16,
+                        juce::Justification::centredLeft);
+            x += float (items[i].slot);
+        }
     }
 
     // Mix trace (A). Hidden independently from the reference overlay so the
@@ -3336,11 +3354,13 @@ void SpectrumEditor::paint (juce::Graphics& g)
                 {
                     spanUpBtn = { deltaArea.getX() + 6.0f, deltaArea.getY() + 3.0f, 31.0f, 16.0f };
                     spanDnBtn = { deltaArea.getX() + 40.0f, deltaArea.getY() + 3.0f, 31.0f, 16.0f };
+                    // v0.25 estilo REFERENCE3: chips de escala en blanco con
+                    // texto oscuro (antes caja oscura con texto claro).
                     const auto drawSpanButton = [&] (juce::Rectangle<float> r, const juce::String& text)
                     {
-                        g.setColour (juce::Colour (0xcc172a3c));
+                        g.setColour (juce::Colours::white);
                         g.fillRoundedRectangle (r, 3.0f);
-                        g.setColour (juce::Colour (0xffd8e0e6));
+                        g.setColour (juce::Colour (0xff16222d));
                         g.setFont (10.0f);
                         g.drawText (text, r.toNearestInt(), juce::Justification::centred);
                     };
@@ -3359,21 +3379,8 @@ void SpectrumEditor::paint (juce::Graphics& g)
                 spanDnBtn = {};
             }
 
-            // The Master Scope match pill replaces the old corner readout
-            // whenever either delta view is visible, including the no-data state.
-            {
-                const juce::String text = matchOverallPct >= 0
-                    ? "MATCH: " + juce::String (matchOverallPct) + "%"
-                    : juce::String ("MATCH: -%");
-                const juce::Rectangle<float> pill (deltaArea.getCentreX() - 55.0f,
-                                                    deltaArea.getY() + 2.0f, 110.0f, 17.0f);
-                g.setColour (juce::Colour (0xcc172a3c));
-                g.fillRoundedRectangle (pill, 5.0f);
-                g.setColour (juce::Colour (0xffd8e0e6));
-                g.setFont (10.5f);
-                g.drawText (text, pill.toNearestInt(), juce::Justification::centred);
-            }
-
+            // v0.25: la fila de match vive arriba del grafico; aqui ya no
+            // se dibuja la pildora duplicada.
             const float midY = deltaArea.getCentreY();
             // v0.23: escala propia del delta (+/-span dB al borde de la franja).
             const float pxPerDb = (deltaArea.getHeight() * 0.5f)
@@ -3412,8 +3419,10 @@ void SpectrumEditor::paint (juce::Graphics& g)
                         const float value = juce::jlimit (-6.0f, 6.0f, zoneDb[z]);
                         const float width = std::abs (value) / 6.0f * halfW;
                         const auto neutral = std::abs (zoneDb[z]) <= 1.0f;
+                        // v0.25 estilo REFERENCE3: barra azul unica; el signo
+                        // lo indica el texto (+/- dB) de la derecha.
                         const auto colour = neutral ? juce::Colour (0xff9a9a9a)
-                            : (value >= 0.0f ? juce::Colour (0xffe8a52e) : juce::Colour (0xff5aa9e6));
+                                                    : juce::Colour (0xff2f9be0);
                         g.setColour (colour);
                         if (value >= 0.0f)
                             g.fillRoundedRectangle (barMid, barY, width, barH, 2.0f);
@@ -3462,9 +3471,9 @@ void SpectrumEditor::paint (juce::Graphics& g)
                     g.drawLine (phaseMid, yy, x, yy, 2.4f);
                     g.fillEllipse (x - 2.5f, yy - 2.5f, 5.0f, 5.0f);
                 };
-                drawPhase (mixCorr, mixTrackY, juce::Colour (0xffe8a52e));
+                drawPhase (mixCorr, mixTrackY, juce::Colour (0xff4fc3f7));
                 if (refCorr >= -1.0f && refCorr <= 1.0f)
-                    drawPhase (refCorr, refTrackY, juce::Colour (0xff5aa9e6));
+                    drawPhase (refCorr, refTrackY, juce::Colour (0xff9a9a9a));
                 g.setColour (juce::Colour (0xff9a9a9a));
                 const auto mixText = "M " + juce::String (mixCorr >= 0.0f ? "+" : "") + juce::String (mixCorr, 2);
                 const auto refText = refCorr >= -1.0f && refCorr <= 1.0f
@@ -3475,7 +3484,15 @@ void SpectrumEditor::paint (juce::Graphics& g)
             }
             else
             {
-                g.setColour (juce::Colours::white.withAlpha (0.25f));
+                // v0.25 estilo REFERENCE3: banda neutra gris alrededor de 0 dB
+                // (+/-1 dB, la misma zona muerta que usan las barras de zona).
+                {
+                    const float bandPx = juce::jmax (2.0f, 1.0f * pxPerDb);
+                    g.setColour (juce::Colour (0xff9a9a9a).withAlpha (0.22f));
+                    g.fillRect (deltaArea.getX(), midY - bandPx,
+                                deltaArea.getWidth(), bandPx * 2.0f);
+                }
+                g.setColour (juce::Colours::white.withAlpha (0.55f));
                 g.drawHorizontalLine (int (std::round (midY)),
                                       deltaArea.getX(), deltaArea.getRight());
 
@@ -3498,9 +3515,10 @@ void SpectrumEditor::paint (juce::Graphics& g)
                     if (d0 <= -100.0f || d1 <= -100.0f) continue;
                     const float x0 = xForHz (dCentres[size_t (i)]);
                     const float x1 = xForHz (dCentres[size_t (i + 1)]);
-                    g.setColour ((d0 + d1) * 0.5f >= 0.0f ? juce::Colour (0xffe8a52e)
-                                                          : juce::Colour (0xff5aa9e6));
-                    g.drawLine (x0, midY - d0 * pxPerDb, x1, midY - d1 * pxPerDb, 1.6f);
+                    // v0.25 estilo REFERENCE3: curva cian unica (el signo ya
+                    // lo dan las pildoras por rango y las barras de zona).
+                    g.setColour (juce::Colour (0xff4fc3f7));
+                    g.drawLine (x0, midY - d0 * pxPerDb, x1, midY - d1 * pxPerDb, 1.8f);
                 }
 
                 // Existing fixed per-range readout remains in curve mode only.
@@ -3547,29 +3565,14 @@ void SpectrumEditor::paint (juce::Graphics& g)
                 }
             }
 
-            // v0.23: pildora MATCH centrada arriba del area delta (estilo
-            // REFERENCE3; el texto de la esquina se oculta mientras hay delta).
-            {
-                const auto pill = juce::Rectangle<float> (
-                    deltaArea.getX() + (deltaArea.getWidth() - 120.0f) * 0.5f,
-                    deltaArea.getY() + 2.0f, 120.0f, 16.0f);
-                g.setColour (juce::Colour (0xcc172a3c));
-                g.fillRoundedRectangle (pill, 4.0f);
-                g.setColour (juce::Colours::white.withAlpha (0.9f));
-                g.setFont (10.0f);
-                const juce::String txt = matchOverallPct >= 0
-                    ? juce::String ("MATCH: ") + juce::String (matchOverallPct) + "%"
-                    : juce::String ("MATCH: -%");
-                g.drawText (txt, pill.toNearestInt(), juce::Justification::centred);
-            }
+            // v0.25: sin pildora duplicada; el match se muestra arriba.
 
             // Small marker: current loudness difference between A and B.
             if (lMix > -119.0f && lRef > -119.0f)
             {
                 const float diffDb = lMix - lRef;
                 g.setFont (10.0f);
-                g.setColour (diffDb >= 0.0f ? juce::Colour (0xffe8a52e)
-                                            : juce::Colour (0xff5aa9e6));
+                g.setColour (juce::Colour (0xff4fc3f7));
                 const auto txt = juce::String ("A-B ")
                                + (diffDb >= 0.0f ? juce::String ("+") : juce::String ())
                                + juce::String (diffDb, 1) + " dB";
@@ -5384,7 +5387,17 @@ void SpectrumEditor::timerCallback()
         else if (matchLastMs == 0 || nowMatchMs - matchLastMs >= 1000)
         {
             matchLastMs = nowMatchMs;
-            matchOverallPct = matchTonoPct = matchLoudPct = matchAnchoPct = matchDinPct = -1;
+            // v0.25: sin senal no se recalcula nada. Antes el global se
+            // promediaba con menos dimensiones al parar (tono y din se caen
+            // con las bandas en el piso) y el Match saltaba p. ej. de 87 a 49
+            // con la misma cancion. Ahora se conservan los ultimos valores.
+            if (processor.inRms.load() <= 1.0e-6f)
+            {
+                zoneValid = false;
+            }
+            else
+            {
+            matchTonoPct = matchLoudPct = matchAnchoPct = matchDinPct = -1;
             zoneValid = false;
             zoneDb[0] = zoneDb[1] = zoneDb[2] = 0.0f;
             int sum = 0, dims = 0;
@@ -5455,31 +5468,32 @@ void SpectrumEditor::timerCallback()
                 ++dims;
             }
 
-            // Ancho: ratio mid/side de la entrada vs el de la referencia.
-            const float refW = processor.refWidthVal.load();
-            if (refW >= 0.0f)
+            // Ancho: ratio mid/side con ventana larga (~1 s) en ambos lados,
+            // para que no dependa de un solo bloque de 11.6 ms.
+            const float refW = processor.matchWidthRef.load();
+            const float mixW = processor.matchWidthMix.load();
+            if (refW >= 0.0f && mixW >= 0.0f)
             {
-                matchAnchoPct = matchPctFromDiff (double (processor.inWidth.load()) - double (refW), 0.5);
+                matchAnchoPct = matchPctFromDiff (double (mixW) - double (refW), 0.5);
                 sum += matchAnchoPct;
                 ++dims;
             }
 
-            // Dinamica: crest (peak-RMS) de la entrada vs el de la referencia.
-            const float inPk = processor.inPeak.load();
-            const float inRm = processor.inRms.load();
-            const float rfPk = processor.refPeakDb.load();
-            const float rfRm = processor.refRmsDb.load();
-            if (inPk > 0.0f && inRm > 0.0f && rfPk > -110.0f && rfRm > -110.0f)
+            // Dinamica: crest (peak-RMS) con ventana larga (~1 s) en ambos
+            // lados. El crest de un bloque de 11.6 ms dependia de si la
+            // ventana caia en un redoble o en un pad: devolvia 0-50% por azar.
+            const float crestMix = processor.matchCrestMixDb.load();
+            const float crestRef = processor.matchCrestRefDb.load();
+            if (crestMix > -110.0f && crestRef > -110.0f)
             {
-                const double crestMix = double (juce::Decibels::gainToDecibels (inPk, -120.0f))
-                                       - double (juce::Decibels::gainToDecibels (inRm, -120.0f));
-                matchDinPct = matchPctFromDiff (crestMix - (double (rfPk) - double (rfRm)), 6.0);
+                matchDinPct = matchPctFromDiff (double (crestMix) - double (crestRef), 6.0);
                 sum += matchDinPct;
                 ++dims;
             }
 
             if (dims > 0)
                 matchOverallPct = sum / dims;
+            }
         }
     }
 

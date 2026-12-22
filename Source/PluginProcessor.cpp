@@ -816,6 +816,32 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     inPeak.store (pk);
     inRms.store (numSamples ? float (std::sqrt (sq / numSamples)) : 0.0f);
     inWidth.store (float (std::sqrt (side / (mid + side + 1e-20))));
+    // v0.25 Match %: ancho y crest de A con ventana larga (~1 s). El
+    // valor crudo de arriba sigue existiendo para los readouts; el match
+    // usa estos para no depender de un bloque de 11.6 ms.
+    {
+        const double blockSec = double (numSamples) / juce::jmax (1.0, pluginSr);
+        const float a = float (1.0 - std::exp (-blockSec / 1.0));   // tau = 1 s
+        const double rmsSq = sq / juce::jmax (1, numSamples);
+        if (rmsSq > 1.0e-8)                                          // > -80 dBFS
+        {
+            const double energy = mid + side;
+            const float rawW = float (std::sqrt (side / (energy + 1e-20)));
+            const float crest = juce::Decibels::gainToDecibels (pk, -120.0f)
+                              - juce::Decibels::gainToDecibels (float (std::sqrt (rmsSq)), -120.0f);
+            if (! matchMixInit)
+            {
+                matchWidthSm = rawW; matchCrestMixSm = crest; matchMixInit = true;
+            }
+            else
+            {
+                matchWidthSm   += a * (rawW   - matchWidthSm);
+                matchCrestMixSm += a * (crest - matchCrestMixSm);
+            }
+            matchWidthMix.store (matchWidthSm, std::memory_order_relaxed);
+            matchCrestMixDb.store (matchCrestMixSm, std::memory_order_relaxed);
+        }
+    }
     // v0.23: correlacion mix (fase): (Emid-Eside)/(Emid+Eside) = -1..+1.
     inCorr.store (juce::jlimit (-1.0f, 1.0f,
                                 float ((mid - side) / (mid + side + 1e-20))),
@@ -844,6 +870,30 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     if (refN > 0)
     {
         refWidthVal.store (float (std::sqrt (refSideE / (refMidE + refSideE + 1e-20))));
+        // v0.25 Match %: mismo suavizado (~1 s) para el lado de la ref.
+        {
+            const double blockSec = double (refN) / juce::jmax (1.0, pluginSr);
+            const float a = float (1.0 - std::exp (-blockSec / 1.0));   // tau = 1 s
+            const double rmsSq = refSq / double (refN);
+            if (rmsSq > 1.0e-8)                                          // > -80 dBFS
+            {
+                const double energy = refMidE + refSideE;
+                const float rawW = float (std::sqrt (refSideE / (energy + 1e-20)));
+                const float crest = juce::Decibels::gainToDecibels (float (refPk), -120.0f)
+                                  - juce::Decibels::gainToDecibels (float (std::sqrt (rmsSq)), -120.0f);
+                if (! matchRefInit)
+                {
+                    matchWidthRefSm = rawW; matchCrestRefSm = crest; matchRefInit = true;
+                }
+                else
+                {
+                    matchWidthRefSm += a * (rawW   - matchWidthRefSm);
+                    matchCrestRefSm += a * (crest  - matchCrestRefSm);
+                }
+                matchWidthRef.store (matchWidthRefSm, std::memory_order_relaxed);
+                matchCrestRefDb.store (matchCrestRefSm, std::memory_order_relaxed);
+            }
+        }
         // v0.23: correlacion de la referencia (mismo signo/escala que inCorr).
         refCorr.store (juce::jlimit (-1.0f, 1.0f,
                                      float ((refMidE - refSideE) / (refMidE + refSideE + 1e-20))),

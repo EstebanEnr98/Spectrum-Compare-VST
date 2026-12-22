@@ -398,6 +398,15 @@ public:
     std::atomic<float> refPeakDb{-120.0f}, refRmsDb{-120.0f};
     // v0.23: correlacion de la referencia (-2 = sin datos).
     std::atomic<float> refCorr{-2.0f};
+    // v0.25 Match %: ancho y crest con ventana larga (~1 s). Antes se
+    // leian de un solo processBlock (11.6 ms) y el match saltaba entre
+    // valores opuestos con la misma cancion. -1 / -120 = sin datos.
+    std::atomic<float> matchWidthMix{-1.0f}, matchWidthRef{-1.0f};
+    std::atomic<float> matchCrestMixDb{-120.0f}, matchCrestRefDb{-120.0f};
+    // Estado de suavizado (solo lo escribe el hilo de audio).
+    float matchWidthSm = 0.0f, matchWidthRefSm = 0.0f;
+    float matchCrestMixSm = -120.0f, matchCrestRefSm = -120.0f;
+    bool  matchMixInit = false, matchRefInit = false;
     std::atomic<float> mixRmsDb{-120.0f};   // 5 s smoothed mix level for matching
     std::atomic<float> meterPeak{0}, meterTruePeak{0};
     std::atomic<float> meterPeakMax{0}, meterTruePeakMax{0};
