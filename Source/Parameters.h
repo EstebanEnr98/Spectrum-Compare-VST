@@ -13,6 +13,7 @@ namespace ParamIDs
     inline constexpr const char* standardReference    = "standardReference";
     inline constexpr const char* targetEnabled        = "targetEnabled";
     inline constexpr const char* loudnessTarget       = "loudnessTarget";
+    inline constexpr const char* loudnessUpdateBlocks = "loudnessUpdateBlocks";
 
     // ---- spectrum analyzer (shared FFT engine) ---------------------------
     inline constexpr const char* analyzerEnabled      = "analyzerEnabled";

@@ -40,6 +40,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     params.push_back (choiceSync  (ParamIDs::standardReference,    { "EBU R128", "ATSC A/85", "OP-59", "Apple Music", "Other" }, 0));
     params.push_back (booleanSync (ParamIDs::targetEnabled,        true));
     params.push_back (floatSync   (ParamIDs::loudnessTarget,       -40.0f, 0.0f, -23.0f, 0.1f));
+    params.push_back (choiceSync  (ParamIDs::loudnessUpdateBlocks, { "1 bloque (10 ms)", "2 bloques (21 ms)", "4 bloques (43 ms)", "8 bloques (85 ms)", "16 bloques (171 ms)", "32 bloques (310 ms)" }, 3));
 
     // ---- Spectrum Analyzer (shared FFT engine) ---------------------------
     // MATCH MeteringClone EXACTLY: same defaults, same order, same parameter IDs

@@ -1726,6 +1726,20 @@ void SpectrumEditor::showSettingsMenu()
     menu.addItem (15004, scUtf8 ("Curva Delta (A-B)"), true, deltaCurveEnabled);
     menu.addItem (15005, scUtf8 ("Promedio de slots cargados"), true, referenceAverageEnabled);
     menu.addItem (15007, scUtf8 ("Historial LUFS"), true, lufsHistoryEnabled);
+    {
+        juce::PopupMenu upd;
+        const juce::String updLabels[] = { scUtf8 ("Cada bloque (10 ms)"),
+                                           scUtf8 ("Cada 2 bloques (21 ms)"),
+                                           scUtf8 ("Cada 4 bloques (43 ms)"),
+                                           scUtf8 ("Cada 8 bloques (85 ms)"),
+                                           scUtf8 ("Cada 16 bloques (171 ms)"),
+                                           scUtf8 ("Cada 32 bloques (310 ms)") };
+        const int updCur = int (std::lround (
+            processor.getApvts().getRawParameterValue (ParamIDs::loudnessUpdateBlocks)->load()));
+        for (int i = 0; i < 6; ++i)
+            upd.addItem (16001 + i, updLabels[i], true, updCur == i);
+        menu.addSubMenu (scUtf8 ("Actualización LUFS"), upd);
+    }
     menu.addItem (15008, scUtf8 ("Osciloscopio (mezcla / ref)"), true, scopeEnabled);
 
     menu.addSeparator();
@@ -1769,6 +1783,12 @@ void SpectrumEditor::showSettingsMenu()
         if (choice == 15007)
         {
             safe->setLufsHistoryEnabled (! safe->lufsHistoryEnabled);
+            return;
+        }
+
+        if (choice >= 16001 && choice <= 16006)
+        {
+            safe->setLoudnessUpdate (choice - 16001);
             return;
         }
 
@@ -1983,6 +2003,16 @@ void SpectrumEditor::setLufsHistoryEnabled (bool shouldShow)
                                        : "Historial LUFS desactivado",
                     juce::dontSendNotification);
     settingsPanel.refreshCustom();
+    repaint();
+}
+
+void SpectrumEditor::setLoudnessUpdate (int idx)
+{
+    idx = juce::jlimit (0, 5, idx);
+    processor.getApvts().getParameterAsValue (ParamIDs::loudnessUpdateBlocks) = idx;
+    static const char* ms[] = { "10 ms", "21 ms", "43 ms", "85 ms", "171 ms", "310 ms" };
+    status.setText ("Actualización LUFS: cada " + juce::String (ms[idx]),
+                    juce::dontSendNotification);
     repaint();
 }
 

@@ -677,7 +677,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.29";
+    static constexpr const char* kReleaseVersion = "0.30";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 118;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -765,6 +765,7 @@ private:
     void setDeltaCurveEnabled (bool shouldShow);
     void setReferenceAverageEnabled (bool shouldShow);
     void setLufsHistoryEnabled (bool shouldShow);
+    void setLoudnessUpdate (int idx);
     void setDeltaViewMode (int mode);
     int deltaSpan() const;
     void setDeltaSpan (int span);

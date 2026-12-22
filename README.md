@@ -34,6 +34,17 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.30 (2026-12-22)** — Cadencia de queries LUFS configurable (ajuste
+  "Actualización LUFS" en el menú del engranaje, junto a "Historial LUFS";
+  default cada 8 bloques ≈ 85 ms): momentary/short-term/integrated se
+  consultan a libebur128 cada N bloques y entre actualizaciones los valores
+  se mantienen (zero-order hold). El audio no se toca: add_frames, true
+  peak, RMS y barras siguen por bloque, y ningún consumidor de audio lee
+  esos atomics (solo display/Match en el editor). Estudio de tolerancia:
+  Match % error medio ≤ 0,07 % y momentary 0,57 dB de media a N=8.
+  Resultado: ~541 → ~289 µs/bloque (−47 %; −61 % vs el original de 733),
+  salida y arrays bit-idénticos (A/B con N=1 da el hash histórico; N=8 solo
+  difiere en los atomics LUFS) y suite 13/13.
 - **0.29 (2026-12-22)** — Fix del ping-pong de `fftChannel`: `syncConfigs`
   (rtaChannelMode) y `syncAnalyzerConfig` (analyzerChannelMode) usaban el
   mismo campo de snapshot (`snap.fftChannel`), así que con canales distintos

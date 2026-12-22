@@ -558,6 +558,10 @@ private:
     float peakEnvelope = 0, truePeakEnvelope = 0;
     double peakHoldRemaining = 0, truePeakHoldRemaining = 0;
     size_t loudnessSamples = 0;
+    // v0.30: cadencia de queries LUFS (param loudnessUpdateBlocks, default 8)
+    uint32_t loudnessQueryCounter = 0;
+    bool loudnessWarmMSeen = false;
+    bool loudnessWarmSSeen = false;
     std::atomic<double> sampleRate{44100};
 
     // Analysis FIFO (shared audio clock for mix + reference)

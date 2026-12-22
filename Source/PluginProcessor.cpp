@@ -236,6 +236,9 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     rmsHistory.assign (size_t (std::max (1.0, std::round (currentSampleRate * 0.3))), 0.0f);
     rmsIndex = rmsCount = 0;
     loudnessSamples = 0;
+    loudnessQueryCounter = 0;
+    loudnessWarmMSeen = false;
+    loudnessWarmSSeen = false;
     rmsSum = 0;
     peakEnvelope = truePeakEnvelope = 0;
     peakHoldRemaining = truePeakHoldRemaining = 0;
@@ -359,34 +362,62 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     meterTruePeak.store (truePeakEnvelope);
     meterRms.store (rmsCount ? float (std::sqrt (std::max (0.0, rmsSum) / rmsCount)) : 0.0f);
 
-    double lufs = -120;
-    if (loudnessState
-        && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 0.4))
-        && ebur128_loudness_momentary (loudnessState, &lufs) == EBUR128_SUCCESS
-        && std::isfinite (lufs))
-        meterLufs.store (float (lufs));
-    else
+    // ---- v0.30: cadencia de queries loudness (loudnessUpdateBlocks) -----
+    // Por defecto cada 8 bloques (~85 ms): entre queries los atomics
+    // mantienen el ultimo valor (zero-order hold). add_frames, true peak,
+    // RMS y barras siguen por bloque; ningun consumidor de audio lee
+    // estos atomics (solo display/Match en el editor). El cruce del
+    // warmup consulta siempre para que el primer valor aparezca enseguida.
+    const int loudnessN = juce::jmax (1, choice (ParamIDs::loudnessUpdateBlocks));
+    const bool warmMReady = loudnessState != nullptr
+        && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 0.4));
+    const bool warmSReady = loudnessState != nullptr
+        && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 3.0));
+    const bool warmCrossed = (warmMReady && !loudnessWarmMSeen)
+                           || (warmSReady && !loudnessWarmSSeen);
+    loudnessWarmMSeen = loudnessWarmMSeen || warmMReady;
+    loudnessWarmSSeen = loudnessWarmSSeen || warmSReady;
+    const bool loudnessDoQuery = warmCrossed
+        || (loudnessQueryCounter % uint32_t (loudnessN)) == 0u;
+    ++loudnessQueryCounter;
+
+    if (loudnessState == nullptr)
+    {
         meterLufs.store (-120.0f);
-
-    double shortLufs = -120;
-    if (loudnessState
-        && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 3.0))
-        && ebur128_loudness_shortterm (loudnessState, &shortLufs) == EBUR128_SUCCESS
-        && std::isfinite (shortLufs))
-        meterLufsShort.store (float (shortLufs));
-    else
         meterLufsShort.store (-120.0f);
-
-    // Session Integrated LUFS of the mix (gated BS.1770). Used by the Match
-    // menu so reference and mix are compared on the same loudness scale.
-    double integratedLufs = -120;
-    if (loudnessState
-        && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 0.4))
-        && ebur128_loudness_global (loudnessState, &integratedLufs) == EBUR128_SUCCESS
-        && std::isfinite (integratedLufs))
-        meterLufsIntegrated.store (float (integratedLufs));
-    else
         meterLufsIntegrated.store (-120.0f);
+    }
+    else if (loudnessDoQuery)
+    {
+        double lufs = -120;
+        if (loudnessState
+            && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 0.4))
+            && ebur128_loudness_momentary (loudnessState, &lufs) == EBUR128_SUCCESS
+            && std::isfinite (lufs))
+            meterLufs.store (float (lufs));
+        else
+            meterLufs.store (-120.0f);
+
+        double shortLufs = -120;
+        if (loudnessState
+            && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 3.0))
+            && ebur128_loudness_shortterm (loudnessState, &shortLufs) == EBUR128_SUCCESS
+            && std::isfinite (shortLufs))
+            meterLufsShort.store (float (shortLufs));
+        else
+            meterLufsShort.store (-120.0f);
+
+        // Session Integrated LUFS of the mix (gated BS.1770). Used by the Match
+        // menu so reference and mix are compared on the same loudness scale.
+        double integratedLufs = -120;
+        if (loudnessState
+            && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 0.4))
+            && ebur128_loudness_global (loudnessState, &integratedLufs) == EBUR128_SUCCESS
+            && std::isfinite (integratedLufs))
+            meterLufsIntegrated.store (float (integratedLufs));
+        else
+            meterLufsIntegrated.store (-120.0f);
+    }
 
     // ---- Reference Track & Analysis FIFO ---------------------------------
     const juce::ScopedTryLock lock (refsLock);
