@@ -34,6 +34,16 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.28 (2026-12-22)** — Fase 1 del diagnóstico de CPU: se eliminaron las
+  siete llamadas `.process()` del fan-out de medidores en `processBlock`
+  (peakMeter, loudness, dr, phaseScope, vuPpm, analyzer, spectrogram). Un
+  perfilado por muestreo (Fase 0) midió ~27% del callback para salidas sin
+  lectores (0 usos de sus miembros/getters en Source/ y tests/): las barras
+  vienen de la FIFO+popFFT, LUFS/TP/Match de los atomics de libebur128 y las
+  referencias de su propio camino. Resultado: ~733 → ~541 µs por bloque
+  (−26%) con salida, atomics y datos de barras idénticos bit-a-bit (hash
+  A/B) y suite 12/12 en cada paso. La configuración barata de esos objetos
+  se conserva por si aparece un consumidor.
 - **0.27 (2026-12-22)** — Fix del sesgo de 3.01 dB en Dinámica: los dos
   acumuladores de RMS no usaban la misma normalización — `sq` de la mezcla
   acumulaba `(L²+R²)*0.5` (media) mientras `refSq` de la referencia

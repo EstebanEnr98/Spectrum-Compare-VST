@@ -999,19 +999,18 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         analysisDropped.fetch_add (static_cast<unsigned long long> (numSamples - len1 - len2),
                                    std::memory_order_relaxed);
 
-    // ---- DSP Processing (fan out to all meters) --------------------------
+    // ---- DSP Processing -------------------------------------------------
+    // v0.28 (Fase 1): the seven meter .process() fan-out calls were removed.
+    // Phase 0 profiling measured ~27% of processBlock for outputs with no
+    // readers (0 uses of the members/getters in Source/ and tests/): bars
+    // come from the FIFO+popFFT path, LUFS/TP/Match from the ebur128
+    // atomics above, and references from their own path. The cheap config
+    // setters below stay so a consumer can be re-enabled safely.
     peakMeter.setTruePeak (flag (ParamIDs::useTruePeak));
     static const float peakScales[] = { 0.5f, 0.75f, 1.0f, 1.5f, 2.0f };
     peakMeter.setScale (peakScales[juce::jlimit (0, 4, choice (ParamIDs::peakMeterScale))]);
 
-    peakMeter.process (l, r, numSamples);
-    loudness.process (l, r, numSamples);
-    dr.process (l, r, numSamples);
-    phaseScope.process (l, r, numSamples);
-    vuPpm.process (l, r, numSamples);
-    analyzer.process (l, r, numSamples);
     spectrogram.setHold (flag (ParamIDs::spectrogramHold));
-    spectrogram.process (l, r, numSamples);
     // The editor's RTA bank (rtaLive) runs on the UI timer from popFFT, so the
     // processor copy is no longer advanced on the audio thread.
 
