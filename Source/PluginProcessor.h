@@ -377,6 +377,12 @@ public:
                  std::array<float, hop>* rawRefLeft = nullptr,
                  std::array<float, hop>* rawRefRight = nullptr);
 
+    // v0.25 idle: popFFT emite hops de silencio cuando el DAW dejo de
+    // alimentar la FIFO, para que el display del editor decaiga al piso.
+    bool         popSeenRealHop   = false;
+    juce::uint32 lastRealHopMs    = 0;
+    juce::uint32 nextSilentHopMs  = 0;
+
     // Atomic state for editor (lock-free readouts)
     std::atomic<bool> audition{false};
     std::atomic<int> analysisChannel{0};

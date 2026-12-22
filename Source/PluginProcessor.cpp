@@ -978,7 +978,41 @@ bool SpectrumProcessor::popFFT (std::array<float, hop>& dst,
                                 std::array<float, hop>* rawRefRight)
 {
     if (fifo.getNumReady() < hop)
-        return false;
+    {
+        // v0.25: cuando el DAW deja de llamar a processBlock (Stop) la FIFO
+        // nunca vuelve a llenarse y el display del editor se congela en el
+        // ultimo frame en vez de decaer al piso. Se emite un hop de silencio
+        // limitado a tiempo real para que la misma pelota (release) del
+        // analizador lleve las barras al suelo, igual que con silencio.
+        if (! popSeenRealHop)
+            return false;
+
+        const juce::uint32 now = juce::Time::getMillisecondCounter();
+        if (now - lastRealHopMs < 150)   // llego audio real hace poco: esperar
+            return false;
+
+        const juce::uint32 hopPeriodMs = (juce::uint32) juce::jmax (1.0,
+                        1000.0 * double (hop) / juce::jmax (1.0, sampleRate.load()));
+        if (now < nextSilentHopMs)        // ritmo: un hop por hop de tiempo real
+            return false;
+        if (nextSilentHopMs + 2 * hopPeriodMs < now)   // recorta atrasos largos
+            nextSilentHopMs = now;
+        nextSilentHopMs += hopPeriodMs;
+
+        dst.fill (0.0f);
+        if (second)          second->fill (0.0f);
+        if (refLeft)         refLeft->fill (0.0f);
+        if (refRight)        refRight->fill (0.0f);
+        if (rawLeft)         rawLeft->fill (0.0f);
+        if (rawRight)        rawRight->fill (0.0f);
+        if (rawRefLeft)      rawRefLeft->fill (0.0f);
+        if (rawRefRight)     rawRefRight->fill (0.0f);
+        if (matchesCurrentMode) *matchesCurrentMode = true;
+        return true;
+    }
+
+    popSeenRealHop = true;
+    lastRealHopMs  = juce::Time::getMillisecondCounter();
 
     int s1, l1, s2, l2;
     fifo.prepareToRead (hop, s1, l1, s2, l2);
