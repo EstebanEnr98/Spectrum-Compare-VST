@@ -679,7 +679,11 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 // v0.21 Match %: mismas formulas de ancho/crest que el
                 // lado de la mezcla (mid/side sobre rl, rr).
                 refPk = std::max (refPk, double (std::max (std::abs (rl), std::abs (rr))));
-                refSq += double (rl) * rl + double (rr) * rr;
+                // v0.27 fix: misma convencion que sq del mix (media, no suma)
+                // para que el RMS/crest de la ref sea comparable con el de A.
+                // Antes refSq acumulaba L^2+R^2 y el RMS de B leia +3.01 dB
+                // de mas: din se clavaba en 50 aunque la dinamica coincidiera.
+                refSq += (double (rl) * rl + double (rr) * rr) * 0.5;
                 refMidE += double (rl + rr) * (rl + rr);
                 refSideE += double (rl - rr) * (rl - rr);
                 ++refN;

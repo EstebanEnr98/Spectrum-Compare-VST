@@ -2795,9 +2795,9 @@ void SpectrumEditor::paint (juce::Graphics& g)
     // v0.21 Match %: lectura estilo REFERENCE3 arriba a la derecha del
     // grafico (solo con referencia cargada; el gate FNV del timer ya
     // repinta cuando los valores cambian).
-    // v0.25: fila de match centrada arriba del grafico (estilo REFERENCE3:
-    // texto cian sin caja). Sustituye a la linea de esquina y a las dos
-    // pildoras duplicadas del lane delta.
+    // v0.27: la fila de match vive en la SECCION DELTA (centrada sobre el
+    // lane), que es donde REFERENCE3 muestra su MATCH; si no hay delta se
+    // queda arriba del grafico. Texto cian sin caja, un solo lugar.
     if (matchOverallPct >= 0)
     {
         struct Item { const char* label; int value; int slot; };
@@ -2810,8 +2810,10 @@ void SpectrumEditor::paint (juce::Graphics& g)
         if (matchDinPct   >= 0) items[n++] = { "din",    matchDinPct,   58 };
         int total = 0;
         for (int i = 0; i < n; ++i) total += items[i].slot;
-        const int rowY = graph.getY() + 4;
-        float x = graph.getCentreX() - total * 0.5f;
+        const bool inLane = deltaStripActive() && ! deltaLane.isEmpty();
+        const int rowY = inLane ? int (deltaLane.getY()) + 3 : graph.getY() + 4;
+        const float centreX = inLane ? deltaLane.getCentreX() : graph.getCentreX();
+        float x = centreX - total * 0.5f;
         for (int i = 0; i < n; ++i)
         {
             const bool isGlobal = (i == 0);
