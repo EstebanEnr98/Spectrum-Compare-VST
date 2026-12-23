@@ -34,6 +34,13 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.34 (2026-12-23)** — Fix de rendimiento del integrated (LUFS
+  global): se activa el histograma BS.1770 de libebur128 en los3 estados
+  de medición. Antes integrated recorría una lista enlazada que crece sin
+  límite con el tiempo de sesión (cada vez más lento); ahora usa1000 bins
+  en tiempo constante. El valor integrated se redondea al bin del
+  histograma (desviación típica ≤0,03 LU, método estándar de la
+  librería). Momento, short-term, filtros K y true-peak sin cambios.
 - **0.33 (2026-12-23)** — Rendimiento: los LUFS de momento (400 ms) y
   short-term (3 s) ahora se calculan en tiempo constante con sumas corridas
   de energía BS.1770 (mismo resultado verificado: valores de medición

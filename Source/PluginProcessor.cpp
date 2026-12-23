@@ -29,7 +29,7 @@ namespace
 
         ebur128_state* state = ebur128_init (unsigned (channels),
                                              (unsigned long) std::llround (sampleRate),
-                                             int (EBUR128_MODE_I));
+                                             int (EBUR128_MODE_I | EBUR128_MODE_HISTOGRAM));
         if (state == nullptr)
             return -120.0f;
 
@@ -217,7 +217,7 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     loudnessChannels = juce::jlimit (1, 2, getTotalNumInputChannels());
     loudnessState = ebur128_init (unsigned (loudnessChannels),
                                   (unsigned long) std::llround (currentSampleRate),
-                                  int (EBUR128_MODE_TRUE_PEAK | EBUR128_MODE_S | EBUR128_MODE_I));
+                                  int (EBUR128_MODE_TRUE_PEAK | EBUR128_MODE_S | EBUR128_MODE_I | EBUR128_MODE_HISTOGRAM));
 
     // v0.23 fix: el estado de la referencia se recrea en el primer bloque
     // con el archivo y el SR actuales (ver processBlock).
@@ -471,7 +471,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         if (ref != nullptr && refLoudnessChannels > 0)
             refLoudnessState = ebur128_init (unsigned (refLoudnessChannels),
                                              (unsigned long) std::llround (pluginSr),
-                                             int (EBUR128_MODE_I));
+                                             int (EBUR128_MODE_I | EBUR128_MODE_HISTOGRAM));
     }
     if (refLoudnessState != nullptr && int (refLoudScratch.size()) < numSamples * 2)
         refLoudScratch.resize (size_t (numSamples * 2));
