@@ -108,6 +108,7 @@ namespace
         { "Loudness", ParamIDs::standardReference, "Standard"     },
         { "Loudness", ParamIDs::targetEnabled,     "Target"       },
         { "Loudness", ParamIDs::loudnessTarget,    "Target level" },
+        { "Loudness", ParamIDs::loudnessUpdateBlocks, "Update rate"  },
         { "Loudness", ParamIDs::lufsReset,         "Reset"        },
 
         // ---- Phase -------------------------------------------------------

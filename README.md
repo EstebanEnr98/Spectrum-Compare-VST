@@ -34,6 +34,15 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.31 (2026-12-22)** — Switch visible + fix del pico. (1) El ajuste de
+  cadencia LUFS ahora es un combo **"Update rate"** en la pestaña
+  **Loudness** de la ventana de Ajustes (además del submenú del engranaje),
+  con las mismas6 opciones y default "8 bloques (85 ms)". (2) Fix del bug
+  preexistente desde v0.19: el envelope del pico se calculaba antes de que
+  el loop de samples llenara `pk` (siempre veía `pk=0`, así que `meterPeak`
+  decaía a −100). El bloque se movió para después del loop; `meterPeak` ahora
+  muestra el pico real (la barra de pico y `meterPeakMax` usaban otro camino
+  y no se tocaron). Prueba: `meter_stereo` (que fallaba) pasa.
 - **0.30 (2026-12-22)** — Cadencia de queries LUFS configurable (ajuste
   "Actualización LUFS" en el menú del engranaje, junto a "Historial LUFS";
   default cada 8 bloques ≈ 85 ms): momentary/short-term/integrated se

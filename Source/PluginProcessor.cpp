@@ -355,11 +355,6 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     loudnessSamples = std::min (loudnessSamples + size_t (numSamples),
                                 size_t (std::ceil (sampleRate.load() * 3.0)));
 
-    float decay = std::exp (-float (numSamples) / (float (sampleRate.load()) * 0.3f));
-    peakEnvelope = std::max (pk, peakEnvelope * decay);
-    truePeakEnvelope = std::max (float (blockTrue), truePeakEnvelope * decay);
-    meterPeak.store (peakEnvelope);
-    meterTruePeak.store (truePeakEnvelope);
     meterRms.store (rmsCount ? float (std::sqrt (std::max (0.0, rmsSum) / rmsCount)) : 0.0f);
 
     // ---- v0.30: cadencia de queries loudness (loudnessUpdateBlocks) -----
@@ -848,6 +843,11 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     }
 
     // Metering results (accumulated in the mix loop above) and peak publishing.
+    float decay = std::exp (-float (numSamples) / (float (sampleRate.load()) * 0.3f));
+    peakEnvelope = std::max (pk, peakEnvelope * decay);
+    truePeakEnvelope = std::max (float (blockTrue), truePeakEnvelope * decay);
+    meterPeak.store (peakEnvelope);
+    meterTruePeak.store (truePeakEnvelope);
     inPeak.store (pk);
     inRms.store (numSamples ? float (std::sqrt (sq / numSamples)) : 0.0f);
     inWidth.store (float (std::sqrt (side / (mid + side + 1e-20))));
