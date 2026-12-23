@@ -363,7 +363,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // RMS y barras siguen por bloque; ningun consumidor de audio lee
     // estos atomics (solo display/Match en el editor). El cruce del
     // warmup consulta siempre para que el primer valor aparezca enseguida.
-    const int loudnessN = juce::jmax (1, choice (ParamIDs::loudnessUpdateBlocks));
+    const int loudnessN = 1 << juce::jlimit (0, 5, choice (ParamIDs::loudnessUpdateBlocks));
     const bool warmMReady = loudnessState != nullptr
         && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 0.4));
     const bool warmSReady = loudnessState != nullptr
@@ -767,11 +767,14 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             int idx = i < len1 ? start1 + i : start2 + i - len1;
             auto choose = [mode] (float x, float y)
             {
+                // v0.32 fix: el modo 3 de la UI es "Estéreo (potencia L/R)"
+                // (main=L, second=R via fifoDataRight), no Mid. Devolver
+                // 0.5*(x+y) mostraba Mono bajo la etiqueta Estéreo.
                 return mode == 1 ? x
                      : mode == 2 ? y
-                     : mode == 3 ? 0.5f * (x + y)
+                     : mode == 3 ? x
                      : mode == 4 ? 0.5f * (x - y)
-                                 : 0.5f * (x + y); // default L+R
+                                 : 0.5f * (x + y); // default Mono (L+R)/2
             };
 
             auto k = size_t (idx);

@@ -34,6 +34,20 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.32 (2026-12-23)** — Fix de etiquetas de "Update rate": el cálculo
+  usaba la *posición* del choice (0..5) en vez del valor real, así que las
+  opciones hacían períodos {1,1,2,3,4,5} en vez de {1,2,4,8,16,32}
+  ("2 bloques" era idéntico a "1 bloque"). Ahora `loudnessN = 1 << índice`
+  = exactamente los períodos que dicen las etiquetas; el default sigue en
+  "8 bloques (85 ms)" y realmente consulta cada 8. A/B: audio idéntico,
+  solo cambian los atomics LUFS (período default 3→8). CPU default
+  estimada ~281 → ~200 µs/bloque (medido en la entrega).
+  Además: fix del canal **"Estéreo (potencia L/R)"** del analizador —
+  `choose()` devolvía Mid (0.5·(L+R)) en el modo3 en vez de L, así que
+  la etiqueta Estéreo mostraba Mono con señales antifase (main=L,
+  second=R ya estaba bien en `fifoDataRight`). Los tests huérfanos
+  `meter_stereo` (línea7) y `channel_spectrum_e2e` esperaban L ✓.
+
 - **0.31 (2026-12-22)** — Switch visible + fix del pico. (1) El ajuste de
   cadencia LUFS ahora es un combo **"Update rate"** en la pestaña
   **Loudness** de la ventana de Ajustes (además del submenú del engranaje),
