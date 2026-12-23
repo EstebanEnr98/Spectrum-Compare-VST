@@ -34,6 +34,12 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.35 (2026-12-23)** — True peak más rápido: el interpolador de
+  sobremuestreo (49 taps, ×4; ×2 a ≥96 kHz) ahora usa SIMD (SSE2) con
+  pesos densos sin ramas y acumulación en float, y se salta el cálculo
+  durante silencio digital exacto ya purgado. Mismo diseño de filtro y
+  misma semántica de medición (máximos por canal); valores de TP
+  verificados idénticos a0.34 en los tests.
 - **0.34 (2026-12-23)** — Fix de rendimiento del integrated (LUFS
   global): se activa el histograma BS.1770 de libebur128 en los3 estados
   de medición. Antes integrated recorría una lista enlazada que crece sin

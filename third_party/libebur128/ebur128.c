@@ -8,6 +8,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+/* v0.35: SIMD para el interpolador de true peak (A). */
+#if defined(__SSE2__) || defined(__SSE2_MATH__) || defined(_M_X64) || \
+    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <xmmintrin.h>
+#define EBU128_TP_SSE2 1
+#endif
+
 /* This can be replaced by any BSD-like queue implementation. */
 #include <sys/queue.h>
 
@@ -43,6 +50,7 @@ typedef struct {
   unsigned int count;  /* Number of coefficients in this subfilter */
   unsigned int* index; /* Delay index of corresponding filter coeff */
   double* coeff;       /* List of subfilter coefficients */
+  float* wd;           /* v0.35 B: pesos densos invertidos (dot SIMD) */
 } interp_filter;
 
 typedef struct {         /* Data structure for polyphase FIR interpolator */
@@ -51,8 +59,9 @@ typedef struct {         /* Data structure for polyphase FIR interpolator */
   unsigned int channels; /* Number of channels */
   unsigned int delay;    /* Size of delay buffer */
   interp_filter* filter; /* List of subfilters (one for each factor) */
-  float** z;             /* List of delay buffers (one for each channel) */
+  float** z;             /* v0.35: buffers de2*delay (mitad logica + espejo) */
   unsigned int zi;       /* Current delay buffer index */
+  unsigned int zero_run; /* v0.35 C: frames consecutivos en cero digital */
 } interpolator;
 
 /** BS.1770 filter state. */
@@ -144,15 +153,16 @@ interp_create(unsigned int taps, unsigned int factor, unsigned int channels) {
     interp->filter[j].index =
         (unsigned int*) calloc(interp->delay, sizeof(unsigned int));
     interp->filter[j].coeff = (double*) calloc(interp->delay, sizeof(double));
-    CHECK_ERROR(!interp->filter[j].index || !interp->filter[j].coeff, 0,
-                free_filter_index_coeff);
+    interp->filter[j].wd = (float*) calloc(interp->delay, sizeof(float));
+    CHECK_ERROR(!interp->filter[j].index || !interp->filter[j].coeff ||
+                !interp->filter[j].wd, 0, free_filter_index_coeff);
   }
 
   /* One delay buffer per channel. */
   interp->z = (float**) calloc(interp->channels, sizeof(float*));
   CHECK_ERROR(!interp->z, 0, free_filter_index_coeff);
   for (j = 0; j < interp->channels; j++) {
-    interp->z[j] = (float*) calloc(interp->delay, sizeof(float));
+    interp->z[j] = (float*) calloc(2 * interp->delay, sizeof(float)); /* v0.35 */
     CHECK_ERROR(!interp->z[j], 0, free_filter_z);
   }
 
@@ -175,6 +185,14 @@ interp_create(unsigned int taps, unsigned int factor, unsigned int channels) {
       interp->filter[f].index[t] = j / interp->factor;
     }
   }
+  /* v0.35: pesos densos por fase, invertidos -> el dot queda contiguo. */
+  for (j = 0; j < interp->factor; j++) {
+    unsigned int k;
+    for (k = 0; k < interp->delay; ++k) interp->filter[j].wd[k] = 0.0f;
+    for (k = 0; k < interp->filter[j].count; ++k)
+      interp->filter[j].wd[interp->delay - 1 - interp->filter[j].index[k]] =
+          (float) interp->filter[j].coeff[k];
+  }
   return interp;
 
 free_filter_z:
@@ -186,6 +204,7 @@ free_filter_index_coeff:
   for (j = 0; j < interp->factor; j++) {
     free(interp->filter[j].index);
     free(interp->filter[j].coeff);
+    free(interp->filter[j].wd);
   }
   free(interp->filter);
 free_interp:
@@ -202,6 +221,7 @@ static void interp_destroy(interpolator* interp) {
   for (j = 0; j < interp->factor; j++) {
     free(interp->filter[j].index);
     free(interp->filter[j].coeff);
+    free(interp->filter[j].wd);
   }
   free(interp->filter);
   for (j = 0; j < interp->channels; j++) {
@@ -211,43 +231,59 @@ static void interp_destroy(interpolator* interp) {
   free(interp);
 }
 
+/* v0.35 A+B: producto punto float por fase, SSE2 cuando existe. */
+static float ebur128_dot_f(const float* a, const float* b, unsigned int n) {
+#if defined(EBUR128_TP_SSE2)
+  __m128 vacc = _mm_setzero_ps();
+  unsigned int t = 0;
+  float tmp[4];
+  float r;
+  for (; t + 4 <= n; t += 4)
+    vacc = _mm_add_ps(vacc, _mm_mul_ps(_mm_loadu_ps(a + t),
+                                        _mm_loadu_ps(b + t)));
+  _mm_storeu_ps(tmp, vacc);
+  r = (tmp[0] + tmp[1]) + (tmp[2] + tmp[3]);
+  for (; t < n; ++t) r += a[t] * b[t];
+  return r;
+#else
+  float acc = 0.0f;
+  unsigned int t;
+  for (t = 0; t < n; ++t) acc += a[t] * b[t];
+  return acc;
+#endif
+}
+
 static size_t
 interp_process(interpolator* interp, size_t frames, float* in, float* out) {
   size_t frame = 0;
   unsigned int chan = 0;
   unsigned int f = 0;
-  unsigned int t = 0;
   unsigned int out_stride = interp->channels * interp->factor;
-  float* outp = 0;
-  double acc = 0;
-  double c = 0;
+  float* outp = out;
+  const unsigned int delay = interp->delay;
+  int any_nonzero = 0;
 
   for (frame = 0; frame < frames; frame++) {
     for (chan = 0; chan < interp->channels; chan++) {
-      /* Add sample to delay buffer */
-      interp->z[chan][interp->zi] = *in++;
-      /* Apply coefficients */
+      float s = *in++;
+      if (s != 0.0f) any_nonzero = 1;
+      /* Buffer doble: mitad logica + espejo -> acceso contiguo sin ramas */
+      interp->z[chan][interp->zi] = s;
+      interp->z[chan][interp->zi + delay] = s;
       outp = out + chan;
       for (f = 0; f < interp->factor; f++) {
-        acc = 0.0;
-        for (t = 0; t < interp->filter[f].count; t++) {
-          int i = (int) interp->zi - (int) interp->filter[f].index[t];
-          if (i < 0) {
-            i += (int) interp->delay;
-          }
-          c = interp->filter[f].coeff[t];
-          acc += (double) interp->z[chan][i] * c;
-        }
-        *outp = (float) acc;
+        const float* zs = interp->z[chan] + interp->zi + 1;
+        *outp = ebur128_dot_f(zs, interp->filter[f].wd, delay);
         outp += interp->channels;
       }
     }
     out += out_stride;
     interp->zi++;
-    if (interp->zi == interp->delay) {
+    if (interp->zi == delay) {
       interp->zi = 0;
     }
   }
+  interp->zero_run = any_nonzero ? 0 : interp->zero_run + (unsigned int) frames;
 
   return frames * interp->factor;
 }
@@ -649,6 +685,19 @@ static void ebur128_check_true_peak(ebur128_state* st, size_t frames) {
     }                                                                          \
     if ((st->mode & EBUR128_MODE_TRUE_PEAK) == EBUR128_MODE_TRUE_PEAK &&       \
         st->d->interp) {                                                       \
+      /* v0.35 C: silencio digital con estado purgado -> sin interleave/FIR */ \
+      int v035_silent = 0;                                                     \
+      if (st->d->interp->zero_run >= st->d->interp->delay) {                  \
+        v035_silent = 1;                                                       \
+        for (i = 0; i < frames && v035_silent; ++i) {                         \
+          for (c = 0; c < st->channels; ++c) {                                \
+            if (src[i * st->channels + c] != 0) { v035_silent = 0; break; }    \
+          }                                                                   \
+        }                                                                     \
+      }                                                                       \
+      if (v035_silent) {                                                      \
+        st->d->interp->zero_run += (unsigned int) frames;                     \
+      } else {                                                                \
       for (i = 0; i < frames; ++i) {                                           \
         for (c = 0; c < st->channels; ++c) {                                   \
           st->d->resampler_buffer_input[i * st->channels + c] =                \
@@ -656,6 +705,7 @@ static void ebur128_check_true_peak(ebur128_state* st, size_t frames) {
         }                                                                      \
       }                                                                        \
       ebur128_check_true_peak(st, frames);                                     \
+      }                                                                        \
     }                                                                          \
     for (c = 0; c < st->channels; ++c) {                                       \
       if (st->d->channel_map[c] == EBUR128_UNUSED) {                           \
