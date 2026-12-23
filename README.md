@@ -34,6 +34,12 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.33 (2026-12-23)** — Rendimiento: los LUFS de momento (400 ms) y
+  short-term (3 s) ahora se calculan en tiempo constante con sumas corridas
+  de energía BS.1770 (mismo resultado verificado: valores de medición
+  idénticos a0.32). CPU por bloque en el modo por defecto:226 →170 µs
+  (−25%); en consulta por cada bloque (rate1):595 →204 µs (−66%). El
+  integrated (histograma), los filtros K y el true-peak no se tocaron.
 - **0.32 (2026-12-23)** — Fix de etiquetas de "Update rate": el cálculo
   usaba la *posición* del choice (0..5) en vez del valor real, así que las
   opciones hacían períodos {1,1,2,3,4,5} en vez de {1,2,4,8,16,32}

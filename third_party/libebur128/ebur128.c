@@ -65,6 +65,10 @@ struct ebur128_state_internal {
   size_t audio_data_frames;
   /** Current index for audio_data. */
   size_t audio_data_index;
+  /* v0.33: sumas corridas de energia ponderada (queries O(1)). */
+  double win4_sum;    /* ultimos400 ms (momentary) */
+  double win30_sum;   /* ultimos 3 s (shortterm) */
+  size_t win_total;   /* frames filtrados en total */
   /** How many frames are needed for a gating block. Will correspond to 400ms
    *  of audio at initialization, and 100ms after the first block (75% overlap
    *  as specified in the 2011 revision of BS1770). */
@@ -508,6 +512,7 @@ ebur128_init(unsigned int channels, unsigned long samplerate, int mode) {
   st->d->needed_frames = st->d->samples_in_100ms * 4;
   /* start at the beginning of the buffer */
   st->d->audio_data_index = 0;
+  st->d->win4_sum = 0.0; st->d->win30_sum = 0.0; st->d->win_total = 0;
 
   /* initialize static constants */
   relative_gate_factor = pow(10.0, relative_gate / 10.0);
@@ -885,6 +890,7 @@ int ebur128_change_parameters(ebur128_state* st,
   st->d->needed_frames = st->d->samples_in_100ms * 4;
   /* start at the beginning of the buffer */
   st->d->audio_data_index = 0;
+  st->d->win4_sum = 0.0; st->d->win30_sum = 0.0; st->d->win_total = 0;
   /* reset short term frame counter */
   st->d->short_term_frame_counter = 0;
 
@@ -938,6 +944,7 @@ int ebur128_set_max_window(ebur128_state* st, unsigned long window) {
   st->d->needed_frames = st->d->samples_in_100ms * 4;
   /* start at the beginning of the buffer */
   st->d->audio_data_index = 0;
+  st->d->win4_sum = 0.0; st->d->win30_sum = 0.0; st->d->win_total = 0;
   /* reset short term frame counter */
   st->d->short_term_frame_counter = 0;
 
@@ -974,6 +981,69 @@ int ebur128_set_max_history(ebur128_state* st, unsigned long history) {
 }
 
 static int ebur128_energy_shortterm(ebur128_state* st, double* out);
+
+/* v0.33: energia ponderada BS.1770 de n frames contiguos del ring (con
+ * wrap). Mismo calculo por canal que ebur128_calc_gating_block. */
+static double ebur128_ring_weighted(const ebur128_state* st, size_t pos,
+                                    size_t n) {
+  const double* a = st->d->audio_data;
+  size_t cap = st->d->audio_data_frames;
+  size_t ch = (size_t) st->channels;
+  size_t seg1 = (pos + n <= cap) ? n : cap - pos;
+  double total = 0.0;
+  size_t part;
+  for (part = 0; part < 2; ++part) {
+    size_t start = (part == 0) ? pos : 0;
+    size_t cnt = (part == 0) ? seg1 : n - seg1;
+    size_t c, i;
+    if (cnt == 0) continue;
+    for (c = 0; c < ch; ++c) {
+      int cm = st->d->channel_map[c];
+      double cs = 0.0;
+      if (cm == EBUR128_UNUSED) continue;
+      for (i = 0; i < cnt; ++i) {
+        double s = a[(start + i) * ch + c];
+        cs += s * s;
+      }
+      if (cm == EBUR128_Mp110 || cm == EBUR128_Mm110 ||
+          cm == EBUR128_Mp060 || cm == EBUR128_Mm060 ||
+          cm == EBUR128_Mp090 || cm == EBUR128_Mm090)
+        cs *= 1.41;
+      else if (cm == EBUR128_DUAL_MONO)
+        cs *= 2.0;
+      total += cs;
+    }
+  }
+  return total;
+}
+
+/* v0.33: energia que sale de las ventanas al agregar n frames. LLAMAR
+ * ANTES de que el filter sobrescriba el ring. */
+static void ebur128_window_evict(ebur128_state* st, size_t n,
+                                 double* ev4, double* ev30) {
+  size_t cap = st->d->audio_data_frames;
+  size_t cnt = st->d->win_total;
+  size_t w4 = (size_t) st->d->samples_in_100ms * 4;
+  size_t w30 = (size_t) st->d->samples_in_100ms * 30;
+  size_t a0, a1;
+  *ev4 = 0.0;
+  *ev30 = 0.0;
+  a0 = (cnt > w4) ? cnt - w4 : 0;
+  a1 = (cnt + n > w4) ? cnt + n - w4 : 0;
+  if (a1 > a0) *ev4 = ebur128_ring_weighted(st, a0 % cap, a1 - a0);
+  a0 = (cnt > w30) ? cnt - w30 : 0;
+  a1 = (cnt + n > w30) ? cnt + n - w30 : 0;
+  if (a1 > a0) *ev30 = ebur128_ring_weighted(st, a0 % cap, a1 - a0);
+}
+
+/* v0.33: suma las n frames recien filtradas en pos a las ventanas. */
+static void ebur128_window_add(ebur128_state* st, size_t pos, size_t n,
+                               double ev4, double ev30) {
+  double added = ebur128_ring_weighted(st, pos, n);
+  st->d->win4_sum += added - ev4;
+  st->d->win30_sum += added - ev30;
+  st->d->win_total += n;
+}
 #define EBUR128_ADD_FRAMES(type)                                               \
   int ebur128_add_frames_##type(ebur128_state* st, const type* src,            \
                                 size_t frames) {                               \
@@ -985,10 +1055,17 @@ static int ebur128_energy_shortterm(ebur128_state* st, double* out);
     }                                                                          \
     while (frames > 0) {                                                       \
       if (frames >= st->d->needed_frames) {                                    \
+        /* v0.33: salir de ventanas ANTES de sobrescribir el ring */           \
+        size_t v033_n = st->d->needed_frames;                                  \
+        double v033_ev4 = 0.0, v033_ev30 = 0.0;                                \
+        ebur128_window_evict(st, v033_n, &v033_ev4, &v033_ev30);               \
         ebur128_filter_##type(st, src + src_index, st->d->needed_frames);      \
         src_index += st->d->needed_frames * st->channels;                      \
         frames -= st->d->needed_frames;                                        \
         st->d->audio_data_index += st->d->needed_frames * st->channels;        \
+        /* v0.33: entrar a ventanas con los filtros ya escritos */            \
+        ebur128_window_add(st, st->d->audio_data_index / st->channels          \
+                              - v033_n, v033_n, v033_ev4, v033_ev30);          \
         /* calculate the new gating block */                                   \
         if ((st->mode & EBUR128_MODE_I) == EBUR128_MODE_I) {                   \
           if (ebur128_calc_gating_block(st, st->d->samples_in_100ms * 4,       \
@@ -1035,8 +1112,13 @@ static int ebur128_energy_shortterm(ebur128_state* st, double* out);
           st->d->audio_data_index = 0;                                         \
         }                                                                      \
       } else {                                                                 \
+        size_t v033_n = frames;                                                \
+        double v033_ev4 = 0.0, v033_ev30 = 0.0;                                \
+        ebur128_window_evict(st, v033_n, &v033_ev4, &v033_ev30);               \
         ebur128_filter_##type(st, src + src_index, frames);                    \
         st->d->audio_data_index += frames * st->channels;                      \
+        ebur128_window_add(st, st->d->audio_data_index / st->channels          \
+                              - v033_n, v033_n, v033_ev4, v033_ev30);          \
         if ((st->mode & EBUR128_MODE_LRA) == EBUR128_MODE_LRA) {               \
           st->d->short_term_frame_counter += frames;                           \
         }                                                                      \
@@ -1186,6 +1268,15 @@ static int ebur128_energy_in_interval(ebur128_state* st,
                                       double* out) {
   if (interval_frames > st->d->audio_data_frames) {
     return EBUR128_ERROR_INVALID_MODE;
+  }
+  /* v0.33:400 ms y 3 s se mantienen incrementalmente en add_frames. */
+  if (interval_frames == (size_t) st->d->samples_in_100ms * 4) {
+    *out = st->d->win4_sum / (double) interval_frames;
+    return EBUR128_SUCCESS;
+  }
+  if (interval_frames == (size_t) st->d->samples_in_100ms * 30) {
+    *out = st->d->win30_sum / (double) interval_frames;
+    return EBUR128_SUCCESS;
   }
   ebur128_calc_gating_block(st, interval_frames, out);
   return EBUR128_SUCCESS;
