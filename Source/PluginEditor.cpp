@@ -484,13 +484,15 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // Style combo boxes
     juce::ComboBox* comboBoxes[] = {&analyzerProfile, &mode, &hold, &refs, &genre, &element,
                                     &bands, &top, &range, &rate, &songs, &tilt, &anchor, &zoom, &detail, &channel, &axis, &graphHeight,
-                                    &plotStyle, &smoothing, &presetAdapt};
+                                    &plotStyle, &smoothing, &presetAdapt, &refOpacity};
     for (auto* c : comboBoxes)
     {
         addAndMakeVisible (c);
         c->setColour (juce::ComboBox::backgroundColourId, Colors::panelBg);
         c->setColour (juce::ComboBox::outlineColourId, juce::Colour (0xff475a6c));
         c->setColour (juce::ComboBox::textColourId, Colors::textMain);
+        // v0.39: la rueda cambia la opcion sin desplegar el menu.
+        c->setScrollWheelEnabled (true);
     }
 
     // Style buttons
@@ -507,6 +509,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         b->setColour (juce::TextButton::textColourOffId, Colors::textMain);
     }
 
+    for (auto* s : { &menuGainA, &menuGainB, &menuGainTrack })
+        addAndMakeVisible (s);
     addAndMakeVisible (status);
     addAndMakeVisible (referenceSlots);
     addAndMakeVisible (displayGain);
@@ -674,6 +678,50 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
 
     channel.addItemList (juce::StringArray ("Mono (L+R)/2", "L", "R", scUtf8 ("Estéreo (potencia L/R)"), "Side (L-R)/2"), 1);
     channel.setSelectedId (1);
+
+    // v0.39: transparencia de la referencia en el analizador (10-100 %).
+    for (int i = 1; i <= 10; ++i)
+        refOpacity.addItem (juce::String (i * 10) + " %", i);
+    const int opId = juce::jlimit (1, 10,
+        int (std::lround (double (processor.getUiSetting ("refOpacity", 100.0)) / 10.0)));
+    refOpacity.setSelectedId (opId, juce::dontSendNotification);
+    refOpacityMul = float (opId) * 0.1f;
+    refOpacity.setTooltip (scUtf8 ("Transparencia de la referencia en el analizador: baja o sube con la rueda del ratón"));
+    refOpacity.onChange = [this]
+    {
+        refOpacityMul = float (refOpacity.getSelectedId()) * 0.1f;
+        processor.setUiSetting ("refOpacity", refOpacity.getSelectedId() * 10);
+        repaint();
+    };
+
+    // v0.39: las tres ganancias del panel de referencia, tambien en el menu.
+    for (auto* s : { &menuGainA, &menuGainB, &menuGainTrack })
+    {
+        s->setSliderStyle (juce::Slider::LinearHorizontal);
+        s->setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        s->setRange (-18.0, 18.0, 0.1);
+        s->setPopupDisplayEnabled (true, true, this);
+    }
+    menuGainA.setTooltip (scUtf8 ("Gain A: mezcla del DAW (-18 a +18 dB)"));
+    menuGainB.setTooltip (scUtf8 ("Gain B: todas las referencias (-18 a +18 dB)"));
+    menuGainTrack.setTooltip (scUtf8 ("Track Gain: pista de referencia activa (-18 a +18 dB)"));
+    menuGainA.setValue (processor.mixGainDb(), juce::dontSendNotification);
+    menuGainB.setValue (processor.referenceStreamGainDb(), juce::dontSendNotification);
+    menuGainTrack.setValue (processor.referenceGainDb(), juce::dontSendNotification);
+    menuGainA.onValueChange = [this]
+    {
+        processor.setMixGainDb (float (menuGainA.getValue()));
+        processor.setUiSetting ("refMixGain", menuGainA.getValue());
+    };
+    menuGainB.onValueChange = [this]
+    {
+        processor.setReferenceStreamGainDb (float (menuGainB.getValue()));
+        processor.setUiSetting ("refStreamGain", menuGainB.getValue());
+    };
+    menuGainTrack.onValueChange = [this]
+    {
+        processor.setReferenceGainDb (float (menuGainTrack.getValue()));
+    };
 
     axis.addItemList ({"Logic", "T-RackS"}, 1);
     axis.setSelectedId (1);
@@ -1864,15 +1912,21 @@ void SpectrumEditor::updateVisibility()
 
     mode.setVisible (!graphView || showGraphPanel);
 
-    for (auto* c : {&top, &range, &rate, &tilt, &channel, &axis, &detail, &graphHeight, &anchor})
+    for (auto* c : {&top, &range, &rate, &tilt, &axis, &detail, &graphHeight, &anchor})
         c->setVisible (false);
+
+    // v0.39: el menu del grafo lleva escucha (canal), transparencia y ganancias.
+    channel.setVisible (!graphView || showGraphPanel);
+    refOpacity.setVisible (showGraphPanel);
+    for (auto* s : { &menuGainA, &menuGainB, &menuGainTrack })
+        s->setVisible (showGraphPanel);
 
     for (auto* c : {&load, &refEditor, &reset, &stereoButton, &monoButton, &sideButton})
         c->setVisible (!graphView);
 
     status.setVisible (!graphView);
     displayGain.setVisible (!graphView);
-    presetAdapt.setVisible (!graphView || showGraphPanel);
+    presetAdapt.setVisible (!graphView); // v0.39: fuera del menu del grafo
 
     // In graph view the bar/smoothing and reference controls live in a small
     // collapsible panel opened with the arrow at the bottom. The same panel
@@ -2402,11 +2456,25 @@ void SpectrumEditor::resized()
 
             auto controls = panel.removeFromTop (30);
             const int cw = juce::jmin (160, juce::jmax (100, (getWidth() - 140) / 3));
-            const int totalControls = cw * 3 + 10;
+            const int totalControls = cw * 2 + 5;
             int cx = controls.getCentreX() - totalControls / 2;
             bands.setBounds (cx, controls.getY() + 2, cw, 26); cx += cw + 5;
-            smoothing.setBounds (cx, controls.getY() + 2, cw, 26); cx += cw + 5;
-            presetAdapt.setBounds (cx, controls.getY() + 2, cw, 26);
+            smoothing.setBounds (cx, controls.getY() + 2, cw, 26);
+
+            // v0.39: escucha (canal) + transparencia de la referencia.
+            auto listenRow = panel.removeFromTop (30);
+            const int chW = 186, opW = 118;
+            int lx = listenRow.getCentreX() - (chW + 6 + opW) / 2;
+            channel.setBounds (lx, listenRow.getY() + 2, chW, 26); lx += chW + 6;
+            refOpacity.setBounds (lx, listenRow.getY() + 2, opW, 26);
+
+            // v0.39: las tres ganancias del panel de referencia, en el menu.
+            auto gainRow = panel.removeFromTop (34);
+            const int gW = 150;
+            int gx = gainRow.getCentreX() - (gW * 3 + 16) / 2;
+            menuGainA.setBounds (gx, gainRow.getY() + 5, gW, 24); gx += gW + 8;
+            menuGainB.setBounds (gx, gainRow.getY() + 5, gW, 24); gx += gW + 8;
+            menuGainTrack.setBounds (gx, gainRow.getY() + 5, gW, 24);
 
             referenceSlots.setBounds (panel.removeFromBottom (30).reduced (25, 2));
         }
@@ -3162,6 +3230,9 @@ void SpectrumEditor::paint (juce::Graphics& g)
     {
     if (showReference)
     {
+        // v0.39: transparencia ajustable de la referencia (barras y curvas).
+        overlayCol = overlayCol.withAlpha (juce::jlimit (0.0f, 1.0f,
+            overlayCol.getFloatAlpha() * refOpacityMul));
         const float floorDb = topDb() - rangeDb();
 
         if (shouldUseRta())
@@ -4865,9 +4936,23 @@ void SpectrumEditor::timerCallback()
     initBinState();
     const double diagnosticStartMs = juce::Time::getMillisecondCounterHiRes();
     bool displayDirty = false;
-    signalMeter.updateValues();
+    signalMeter.updateValues ();
 
-    syncEditorFromParams();
+    syncEditorFromParams ();
+
+    // v0.39: el menu del grafo refleja las ganancias del panel de referencia.
+    if (graphMenuExpanded)
+    {
+        if (! menuGainA.isMouseButtonDown()
+            && std::abs (menuGainA.getValue() - processor.mixGainDb()) > 1.0e-6)
+            menuGainA.setValue (processor.mixGainDb(), juce::dontSendNotification);
+        if (! menuGainB.isMouseButtonDown()
+            && std::abs (menuGainB.getValue() - processor.referenceStreamGainDb()) > 1.0e-6)
+            menuGainB.setValue (processor.referenceStreamGainDb(), juce::dontSendNotification);
+        if (! menuGainTrack.isMouseButtonDown()
+            && std::abs (menuGainTrack.getValue() - processor.referenceGainDb()) > 1.0e-6)
+            menuGainTrack.setValue (processor.referenceGainDb(), juce::dontSendNotification);
+    }
 
     // Preset folder scans run only when a preset menu opens (showPresetMenu
     // and buildPresetFolderMenu) and right after mutations — not on a timer.
@@ -5921,6 +6006,14 @@ void SpectrumEditor::mouseWheelMove (const juce::MouseEvent& e,
     // reserved for the graph (reset / pan), so they never resize a bubble.
     const bool graphModifier = e.mods.isCtrlDown() || e.mods.isCommandDown()
                             || e.mods.isShiftDown();
+    // v0.39: rueda sobre Hold ON/OFF (menu del grafo) = alternar, sin abrir nada.
+    if (peakHoldButton.isVisible() && peakHoldButton.getBoundsInParent().contains (e.position.toInt()))
+    {
+        peakHoldButton.setToggleState (! peakHoldButton.getToggleState(),
+                                       juce::sendNotificationAsync);
+        return;
+    }
+
     const int hit = (graphModifier || brushEnabled) ? -1 : bubbleAt (e.position);
     if (hit >= 0)
     {

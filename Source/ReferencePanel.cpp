@@ -382,14 +382,14 @@ bool ReferenceWaveform::nearLoopStart (float x) const
 {
     if (duration <= 1.0e-9)
         return false;
-    return std::abs (xForTime (processor.referenceRegionStart()) - x) <= 6.0f;
+    return std::abs (xForTime (processor.referenceRegionStart()) - x) <= 14.0f;
 }
 
 bool ReferenceWaveform::nearLoopEnd (float x) const
 {
     if (duration <= 1.0e-9)
         return false;
-    return std::abs (xForTime (processor.referenceRegionEnd()) - x) <= 6.0f;
+    return std::abs (xForTime (processor.referenceRegionEnd()) - x) <= 14.0f;
 }
 
 //==============================================================================
@@ -934,12 +934,12 @@ void ReferenceWaveform::paint (juce::Graphics& g)
     if (hovStart)
     {
         g.setColour (refAccent.withAlpha (0.18f));
-        g.fillRect (juce::Rectangle<float> (rx1 - 3.0f, p.getY(), 7.0f, p.getHeight()));
+        g.fillRect (juce::Rectangle<float> (rx1 - 7.0f, p.getY(), 15.0f, p.getHeight()));
     }
     if (hovEnd)
     {
         g.setColour (refAccent.withAlpha (0.18f));
-        g.fillRect (juce::Rectangle<float> (rx2 - 3.0f, p.getY(), 7.0f, p.getHeight()));
+        g.fillRect (juce::Rectangle<float> (rx2 - 7.0f, p.getY(), 15.0f, p.getHeight()));
     }
 
     g.setColour (loopOn ? refAccent : refDim);
@@ -1061,6 +1061,7 @@ void ReferenceWaveform::mouseDown (const juce::MouseEvent& e)
     {
         dragMode = DragMode::OverviewPan;
         overviewAnchor = overviewTimeAt (e.position.x) - viewStart;
+        pressX = e.position.x;
         return;
     }
 
@@ -1074,6 +1075,18 @@ void ReferenceWaveform::mouseDown (const juce::MouseEvent& e)
             showCueMenu (cue);
         else
             showLoopMenu (plotArea().contains (e.position) ? timeAt (e.position.x) : -1.0);
+        return;
+    }
+
+    // v0.39: tocar la regla de tiempo busca y reproduce desde ese punto.
+    if (rulerArea().contains (e.position))
+    {
+        pressX = e.position.x;
+        pressTime = timeAt (e.position.x);
+        dragA = dragB = pressTime;
+        dragMode = DragMode::Seek;
+        if (onSeek != nullptr)
+            onSeek (pressTime);
         return;
     }
 
@@ -1112,7 +1125,12 @@ void ReferenceWaveform::mouseDown (const juce::MouseEvent& e)
         pressTime = timeAt (e.position.x);
         const double rs = processor.referenceRegionStart();
         const double re = processor.referenceRegionEnd();
-        if (re > rs && pressTime >= rs && pressTime <= re)
+        // v0.39: los extremos se agarran primero (tolerancia amplia, Metric AB).
+        if (nearLoopEnd (e.position.x))
+            dragMode = DragMode::LoopEnd;
+        else if (nearLoopStart (e.position.x))
+            dragMode = DragMode::LoopStart;
+        else if (re > rs && pressTime >= rs && pressTime <= re)
         {
             moveBaseA = rs;
             moveBaseB = re;
@@ -1259,7 +1277,12 @@ void ReferenceWaveform::mouseUp (const juce::MouseEvent& e)
     dragMode = DragMode::None;
 
     if (mode == DragMode::OverviewPan)
+    {
+        // v0.39: un toque sin arrastrar en la miniatura reproduce desde ahi.
+        if (std::abs (e.position.x - pressX) < 4.0f && onSeek != nullptr)
+            onSeek (overviewTimeAt (e.position.x));
         return;
+    }
 
     if (readOnly)
         return;
@@ -1277,6 +1300,8 @@ void ReferenceWaveform::mouseUp (const juce::MouseEvent& e)
     {
         if (dragB - dragA > 0.05 && onFreeLoopChanged != nullptr)
             onFreeLoopChanged (dragA, dragB);
+        else if (std::abs (e.position.x - pressX) < 4.0f && onSeek != nullptr)
+            onSeek (pressTime); // v0.39: tocar el cuerpo sin arrastrar = reproducir
         repaint();
         return;
     }
@@ -1935,7 +1960,13 @@ ReferencePanel::ReferencePanel (SpectrumProcessor& p)
     wave.onSeek = [this] (double seconds)
     {
         processor.setReferencePosition (seconds);
+        // v0.39: tocar la onda (o regla/miniatura) reproduce desde ahi.
+        const bool wasPlaying = processor.isReferencePlaying();
+        processor.setReferencePlaying (true);
+        if (! wasPlaying)
+            processor.setUiSetting ("refPlaying", true);
         wave.repaint();
+        updateControls();
         updateInfo();
     };
 

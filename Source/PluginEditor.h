@@ -677,9 +677,9 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.38";
+    static constexpr const char* kReleaseVersion = "0.39";
     static constexpr int kAllInstrumentsId = 100;
-    static constexpr int kGraphPanelHeight = 118;
+    static constexpr int kGraphPanelHeight = 182;
     // Reffrey reference adaptation: compensate the display slope of the
     // source analyzer (SPAN-like, 4.5 dB/oct by default) when projecting its
     // transcribed marks onto Ultimate Reference's RTA scale. This is a display
@@ -1003,6 +1003,9 @@ public:
 
     // UI Controls
     juce::ComboBox analyzerProfile, mode, hold, refs, bands, top, range, rate, tilt, anchor, zoom, detail, channel, axis, graphHeight, plotStyle, smoothing, presetAdapt;
+    juce::ComboBox refOpacity;
+    juce::Slider menuGainA, menuGainB, menuGainTrack;
+    float refOpacityMul = 1.0f;
     PresetComboBox songs;
     SubtleCombo genre, element;
     juce::TextButton load{"Cargar referencia"}, add{"+ Burbuja"}, clear{"Limpiar"}, reset{"Reset"},

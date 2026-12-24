@@ -34,6 +34,16 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.39 (2026-12-16)** — Referencia: tocar para reproducir + menú del grafo:
+  un clic en la onda, la regla de tiempo o la miniatura reproduce desde
+  ese punto; la rueda del ratón cambia cualquier opción del menú del grafo
+  sin desplegarlo (combos nativos + Hold ON/OFF); escucha (Mono/L/R/
+  Estéreo/Side), transparencia de la referencia en el analizador
+  (10–100 %) y las tres ganancias (A/B/Track) ahora viven en ese menú;
+  se quitó el desplegable de compensación Reffrey de ahí (sigue en la
+  barra lateral de la vista de referencia); los extremos del loop se
+  agarran con tolerancia de 14 px también sobre la franja del cuerpo,
+  con halo de resaltado más ancho.
 - **0.38 (2026-12-16)** — Referencia: onda de la mezcla + compás real
   (Task47): botón "Onda: Ref/Mezcla/Ambas" que superpone la forma de onda
   de la mezcla (blanca) sobre la referencia (cian), capturada en la línea
