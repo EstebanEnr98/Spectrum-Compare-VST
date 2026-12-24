@@ -927,16 +927,28 @@ void ReferenceWaveform::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    // Loops are created only from the loop lane, never by dragging the plot.
-    // This keeps marking a cue (double click) or seeking (drag) from becoming
-    // an accidental loop selection.
+    // The loop lane: dragging inside the current loop moves the whole
+    // region (Metric AB style); dragging anywhere else in the lane defines
+    // a new region. The plot never creates loops, so marking a cue
+    // (double click) can't become an accidental loop selection.
     if (loopLane().contains (e.position)
         && processor.referencePlaybackMode() != SpectrumProcessor::RefPlaybackMode::Sync)
     {
         pressX = e.position.x;
         pressTime = timeAt (e.position.x);
-        dragA = dragB = pressTime;
-        dragMode = DragMode::NewLoop;
+        const double rs = processor.referenceRegionStart();
+        const double re = processor.referenceRegionEnd();
+        if (re > rs && pressTime >= rs && pressTime <= re)
+        {
+            moveBaseA = rs;
+            moveBaseB = re;
+            dragMode = DragMode::MoveLoop;
+        }
+        else
+        {
+            dragA = dragB = pressTime;
+            dragMode = DragMode::NewLoop;
+        }
         repaint();
         return;
     }
@@ -950,18 +962,28 @@ void ReferenceWaveform::mouseDown (const juce::MouseEvent& e)
 
     const bool loopsAllowed = processor.referencePlaybackMode()
                                 != SpectrumProcessor::RefPlaybackMode::Sync;
-    const bool onTopEdge = e.position.y <= plotArea().getY() + 12.0f;
 
-    if (loopsAllowed && onTopEdge && nearLoopEnd (e.position.x))
+    // Loop edges are grab handles at ANY height of the plot (the old12 px
+    // strip made micro-adjustments painful), so start/end corrections never
+    // need hunting for the pixel.
+    if (loopsAllowed && nearLoopEnd (e.position.x))
         dragMode = DragMode::LoopEnd;
-    else if (loopsAllowed && onTopEdge && nearLoopStart (e.position.x))
+    else if (loopsAllowed && nearLoopStart (e.position.x))
         dragMode = DragMode::LoopStart;
-    else
+    else if (e.mods.isShiftDown())
+    {
+        // Shift+drag scrubs the playback position with live follow.
         dragMode = DragMode::Seek;
-
-    // A plain click seeks immediately; dragging then scrubs from there.
-    if (dragMode == DragMode::Seek && onSeek != nullptr)
-        onSeek (pressTime);
+        if (onSeek != nullptr)
+            onSeek (pressTime);
+    }
+    else
+    {
+        // Default drag scrolls the view (Metric AB: "Drag to scroll
+        // left/right"); a click without dragging still seeks on mouse-up.
+        dragMode = DragMode::ViewPan;
+        panViewStart = viewStart;
+    }
 
     repaint();
 }
@@ -994,6 +1016,31 @@ void ReferenceWaveform::mouseDrag (const juce::MouseEvent& e)
             cueDragTime = quantizeCueTime (timeAt (e.position.x));
             repaint();
         }
+        return;
+    }
+
+    if (dragMode == DragMode::ViewPan)
+    {
+        const double span = viewEnd - viewStart;
+        const double plotW = juce::jmax (1.0f, plotArea().getWidth());
+        viewStart = panViewStart - double (e.position.x - pressX) * span / plotW;
+        viewEnd = viewStart + span;
+        clampView();
+        followPlayhead = false;
+        notifyViewChanged();
+        repaint();
+        return;
+    }
+
+    if (dragMode == DragMode::MoveLoop)
+    {
+        const double delta = timeAt (e.position.x) - pressTime;
+        const double length = moveBaseB - moveBaseA;
+        const double na = juce::jlimit (0.0, juce::jmax (0.0, duration - length),
+                                        moveBaseA + delta);
+        dragA = na;
+        dragB = na + length;
+        repaint();
         return;
     }
 
@@ -1031,7 +1078,7 @@ void ReferenceWaveform::mouseDrag (const juce::MouseEvent& e)
     }
 }
 
-void ReferenceWaveform::mouseUp (const juce::MouseEvent&)
+void ReferenceWaveform::mouseUp (const juce::MouseEvent& e)
 {
     const auto mode = dragMode;
     dragMode = DragMode::None;
@@ -1041,6 +1088,23 @@ void ReferenceWaveform::mouseUp (const juce::MouseEvent&)
 
     if (readOnly)
         return;
+
+    if (mode == DragMode::ViewPan)
+    {
+        // A click without a real drag seeks; a drag only moved the view.
+        if (std::abs (e.position.x - pressX) < 4.0f && onSeek != nullptr)
+            onSeek (pressTime);
+        repaint();
+        return;
+    }
+
+    if (mode == DragMode::MoveLoop)
+    {
+        if (dragB - dragA > 0.05 && onFreeLoopChanged != nullptr)
+            onFreeLoopChanged (dragA, dragB);
+        repaint();
+        return;
+    }
 
     if (mode == DragMode::Cue)
     {
@@ -1103,12 +1167,23 @@ void ReferenceWaveform::mouseMove (const juce::MouseEvent& e)
     hoverX = e.position.x;
     hoverPlot = plotArea().contains (e.position);
 
+    const double hoverT = timeAt (e.position.x);
+    const bool overLoopBody = ! readOnly
+        && processor.referenceRegionEnd() > processor.referenceRegionStart()
+        && hoverT >= processor.referenceRegionStart()
+        && hoverT <= processor.referenceRegionEnd();
+
     if (overviewArea().contains (e.position))
         setMouseCursor (juce::MouseCursor::DraggingHandCursor);
     else if (! readOnly && (nearLoopStart (e.position.x) || nearLoopEnd (e.position.x)))
         setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
     else if (! readOnly && cueAtPoint (e.position) >= 0)
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    else if (! readOnly && overLoopBody
+             && (loopLane().contains (e.position) || plotArea().contains (e.position)))
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+    else if (! readOnly && plotArea().contains (e.position))
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
     else
         setMouseCursor (juce::MouseCursor::NormalCursor);
 
@@ -1150,10 +1225,48 @@ void ReferenceWaveform::mouseWheelMove (const juce::MouseEvent& e,
     repaint();
 }
 
+bool ReferenceWaveform::keyPressed (const juce::KeyPress& k)
+{
+    if (readOnly || duration <= 1.0e-9)
+        return false;
+
+    // KeyPress::leftKey and friends are plain ints, not constexpr, so this
+    // is an if-chain instead of a switch. Digits fall through untouched and
+    // keep bubbling up to the editor (band solo / reference slots).
+    const auto mods = k.getModifiers();
+    const double step = mods.isShiftDown() ? 30.0 : 5.0;
+    const double pos = processor.referencePosition();
+    const int code = k.getKeyCode();
+
+    if (code == juce::KeyPress::leftKey)
+    {
+        if (onSeek != nullptr) onSeek (juce::jmax (0.0, pos - step));
+        return true;
+    }
+    if (code == juce::KeyPress::rightKey)
+    {
+        if (onSeek != nullptr) onSeek (juce::jmin (duration, pos + step));
+        return true;
+    }
+    if (code == juce::KeyPress::homeKey)
+    {
+        if (onSeek != nullptr) onSeek (0.0);
+        return true;
+    }
+    if (code == juce::KeyPress::endKey)
+    {
+        if (onSeek != nullptr) onSeek (duration);
+        return true;
+    }
+    return false;
+}
+
 juce::String ReferenceWaveform::getTooltip()
 {
-    return u8 ("Rueda: zoom  |  Shift+rueda: desplazar  |  Arrastrar en el plot: mover playhead  |  "
-               "Arrastrar en la lane de loop: crear loop  |  Doble clic: cue  |  Clic derecho: menu");
+    return u8 ("Rueda: zoom  |  Shift+rueda: desplazar vista  |  Arrastrar: desplazar vista  |  "
+               "Shift+arrastrar: mover posición  |  Clic: saltar  |  Carril de loop: crear/mover  |  "
+               "Bordes: redimensionar (a cualquier altura)  |  Doble clic: cue  |  "
+               "Clic derecho: menú  |  Flechas: ±5 s (Shift ±30 s)  |  Inicio/Fin: extremos");
 }
 
 //==============================================================================

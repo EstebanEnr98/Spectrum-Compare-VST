@@ -40,6 +40,8 @@ class ReferenceWaveform : public juce::Component,
 public:
     explicit ReferenceWaveform (SpectrumProcessor& p) : processor (p)
     {
+        setWantsKeyboardFocus (true);
+        setMouseClickGrabsKeyboardFocus (true);
         addAndMakeVisible (playheadLayer);
     }
 
@@ -86,6 +88,7 @@ public:
     void mouseExit (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    bool keyPressed (const juce::KeyPress&) override;
     juce::String getTooltip() override;
 
 private:
@@ -125,6 +128,7 @@ private:
     double duration = 0.0;
 
     double viewStart = 0.0, viewEnd = 0.0;
+    double panViewStart = 0.0, moveBaseA = 0.0, moveBaseB = 0.0;
     bool followPlayhead = true;
 
     friend class ReferencePlayheadLayer;
@@ -133,7 +137,7 @@ private:
     bool previewActive = false;
     double previewStart = 0.0, previewEnd = 0.0;
 
-    enum class DragMode { None, Seek, NewLoop, LoopStart, LoopEnd, Cue, OverviewPan };
+    enum class DragMode { None, Seek, NewLoop, MoveLoop, LoopStart, LoopEnd, Cue, OverviewPan, ViewPan };
     DragMode dragMode = DragMode::None;
 
     bool mouseDownOnPlot = false;

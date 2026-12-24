@@ -2051,7 +2051,18 @@ void SpectrumProcessor::moveReferenceLoop (int direction)
     }
 
     const double length = end - start;
-    const double delta = (direction > 0 ? length : -length);
+
+    // Step by the loop's own length rounded to whole bars when a tempo is
+    // known (Metric AB moves the loop forward/backward "retaining the same
+    // size" in bar steps); referenceBpm() chains track BPM -> host ->120.
+    double step = length;
+    {
+        const double bpm = juce::jlimit (40.0, 300.0, referenceBpm());
+        const double barSec = 4.0 * 60.0 / bpm; //4/4 grid
+        const double bars = juce::jmax (1.0, std::round (length / barSec));
+        step = bars * barSec;
+    }
+    const double delta = (direction > 0 ? step : -step);
     start = juce::jlimit (0.0, juce::jmax (0.0, duration - length), start + delta);
     end = start + length;
 

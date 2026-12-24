@@ -34,6 +34,16 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.36 (2026-12-16)** — Panel de referencia más cómodo (Task47 Fase1):
+  el arrastre por defecto desplaza la vista (como Metric AB) y
+  Shift+arrastrar mueve la posición con seguimiento en vivo; un clic sin
+  arrastrar salta (umbral4 px). Los bordes del loop se agarran a
+  cualquier altura del plot (antes: franja de12 px) y arrastrar dentro
+  del tramo en el carril mueve la región completa (antes: creaba otro
+  loop). Teclado en la onda: flechas ±5 s (Shift ±30 s), Inicio/Fin =
+  extremos. Los botones <, > mueven el loop de a compases (BPM pista →
+  host →120; si no, la longitud del loop). Tooltips y cursores
+  actualizados.
 - **0.35 (2026-12-23)** — True peak más rápido: el interpolador de
   sobremuestreo (49 taps, ×4; ×2 a ≥96 kHz) ahora usa SIMD (SSE2) con
   pesos densos sin ramas y acumulación en float, y se salta el cálculo
