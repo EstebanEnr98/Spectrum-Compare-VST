@@ -1502,6 +1502,14 @@ double SpectrumProcessor::referenceBpm() const
     return host > 1.0 ? host : 120.0;
 }
 
+bool SpectrumProcessor::referenceHasTempo() const
+{
+    const juce::ScopedLock lock (refsLock);
+    if (active && active->bpm > 1.0)
+        return true;
+    return hostBpmValue.load() > 1.0;
+}
+
 void SpectrumProcessor::setReferenceBpm (double bpm)
 {
     const juce::ScopedLock lock (refsLock);

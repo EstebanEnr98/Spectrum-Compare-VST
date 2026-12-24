@@ -34,6 +34,15 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.37 (2026-12-16)** — Restyle del panel de referencia (Task47 Fase2):
+  rejilla de compases cuando hay tempo (beats tenues + barras fuertes +
+  numeración b1…, fallback a la rejilla en segundos), región de loop con
+  relleno naranja translúcido + barra superior + banderitas más grandes y
+  halo al hover de los bordes, etiqueta "arrastrar el cuerpo = mover"
+  (con lectura de tiempos al mover), playhead con bandera de tiempo
+  siempre visible, cues con brillo al pasar el mouse, guía punteada +
+  burbuja de tiempo durante los arrastres y Shift+1..5 = saltar al cue.
+  Solo pintura/hover/teclado: sin cambios de audio.
 - **0.36 (2026-12-16)** — Panel de referencia más cómodo (Task47 Fase1):
   el arrastre por defecto desplaza la vista (como Metric AB) y
   Shift+arrastrar mueve la posición con seguimiento en vivo; un clic sin

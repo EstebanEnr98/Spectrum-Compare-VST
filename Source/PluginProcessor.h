@@ -217,6 +217,7 @@ public:
     // Tempo used to quantize cue points onto the beat grid. When the loaded
     // reference has no explicit BPM, the host tempo is used, then 120 BPM.
     double referenceBpm() const;
+    bool referenceHasTempo() const;
     void   setReferenceBpm (double bpm);
     double quantizeReferenceTime (double seconds) const;
 

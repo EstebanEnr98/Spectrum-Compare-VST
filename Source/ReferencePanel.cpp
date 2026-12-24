@@ -550,17 +550,24 @@ void ReferenceWaveform::drawCue (juce::Graphics& g, int index) const
     if (x < p.getX() - 1.0f || x > p.getRight() + 1.0f)
         return;
 
-    g.setColour (selected ? refCueSel : refCue.withAlpha (0.85f));
+    const bool hovered = index == hoverCue;
+    if (hovered && ! selected)
+    {
+        g.setColour (refCue.withAlpha (0.18f));
+        g.fillRect (juce::Rectangle<float> (x - 2.0f, p.getY(), 5.0f, p.getHeight()));
+    }
+    g.setColour (selected ? refCueSel : (hovered ? refCue : refCue.withAlpha (0.85f)));
     g.drawVerticalLine (int (x), p.getY(), p.getBottom());
 
     juce::Path triangle;
     triangle.addTriangle (x - 4.5f, p.getY(), x + 4.5f, p.getY(), x, p.getY() + 7.0f);
     g.fillPath (triangle);
 
-    g.setColour (selected ? refCueSel.withAlpha (0.32f) : refCue.withAlpha (0.16f));
+    g.setColour (selected ? refCueSel.withAlpha (0.32f)
+                           : refCue.withAlpha (hovered ? 0.30f : 0.16f));
     g.fillRoundedRectangle (chip, 3.0f);
-    g.setColour (selected ? refCueSel : refCue.withAlpha (0.7f));
-    g.drawRoundedRectangle (chip, 3.0f, 1.0f);
+    g.setColour (selected ? refCueSel : refCue.withAlpha (hovered ? 0.95f : 0.7f));
+    g.drawRoundedRectangle (chip, hovered ? 1.5f : 1.0f, 1.0f);
 
     g.setColour (selected ? juce::Colours::black : refText);
     g.setFont (juce::Font (juce::FontOptions (9.0f, selected ? juce::Font::bold
@@ -682,6 +689,18 @@ void ReferencePlayheadLayer::paint (juce::Graphics& g)
             head.addTriangle (px - 4.0f, p.getY() - 1.0f, px + 4.0f, p.getY() - 1.0f,
                               px, p.getY() + 5.0f);
             g.fillPath (head);
+
+            // Time flag, always visible (Fase2 item3).
+            const int boxW = 46;
+            const int bx = juce::jlimit (int (p.getX()) + 1, int (p.getRight()) - boxW - 1,
+                                         int (px) - boxW / 2);
+            g.setColour (refPlay);
+            g.fillRoundedRectangle (juce::Rectangle<float> (float (bx), p.getY() + 8.0f,
+                                                            float (boxW), 14.0f), 3.0f);
+            g.setColour (juce::Colours::black);
+            g.setFont (juce::Font (juce::FontOptions (9.0f, juce::Font::bold)));
+            g.drawText (clockText (position), bx, int (p.getY()) + 8, boxW, 14,
+                        juce::Justification::centred, false);
         }
     }
 }
@@ -732,17 +751,62 @@ void ReferenceWaveform::paint (juce::Graphics& g)
     g.fillRect (p);
 
     const double span = juce::jmax (1.0e-9, viewEnd - viewStart);
-    const double step = niceStep (span, p.getWidth());
-    const double firstGrid = std::ceil (viewStart / step) * step;
-    const int gridCount = int (std::floor ((viewEnd - firstGrid) / step + 1.0e-6));
-    for (int i = 0; i <= gridCount; ++i)
+    const double pps = double (p.getWidth()) / span;
+
+    // Beat/bar grid when a tempo is known and the bars are wide enough to
+    // read (Metric AB has no snapping at all; this is our own aid for
+    // placing cues and loops). Falls back to the adaptive seconds grid.
+    const double barSec = 240.0 / juce::jlimit (40.0, 300.0, processor.referenceBpm());
+    const bool musical = processor.referenceHasTempo() && barSec * pps >= 8.0;
+    if (musical)
     {
-        const double t = firstGrid + double (i) * step;
-        const float x = xForTime (t);
-        if (x < p.getX() - 1.0f || x > p.getRight() + 1.0f)
-            continue;
-        g.setColour (refLine.withAlpha (0.22f));
-        g.drawVerticalLine (int (x), p.getY(), p.getBottom());
+        const double beatSec = barSec / 4.0;
+        const double firstBeat = std::ceil (viewStart / beatSec - 1.0e-9) * beatSec;
+        for (double t = firstBeat; t <= viewEnd + 1.0e-9; t += beatSec)
+        {
+            const float x = xForTime (t);
+            if (x < p.getX() - 1.0f || x > p.getRight() + 1.0f)
+                continue;
+            const double barPos = t / barSec;
+            const bool isBar = std::abs (barPos - std::round (barPos)) < 1.0e-6;
+            if (isBar)
+                continue; // drawn below with the strong style
+            g.setColour (refText.withAlpha (0.10f));
+            g.drawVerticalLine (int (x), p.getY(), p.getBottom());
+        }
+
+        const double firstBar = std::ceil (viewStart / barSec - 1.0e-9) * barSec;
+        g.setFont (juce::Font (juce::FontOptions (9.0f)));
+        for (double t = firstBar; t <= viewEnd + 1.0e-9; t += barSec)
+        {
+            const float x = xForTime (t);
+            if (x < p.getX() - 1.0f || x > p.getRight() + 1.0f)
+                continue;
+            g.setColour (refText.withAlpha (0.28f));
+            g.drawVerticalLine (int (x), p.getY(), p.getBottom());
+            if (barSec * pps >= 46.0f)
+            {
+                const int barNo = int (std::floor (t / barSec + 1.0e-9)) + 1;
+                g.setColour (refDim.withAlpha (0.55f));
+                g.drawText ("b" + juce::String (barNo), int (x) + 3, int (p.getY()) + 4,
+                            40, 11, juce::Justification::centredLeft, false);
+            }
+        }
+    }
+    else
+    {
+        const double step = niceStep (span, p.getWidth());
+        const double firstGrid = std::ceil (viewStart / step) * step;
+        const int gridCount = int (std::floor ((viewEnd - firstGrid) / step + 1.0e-6));
+        for (int i = 0; i <= gridCount; ++i)
+        {
+            const double t = firstGrid + double (i) * step;
+            const float x = xForTime (t);
+            if (x < p.getX() - 1.0f || x > p.getRight() + 1.0f)
+                continue;
+            g.setColour (refLine.withAlpha (0.22f));
+            g.drawVerticalLine (int (x), p.getY(), p.getBottom());
+        }
     }
 
     g.setColour (refLine.withAlpha (0.55f));
@@ -756,6 +820,11 @@ void ReferenceWaveform::paint (juce::Graphics& g)
         regionStart = 0.0;
         regionEnd = duration;
     }
+    if (dragMode == DragMode::MoveLoop)
+    {
+        regionStart = juce::jmax (0.0, dragA);
+        regionEnd = juce::jmin (duration, dragB);
+    }
 
     const bool loopOn = previewActive || processor.isReferenceLoop();
     const float rx1 = xForTime (regionStart);
@@ -767,7 +836,7 @@ void ReferenceWaveform::paint (juce::Graphics& g)
     if (rx2 < p.getRight())
         g.fillRect (juce::Rectangle<float> (rx2, p.getY(), p.getRight() - rx2, p.getHeight()));
 
-    g.setColour (refRegion.withAlpha (loopOn ? 0.75f : 0.45f));
+    g.setColour (refAccent.withAlpha (loopOn ? 0.16f : 0.10f));
     g.fillRect (juce::Rectangle<float> (rx1, p.getY(), juce::jmax (1.0f, rx2 - rx1), p.getHeight()));
 
     // Waveform envelope for the visible range.
@@ -798,17 +867,54 @@ void ReferenceWaveform::paint (juce::Graphics& g)
         g.drawVerticalLine (int (x), juce::jmin (y1, y2), juce::jmax (y1, y2) + 1.0f);
     }
 
-    // Loop brackets and handles.
+    // Loop brackets: top bar (Metric AB style), grab flags at any height,
+    // and a hover halo so micro-adjusting start/end never needs hunting.
+    const bool hovStart = hoverPlot && nearLoopStart (hoverX);
+    const bool hovEnd = hoverPlot && nearLoopEnd (hoverX);
+    const float flagSize = (hovStart || hovEnd) ? 11.0f : 8.0f;
+
+    if (loopOn)
+    {
+        g.setColour (refAccent.withAlpha (0.85f));
+        g.fillRect (juce::Rectangle<float> (rx1, p.getY(), juce::jmax (1.0f, rx2 - rx1), 5.0f));
+    }
+
+    if (hovStart)
+    {
+        g.setColour (refAccent.withAlpha (0.18f));
+        g.fillRect (juce::Rectangle<float> (rx1 - 3.0f, p.getY(), 7.0f, p.getHeight()));
+    }
+    if (hovEnd)
+    {
+        g.setColour (refAccent.withAlpha (0.18f));
+        g.fillRect (juce::Rectangle<float> (rx2 - 3.0f, p.getY(), 7.0f, p.getHeight()));
+    }
+
     g.setColour (loopOn ? refAccent : refDim);
     g.drawVerticalLine (int (rx1), p.getY(), p.getBottom());
     g.drawVerticalLine (int (rx2), p.getY(), p.getBottom());
     g.drawHorizontalLine (int (p.getY()), rx1, rx2);
 
     juce::Path startHandle, endHandle;
-    startHandle.addTriangle (rx1, p.getY(), rx1 + 7.0f, p.getY(), rx1, p.getY() + 7.0f);
-    endHandle.addTriangle (rx2, p.getY(), rx2 - 7.0f, p.getY(), rx2, p.getY() + 7.0f);
+    startHandle.addTriangle (rx1, p.getY(), rx1 + flagSize, p.getY(),
+                             rx1, p.getY() + flagSize);
+    endHandle.addTriangle (rx2, p.getY(), rx2 - flagSize, p.getY(),
+                           rx2, p.getY() + flagSize);
     g.fillPath (startHandle);
     g.fillPath (endHandle);
+
+    // Body hint / move readout.
+    if (rx2 - rx1 >= 140.0f)
+    {
+        g.setFont (juce::Font (juce::FontOptions (9.0f)));
+        const juce::String bodyLabel = dragMode == DragMode::MoveLoop
+            ? (u8 ("moviendo  ") + clockText (juce::jmin (dragA, dragB)) + u8 ("  →  ")
+               + clockText (juce::jmax (dragA, dragB)))
+            : u8 ("arrastrar el cuerpo = mover la región");
+        g.setColour (refAccent.withAlpha (dragMode == DragMode::MoveLoop ? 0.95f : 0.70f));
+        g.drawText (bodyLabel, int (rx1) + 12, int (p.getY()) + 10,
+                    int (rx2 - rx1) - 24, 13, juce::Justification::centredLeft, false);
+    }
 
     // Cue markers.
     for (int i = 0; i < SpectrumProcessor::maxReferenceCues; ++i)
@@ -837,11 +943,27 @@ void ReferenceWaveform::paint (juce::Graphics& g)
                     juce::Justification::centred, false);
     }
 
-    // Hover readout.
-    if (hoverPlot && hoverX >= p.getX() && hoverX <= p.getRight())
+    // Hover readout; while dragging (seek / loop edits) the line becomes a
+    // dashed guide and the time bubble stays pinned to the bottom edge.
+    const bool guideDragging = dragMode == DragMode::Seek || dragMode == DragMode::NewLoop
+        || dragMode == DragMode::LoopStart || dragMode == DragMode::LoopEnd
+        || dragMode == DragMode::MoveLoop;
+    const bool showReadout = (hoverPlot || guideDragging)
+        && hoverX >= p.getX() && hoverX <= p.getRight();
+    if (showReadout)
     {
-        g.setColour (juce::Colours::white.withAlpha (0.28f));
-        g.drawVerticalLine (int (hoverX), p.getY(), p.getBottom());
+        if (guideDragging)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.75f));
+            const float dash[] = { 4.0f, 4.0f };
+            g.drawDashedLine (juce::Line<float> (hoverX, p.getY(), hoverX, p.getBottom()),
+                              dash, 2, 0.0f, 1.2f);
+        }
+        else
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.28f));
+            g.drawVerticalLine (int (hoverX), p.getY(), p.getBottom());
+        }
 
         const juce::String label = clockText (timeAt (hoverX));
         const int boxW = 52;
@@ -1167,6 +1289,7 @@ void ReferenceWaveform::mouseMove (const juce::MouseEvent& e)
     hoverX = e.position.x;
     hoverPlot = plotArea().contains (e.position);
 
+    hoverCue = cueAtPoint (e.position);
     const double hoverT = timeAt (e.position.x);
     const bool overLoopBody = ! readOnly
         && processor.referenceRegionEnd() > processor.referenceRegionStart()
@@ -1194,6 +1317,7 @@ void ReferenceWaveform::mouseExit (const juce::MouseEvent&)
 {
     hoverX = -1.0f;
     hoverPlot = false;
+    hoverCue = -1;
     repaint();
 }
 
@@ -1238,6 +1362,25 @@ bool ReferenceWaveform::keyPressed (const juce::KeyPress& k)
     const double pos = processor.referencePosition();
     const int code = k.getKeyCode();
 
+    // Shift+1..5 jumps to that cue (digits alone keep bubbling to the
+    // editor for band solo; Alt stays reserved for reference slots).
+    if (mods.isShiftDown() && ! mods.isAltDown() && ! mods.isCommandDown()
+        && ! mods.isCtrlDown())
+    {
+        int cueIndex = -1;
+        if (code >= '1' && code <= '5')
+            cueIndex = code - '1';
+        else if (code >= juce::KeyPress::numberPad1 && code <= juce::KeyPress::numberPad5)
+            cueIndex = code - juce::KeyPress::numberPad1;
+
+        if (cueIndex >= 0)
+        {
+            if (processor.referenceCueActive (cueIndex) && onSelectCue != nullptr)
+                onSelectCue (cueIndex);
+            return true; // consumed: never falls into band solo with Shift
+        }
+    }
+
     if (code == juce::KeyPress::leftKey)
     {
         if (onSeek != nullptr) onSeek (juce::jmax (0.0, pos - step));
@@ -1266,7 +1409,8 @@ juce::String ReferenceWaveform::getTooltip()
     return u8 ("Rueda: zoom  |  Shift+rueda: desplazar vista  |  Arrastrar: desplazar vista  |  "
                "Shift+arrastrar: mover posición  |  Clic: saltar  |  Carril de loop: crear/mover  |  "
                "Bordes: redimensionar (a cualquier altura)  |  Doble clic: cue  |  "
-               "Clic derecho: menú  |  Flechas: ±5 s (Shift ±30 s)  |  Inicio/Fin: extremos");
+               "Clic derecho: menú  |  Flechas: ±5 s (Shift ±30 s)  |  Inicio/Fin: extremos  |  "
+               "Shift+1..5: saltar al cue");
 }
 
 //==============================================================================

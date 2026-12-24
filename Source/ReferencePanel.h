@@ -152,6 +152,7 @@ private:
 
     float hoverX = -1.0f;
     bool hoverPlot = false;
+    int hoverCue = -1;
 
     ReferencePlayheadLayer playheadLayer { *this };
 
