@@ -756,7 +756,7 @@ void ReferenceWaveform::paint (juce::Graphics& g)
     // Beat/bar grid when a tempo is known and the bars are wide enough to
     // read (Metric AB has no snapping at all; this is our own aid for
     // placing cues and loops). Falls back to the adaptive seconds grid.
-    const double barSec = 240.0 / juce::jlimit (40.0, 300.0, processor.referenceBpm());
+    const double barSec = processor.referenceBarSeconds();
     const bool musical = processor.referenceHasTempo() && barSec * pps >= 8.0;
     if (musical)
     {
@@ -839,7 +839,46 @@ void ReferenceWaveform::paint (juce::Graphics& g)
     g.setColour (refAccent.withAlpha (loopOn ? 0.16f : 0.10f));
     g.fillRect (juce::Rectangle<float> (rx1, p.getY(), juce::jmax (1.0f, rx2 - rx1), p.getHeight()));
 
-    // Waveform envelope for the visible range.
+    const int waveMode = processor.referenceWaveViewMode();
+
+    // Mix waveform (v0.38): warm white, captured on the reference timeline.
+    if (waveMode >= 1)
+    {
+        const auto& mixMin = processor.referenceMixWaveMin();
+        const auto& mixMax = processor.referenceMixWaveMax();
+        const int mpoints = int (mixMin.size());
+        if (mpoints > 0 && duration > 1.0e-9)
+        {
+            const int mixColumns = juce::jmax (1, int (p.getWidth()));
+            for (int c = 0; c < mixColumns; ++c)
+            {
+                const double t0 = viewStart + span * double (c) / double (mixColumns);
+                const double t1 = viewStart + span * double (c + 1) / double (mixColumns);
+                int i0 = int (std::floor (t0 / duration * double (mpoints)));
+                int i1 = int (std::ceil  (t1 / duration * double (mpoints)));
+                i0 = juce::jlimit (0, mpoints - 1, i0);
+                i1 = juce::jlimit (i0, mpoints - 1, i1);
+
+                float mn = 0.0f, mx = 0.0f;
+                for (int i = i0; i <= i1; ++i)
+                {
+                    mn = juce::jmin (mn, mixMin[size_t (i)]);
+                    mx = juce::jmax (mx, mixMax[size_t (i)]);
+                }
+
+                const float x = p.getX() + float (c);
+                const float y1 = p.getCentreY() - juce::jlimit (-1.0f, 1.0f, mx) * p.getHeight() * 0.45f;
+                const float y2 = p.getCentreY() - juce::jlimit (-1.0f, 1.0f, mn) * p.getHeight() * 0.45f;
+
+                g.setColour (juce::Colour (0xfff3f7fb).withAlpha (0.60f));
+                g.drawVerticalLine (int (x), juce::jmin (y1, y2), juce::jmax (y1, y2) + 1.0f);
+            }
+        }
+    }
+
+    // Waveform envelope for the visible range (reference).
+    if (waveMode != 1)
+    {
     const int columns = juce::jmax (1, int (p.getWidth()));
     const int points = int (waveMin.size());
     for (int c = 0; c < columns; ++c)
@@ -865,6 +904,19 @@ void ReferenceWaveform::paint (juce::Graphics& g)
 
         g.setColour (refWave.withAlpha (0.92f));
         g.drawVerticalLine (int (x), juce::jmin (y1, y2), juce::jmax (y1, y2) + 1.0f);
+    }
+    } // waveMode != 1
+
+    // Legend for the layered view.
+    if (waveMode == 2)
+    {
+        g.setFont (juce::Font (juce::FontOptions (9.0f)));
+        g.setColour (juce::Colour (0xfff3f7fb).withAlpha (0.85f));
+        g.drawText (u8 ("mezcla"), int (p.getRight()) - 108, int (p.getY()) + 4,
+                    46, 11, juce::Justification::centredLeft, false);
+        g.setColour (refWave);
+        g.drawText (u8 ("referencia"), int (p.getRight()) - 58, int (p.getY()) + 4,
+                    58, 11, juce::Justification::centredLeft, false);
     }
 
     // Loop brackets: top bar (Metric AB style), grab flags at any height,
@@ -1135,7 +1187,8 @@ void ReferenceWaveform::mouseDrag (const juce::MouseEvent& e)
         if (std::abs (e.position.x - pressX) > 3.0f)
         {
             cueDragged = true;
-            cueDragTime = quantizeCueTime (timeAt (e.position.x));
+            cueDragTime = e.mods.isAltDown() ? timeAt (e.position.x)
+                                             : quantizeCueTime (timeAt (e.position.x));
             repaint();
         }
         return;
@@ -1281,7 +1334,8 @@ void ReferenceWaveform::mouseDoubleClick (const juce::MouseEvent& e)
         return;
 
     if (onAddCue != nullptr)
-        onAddCue (quantizeCueTime (timeAt (e.position.x)));
+        onAddCue (e.mods.isAltDown() ? timeAt (e.position.x)
+                                     : quantizeCueTime (timeAt (e.position.x)));
 }
 
 void ReferenceWaveform::mouseMove (const juce::MouseEvent& e)
@@ -1463,7 +1517,8 @@ ReferencePanel::ReferencePanel (SpectrumProcessor& p)
                      &matchButton, &loopButton, &resetLoopButton, &deleteLoopButton,
                      &halfLoopButton, &doubleLoopButton, &loopBackButton,
                      &loopForwardButton, &zoomOutButton, &zoomInButton,
-                     &fitButton, &followButton, &closeButton, &syncSetButton })
+                     &fitButton, &followButton, &closeButton, &syncSetButton,
+                     &waveViewButton, &bar1Button })
         addAndMakeVisible (b);
 
     for (auto& b : cueButtons)
@@ -1545,7 +1600,8 @@ ReferencePanel::ReferencePanel (SpectrumProcessor& p)
                      &matchButton, &loopButton, &resetLoopButton, &deleteLoopButton,
                      &halfLoopButton, &doubleLoopButton, &loopBackButton,
                      &loopForwardButton, &zoomOutButton, &zoomInButton,
-                     &fitButton, &followButton, &closeButton, &syncSetButton })
+                     &fitButton, &followButton, &closeButton, &syncSetButton,
+                     &waveViewButton, &bar1Button })
         styleButton (*b);
 
     for (auto* b : { &playButton, &abButton, &monoButton, &loopButton, &followButton })
@@ -1577,6 +1633,8 @@ ReferencePanel::ReferencePanel (SpectrumProcessor& p)
     followButton.setTooltip (u8 ("Seguir el playhead automaticamente"));
     closeButton.setTooltip (u8 ("Cerrar el panel de referencia"));
     syncSetButton.setTooltip (u8 ("Set: toma el playhead del DAW como punto de sincronizacion"));
+    bar1Button.setTooltip (u8 ("Reinicia el offset de sincronizacion: la referencia empieza en la barra 1 (0 s) del DAW"));
+    waveViewButton.setTooltip (u8 ("Forma de onda del panel: solo referencia, solo mezcla o ambas superpuestas"));
 
     for (auto& b : cueButtons)
     {
@@ -1854,6 +1912,24 @@ ReferencePanel::ReferencePanel (SpectrumProcessor& p)
         processor.setUiSetting ("refSync", true);
         updateControls();
         updateInfo();
+    };
+
+    bar1Button.onClick = [this]
+    {
+        processor.setReferenceSyncOffset (0.0);
+        processor.setUiSetting ("refSyncOffset", 0.0);
+        syncOffsetSlider.setValue (0.0, juce::dontSendNotification);
+        updateInfo();
+    };
+
+    waveViewButton.onClick = [this]
+    {
+        const int next = (processor.referenceWaveViewMode() + 1) % 3;
+        processor.setReferenceWaveViewMode (next);
+        processor.setUiSetting ("refWaveView", double (next));
+        updateControls();
+        wave.refresh();
+        wave.repaint();
     };
 
     wave.onSeek = [this] (double seconds)
@@ -2756,6 +2832,7 @@ void ReferencePanel::resized()
     zoomInButton.setBounds (zoomGroup.removeFromLeft (28).reduced (2, 6));
     fitButton.setBounds (zoomGroup.removeFromLeft (64).reduced (3, 6));
     followButton.setBounds (zoomGroup.removeFromLeft (64).reduced (3, 6));
+    waveViewButton.setBounds (zoomGroup.removeFromLeft (104).reduced (3, 6));
 
     auto bottom = r.removeFromBottom (82);
     auto row1 = bottom.removeFromTop (41);
@@ -2775,6 +2852,7 @@ void ReferencePanel::resized()
     syncOffsetSlider.setBounds (take2 (juce::jmin (190, juce::jmax (120, row2.getWidth() / 3))));
     syncFineLabel.setBounds (take2 (44));
     syncFineSlider.setBounds (take2 (juce::jmin (160, juce::jmax (110, row2.getWidth() / 2))));
+    bar1Button.setBounds (take2 (64));
 
     auto loopRow = r.removeFromBottom (30);
     auto takeL = [&loopRow] (int w) { return loopRow.removeFromLeft (w).reduced (2, 3); };
@@ -2815,6 +2893,13 @@ void ReferencePanel::timerCallback()
     {
         lastRevision = revision;
         wave.refresh();
+    }
+
+    const int mixRev = processor.referenceMixWaveRevision();
+    if (mixRev != lastMixRevision)
+    {
+        lastMixRevision = mixRev;
+        wave.repaint();
     }
 
     const int slot = processor.activeReferenceIndex();
@@ -2880,9 +2965,15 @@ void ReferencePanel::updateControls()
                                     &syncFineSlider, &faderASlider, &faderBSlider,
                                     &trackGainSlider, &zoomOutButton, &zoomInButton,
                                     &fitButton, &followButton, &referenceMenuButton,
-                                    &bpmSlider };
+                                    &bpmSlider, &waveViewButton, &bar1Button };
     for (auto* c : controls)
         c->setEnabled (hasReference);
+
+    {
+        const int m = processor.referenceWaveViewMode();
+        waveViewButton.setButtonText (m == 0 ? "Onda: Ref"
+                                     : (m == 1 ? "Onda: Mezcla" : "Onda: Ambas"));
+    }
     bpmLabel.setEnabled (hasReference);
     if (! bpmSlider.isMouseButtonDown())
         bpmSlider.setValue (processor.referenceBpm(), juce::dontSendNotification);

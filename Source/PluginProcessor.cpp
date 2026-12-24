@@ -302,6 +302,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // the input buffer is traversed once instead of twice (same per-sample
     // arithmetic in the same order — bit-identical values).
     float pk = 0;
+    float mixBMin = 0.0f, mixBMax = 0.0f;
     double sq = 0, mid = 0, side = 0;
     // v0.21 Match %: acumuladores del lado de la referencia (solo
     // muestras de ref audibles; no tocan la salida).
@@ -506,6 +507,14 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 if (auto hostBpm = position->getBpm())
                     if (*hostBpm > 1.0)
                         hostBpmValue.store (*hostBpm);
+
+                if (auto ts = position->getTimeSignature())
+                {
+                    if (ts->numerator >= 1 && ts->numerator <= 64)
+                        hostTimeSigNum.store (ts->numerator);
+                    if (ts->denominator >= 1 && ts->denominator <= 32)
+                        hostTimeSigDenom.store (ts->denominator);
+                }
             }
         }
     }
@@ -593,6 +602,10 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         float rv = r[i] * aStreamGain;
         // Metering accumulators (former separate pass over the buffer).
         pk = std::max (pk, std::max (std::abs (lv), std::abs (rv)));
+        if (l[i] < mixBMin) mixBMin = l[i];
+        if (l[i] > mixBMax) mixBMax = l[i];
+        if (r[i] < mixBMin) mixBMin = r[i];
+        if (r[i] > mixBMax) mixBMax = r[i];
         sq += (double (lv) * lv + double (rv) * rv) * 0.5;
         mid += (lv + rv) * (lv + rv);
         side += (lv - rv) * (lv - rv);
@@ -851,6 +864,21 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     truePeakEnvelope = std::max (float (blockTrue), truePeakEnvelope * decay);
     meterPeak.store (peakEnvelope);
     meterTruePeak.store (truePeakEnvelope);
+    // v0.38: mix waveform buckets on the reference timeline. The envelope
+    // only grows and is written only while the reference plays, so the
+    // mapping mix-bucket <-> reference-time stays meaningful.
+    if (! mixWaveMin.empty() && refPlaying.load() && refDuration > 1.0e-9)
+    {
+        int idx = int (refPlayheadSec.load() / refDuration * double (mixWaveMin.size()));
+        idx = juce::jlimit (0, int (mixWaveMin.size()) - 1, idx);
+        if (mixBMin < mixWaveMin[size_t (idx)] || mixBMax > mixWaveMax[size_t (idx)])
+        {
+            mixWaveMin[size_t (idx)] = std::min (mixWaveMin[size_t (idx)], mixBMin);
+            mixWaveMax[size_t (idx)] = std::max (mixWaveMax[size_t (idx)], mixBMax);
+            mixWaveRevision.fetch_add (1, std::memory_order_relaxed);
+        }
+    }
+
     inPeak.store (pk);
     inRms.store (numSamples ? float (std::sqrt (sq / numSamples)) : 0.0f);
     inWidth.store (float (std::sqrt (side / (mid + side + 1e-20))));
@@ -1202,6 +1230,9 @@ SpectrumProcessor::createReferenceFromFile (const juce::File& file, juce::String
         const int channels = r->audio.getNumChannels();
         r->waveMin.assign (wavePoints, 0.0f);
         r->waveMax.assign (wavePoints, 0.0f);
+        mixWaveMin.assign (wavePoints, 0.0f);
+        mixWaveMax.assign (wavePoints, 0.0f);
+        mixWaveRevision.store (0);
 
         double sumSquares = 0.0;
         juce::int64 measured = 0;
@@ -1510,6 +1541,14 @@ bool SpectrumProcessor::referenceHasTempo() const
     return hostBpmValue.load() > 1.0;
 }
 
+double SpectrumProcessor::referenceBarSeconds() const
+{
+    const double bpm = juce::jlimit (40.0, 300.0, referenceBpm());
+    const int num = juce::jlimit (1, 64, hostTimeSigNum.load());
+    const int den = juce::jlimit (1, 32, hostTimeSigDenom.load());
+    return double (num) * (60.0 / bpm) * (4.0 / double (den));
+}
+
 void SpectrumProcessor::setReferenceBpm (double bpm)
 {
     const juce::ScopedLock lock (refsLock);
@@ -1539,6 +1578,11 @@ void SpectrumProcessor::setReferenceSync (bool shouldSync)
 bool SpectrumProcessor::isReferenceSync() const                { return refSyncEnabled.load(); }
 void SpectrumProcessor::setReferenceSyncOffset (double seconds)   { refSyncOffsetSec.store (juce::jlimit (-600.0, 600.0, seconds)); }
 double SpectrumProcessor::referenceSyncOffset() const             { return refSyncOffsetSec.load(); }
+void SpectrumProcessor::setReferenceWaveViewMode (int mode)       { refWaveViewMode.store (juce::jlimit (0, 2, mode)); }
+int SpectrumProcessor::referenceWaveViewMode() const              { return refWaveViewMode.load(); }
+int SpectrumProcessor::referenceMixWaveRevision() const           { return mixWaveRevision.load(); }
+const std::vector<float>& SpectrumProcessor::referenceMixWaveMin() const { return mixWaveMin; }
+const std::vector<float>& SpectrumProcessor::referenceMixWaveMax() const { return mixWaveMax; }
 void SpectrumProcessor::setReferenceOverlap (bool shouldOverlap)  { refOverlapEnabled.store (shouldOverlap); }
 bool SpectrumProcessor::isReferenceOverlap() const                { return refOverlapEnabled.load(); }
 void SpectrumProcessor::setReferenceOverlapGain (float gain)      { refOverlapGain.store (juce::jlimit (0.0f, 2.0f, gain)); }
@@ -2065,8 +2109,7 @@ void SpectrumProcessor::moveReferenceLoop (int direction)
     // size" in bar steps); referenceBpm() chains track BPM -> host ->120.
     double step = length;
     {
-        const double bpm = juce::jlimit (40.0, 300.0, referenceBpm());
-        const double barSec = 4.0 * 60.0 / bpm; //4/4 grid
+        const double barSec = referenceBarSeconds();
         const double bars = juce::jmax (1.0, std::round (length / barSec));
         step = bars * barSec;
     }

@@ -272,9 +272,12 @@ private:
 
     juce::TextButton syncSetButton {"Set"};
     juce::Slider syncOffsetSlider, syncFineSlider;
+    juce::TextButton waveViewButton {"Onda: Ref"};
+    juce::TextButton bar1Button {"Barra1"};
     juce::Label syncLabel, syncFineLabel;
 
     int lastRevision = -1;
+    int lastMixRevision = 0;
     int lastSlot = -2;
 
     // Waveform repaint gating (timerCallback): redraw only when the playhead,

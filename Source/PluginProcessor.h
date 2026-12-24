@@ -218,6 +218,7 @@ public:
     // reference has no explicit BPM, the host tempo is used, then 120 BPM.
     double referenceBpm() const;
     bool referenceHasTempo() const;
+    double referenceBarSeconds() const;
     void   setReferenceBpm (double bpm);
     double quantizeReferenceTime (double seconds) const;
 
@@ -226,6 +227,11 @@ public:
     bool isReferenceSync() const;
     void setReferenceSyncOffset (double seconds);
     double referenceSyncOffset() const;
+    void setReferenceWaveViewMode (int mode);
+    int referenceWaveViewMode() const;
+    int referenceMixWaveRevision() const;
+    const std::vector<float>& referenceMixWaveMin() const;
+    const std::vector<float>& referenceMixWaveMax() const;
 
     // Overlap: add the reference to the plugin output so both can be heard.
     // Metric AB calls this the A+B stream. The blend defaults to 0 (A or B
@@ -496,6 +502,10 @@ private:
     std::atomic<bool>   refAutoPausedByHost{false};
     std::atomic<bool>   refSyncEnabled{false};
     std::atomic<double> refSyncOffsetSec{0.0};
+    // v0.38: mix waveform captured on the reference timeline + display mode.
+    std::vector<float> mixWaveMin, mixWaveMax;
+    std::atomic<int> mixWaveRevision{0};
+    std::atomic<int> refWaveViewMode{0};
     std::atomic<bool>   refOverlapEnabled{false};
     std::atomic<float>  refOverlapGain{0.0f};
     std::atomic<float>  refGainDb{0.0f};
@@ -515,6 +525,8 @@ private:
     std::atomic<float>  loudnessTargetLufsValue{-14.0f};
     std::atomic<double> lastHostTimeSec{-1.0};
     std::atomic<double> hostBpmValue{0.0};
+    std::atomic<int> hostTimeSigNum{4};
+    std::atomic<int> hostTimeSigDenom{4};
     std::atomic<int>    refActiveLoopPoint{-1};
     std::atomic<int>    refSelectedCue{-1};
     std::atomic<int>    refPlaybackMode{0};

@@ -34,6 +34,15 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.38 (2026-12-16)** — Referencia: onda de la mezcla + compás real
+  (Task47): botón "Onda: Ref/Mezcla/Ambas" que superpone la forma de onda
+  de la mezcla (blanca) sobre la referencia (cian), capturada en la línea
+  de tiempo de la referencia mientras ésta suena; la rejilla y las flechas
+  del loop ahora usan el compás del DAW (time signature) en vez de asumir
+  4/4; botón "Barra1" que reinicia el offset de sincronización; Shift+
+  dígitos ya no activan solos de banda; Alt+arrastrar/clic crea cues sin
+  cuantizar. El drop de archivos sobre la onda ya existía (verificado en
+  JUCE: burbujea hasta el editor), igual que el ajuste fino por muestras.
 - **0.37 (2026-12-16)** — Restyle del panel de referencia (Task47 Fase2):
   rejilla de compases cuando hay tempo (beats tenues + barras fuertes +
   numeración b1…, fallback a la rejilla en segundos), región de loop con

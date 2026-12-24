@@ -930,6 +930,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     savedMode = juce::jlimit (0, 3, savedMode);
     processor.setReferencePlaybackMode (static_cast<SpectrumProcessor::RefPlaybackMode> (savedMode));
     processor.setReferenceSyncOffset (double (processor.getUiSetting ("refSyncOffset", 0.0)));
+    processor.setReferenceWaveViewMode (int (processor.getUiSetting ("refWaveView", 0.0)));
     processor.setReferenceOverlap (bool (processor.getUiSetting ("refOverlap", false)));
     processor.setReferenceOverlapGain (float (double (processor.getUiSetting ("refOverlapGain", 0.0))));
 
@@ -6053,7 +6054,9 @@ bool SpectrumEditor::keyPressed (const juce::KeyPress& k)
         else if (code == juce::KeyPress::numberPad0)
             index = 9;
 
-        if (index >= 0)
+        // A1: Shift+digits never trigger band solo (Shift+1..5 is reserved
+        // for cue jumps in the reference waveform).
+        if (index >= 0 && ! mods.isShiftDown())
         {
             setSoloBand (index, true);
             return true;
