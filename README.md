@@ -34,6 +34,16 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.40 (2026-12-16)** — Constructor de presets por instrumentos: nuevo
+  diálogo "Crear preset con instrumentos..." en el menú de presets con una
+  fila por burbuja (instrumento + nivel dBFS + frecuencia en Hz/kHz, ej.
+  "kick -10 50-54 Hz"), color por defecto del instrumento editable por
+  fila (clic en el muestrito = paleta), y botón "Importar .txt..." que
+  interpreta líneas con comentarios (#), unidades Hz/kHz, rangos con "-"
+  o "a" y niveles "-10" o "-10 dB", y llena las filas para revisarlas
+  antes de crear. Al crear, las burbujas se dibujan solas en el gráfico y
+  se abre el diálogo normal de nombre/genre para guardarlo en la
+  biblioteca. También desde el menú: "Importar preset desde .txt...".
 - **0.39 (2026-12-16)** — Referencia: tocar para reproducir + menú del grafo:
   un clic en la onda, la regla de tiempo o la miniatura reproduce desde
   ese punto; la rueda del ratón cambia cualquier opción del menú del grafo

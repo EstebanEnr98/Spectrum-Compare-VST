@@ -6946,6 +6946,793 @@ void SpectrumEditor::promptSongGenreEdit()
     }), true);
 }
 
+
+//==============================================================================
+// v0.40: constructor de presets por instrumentos. Cada fila describe una
+// burbuja (nombre + dBFS + frecuencia) y el importador .txt interpreta lineas
+// tipo "kick -10 50-54 Hz", "bajo -13 100 Hz" o "voz en300 a1khz a -9".
+namespace
+{
+    bool isUnitStart (const juce::String& s, int i, int& unitLen, bool& kilo)
+    {
+        const auto rest = s.substring (i);
+        if (rest.startsWith ("khz")) { unitLen = 3; kilo = true;  return true; }
+        if (rest.startsWith ("hz"))  { unitLen = 2; kilo = false; return true; }
+        if (rest.startsWith ("k"))   { unitLen = 1; kilo = true;  return true; }
+        return false;
+    }
+
+    bool isRangeSep (juce::String between)
+    {
+        between = between.trim();
+        if (between.isEmpty()) return false;
+        if (between == "-" || between == "--" || between == ".."
+            || juce::String::fromUTF8 ("\xE2\x80\x93") == between)
+            return true;
+        return between.equalsIgnoreCase ("a") || between.equalsIgnoreCase ("to");
+    }
+
+    // "50-54", "100 Hz", "300-1k", "50 a54", "1.5 kHz" -> lo/hi en Hz.
+    bool parseFreqSpec (juce::String s, double& lo, double& hi)
+    {
+        s = s.toLowerCase().trim();
+        if (s.isEmpty()) return false;
+
+        auto parsePart = [] (juce::String p, double& v) -> bool
+        {
+            p = p.trim();
+            if (p.isEmpty()) return false;
+            bool kilo = false;
+            if (p.endsWithIgnoreCase ("khz"))      { kilo = true;  p = p.dropLastCharacters (3).trim(); }
+            else if (p.endsWithIgnoreCase ("hz"))  {               p = p.dropLastCharacters (2).trim(); }
+            else if (p.endsWithIgnoreCase ("k"))   { kilo = true;  p = p.dropLastCharacters (1).trim(); }
+            if (p.isEmpty()) return false;
+            int dots = 0;
+            for (int i = 0; i < p.length(); ++i)
+            {
+                const auto c = p[i];
+                if (c == '.') { if (++dots > 1) return false; }
+                else if (! juce::CharacterFunctions::isDigit (c)) return false;
+            }
+            v = p.getDoubleValue();
+            if (kilo) v *= 1000.0;
+            return v > 0.0;
+        };
+
+        // Busca el primer separador de rango: '-', '..' o la palabra "a"/"to".
+        int sepPos = -1, sepLen = 0;
+        for (int i = 0; i < s.length(); ++i)
+        {
+            const auto c = s[i];
+            if (c == '-') { sepPos = i; sepLen = 1; break; }
+            if (c == '.' && i + 1 < s.length() && s[i + 1] == '.') { sepPos = i; sepLen = 2; break; }
+            if (c == 'a' || c == 't')
+            {
+                const bool prevOk = i > 0
+                    && ! juce::CharacterFunctions::isLetter (s[i - 1]);
+                const auto word = (c == 'a') ? juce::String ("a") : juce::String ("to");
+                const bool starts = s.substring (i).startsWith (word);
+                const int after = i + word.length();
+                const bool nextOk = after >= s.length()
+                    || ! juce::CharacterFunctions::isLetter (s[after]);
+                if (prevOk && starts && nextOk
+                    && (i == 0 || juce::CharacterFunctions::isDigit (s[i - 1]) || s[i - 1] == ' '))
+                {
+                    sepPos = i; sepLen = word.length(); break;
+                }
+            }
+        }
+
+        if (sepPos >= 0)
+        {
+            double a = 0, b = 0;
+            if (! parsePart (s.substring (0, sepPos), a)) return false;
+            if (! parsePart (s.substring (sepPos + sepLen), b)) return false;
+            lo = juce::jmin (a, b);
+            hi = juce::jmax (a, b);
+            return true;
+        }
+        double v = 0;
+        if (! parsePart (s, v)) return false;
+        lo = hi = v;
+        return true;
+    }
+
+    struct FreqTok { int start = 0, end = 0; double value = 0; bool unit = false; };
+
+    // Encuentra la especificacion de frecuencia (con unidad obligatoria) en una
+    // linea en minusculas: primer rango "X sep Y" o primer token con unidad.
+    bool findFreqInLine (const juce::String& low, int& fS, int& fE,
+                         double& lo, double& hi)
+    {
+        std::vector<FreqTok> toks;
+        const int n = low.length();
+        int i = 0;
+        while (i < n)
+        {
+            if (! juce::CharacterFunctions::isDigit (low[i])) { ++i; continue; }
+            const int numStart = i;
+            while (i < n && (juce::CharacterFunctions::isDigit (low[i]) || low[i] == '.')) ++i;
+            const int numEnd = i;
+            int j = i;
+            while (j < n && low[j] == ' ') ++j;
+            int unitLen = 0; bool kilo = false;
+            bool hasUnit = false;
+            if (isUnitStart (low, j, unitLen, kilo))
+            {
+                const int after = j + unitLen;
+                const bool kOk = unitLen != 1 || after >= n
+                    || ! juce::CharacterFunctions::isLetter (low[after]);
+                if (kOk) { hasUnit = true; i = after; }
+            }
+            FreqTok t;
+            t.start = numStart;
+            t.end = i;
+            t.value = low.substring (numStart, numEnd).getDoubleValue();
+            if (hasUnit && kilo) t.value *= 1000.0;
+            t.unit = hasUnit;
+            toks.push_back (t);
+        }
+        if (toks.empty()) return false;
+
+        for (int k = 0; k + 1 < (int) toks.size(); ++k)
+        {
+            const auto& a = toks[(size_t) k];
+            const auto& b = toks[(size_t) (k + 1)];
+            if (! (a.unit || b.unit)) continue;
+            if (! isRangeSep (low.substring (a.end, b.start))) continue;
+            lo = juce::jmin (a.value, b.value);
+            hi = juce::jmax (a.value, b.value);
+            if (lo <= 0.0) continue;
+            fS = a.start;
+            fE = b.end;
+            return true;
+        }
+        for (const auto& t : toks)
+            if (t.unit && t.value > 0.0)
+            {
+                lo = hi = t.value;
+                fS = t.start;
+                fE = t.end;
+                return true;
+            }
+        return false;
+    }
+
+    // Nivel en dB: primer "-N" (fuera de la frecuencia) o "N db"/"N dbfs".
+    bool findDbInLine (const juce::String& low, int freqS, int freqE,
+                       double& db, int& dS, int& dE)
+    {
+        const int n = low.length();
+        auto overlaps = [freqS, freqE] (int s, int e)
+        {
+            return s < freqE && e > freqS;
+        };
+        int i = 0;
+        while (i < n)
+        {
+            if (low[i] == '-')
+            {
+                int j = i + 1;
+                while (j < n && low[j] == ' ') ++j;
+                if (j < n && juce::CharacterFunctions::isDigit (low[j]))
+                {
+                    const int numStart = j;
+                    while (j < n && (juce::CharacterFunctions::isDigit (low[j]) || low[j] == '.')) ++j;
+                    if (! overlaps (i, j))
+                    {
+                        db = - low.substring (numStart, j).getDoubleValue();
+                        dS = i; dE = j;
+                        return true;
+                    }
+                }
+                ++i;
+                continue;
+            }
+            if (juce::CharacterFunctions::isDigit (low[i]))
+            {
+                int j = i;
+                while (j < n && (juce::CharacterFunctions::isDigit (low[j]) || low[j] == '.')) ++j;
+                const int numEnd = j;
+                int k = j;
+                while (k < n && low[k] == ' ') ++k;
+                int tagLen = 0;
+                if (low.substring (k).startsWith ("dbfs")) tagLen = 5;
+                else if (low.substring (k).startsWith ("db")) tagLen = 2;
+                if (tagLen > 0 && ! overlaps (i, k + tagLen))
+                {
+                    db = low.substring (i, numEnd).getDoubleValue();
+                    dS = i; dE = k + tagLen;
+                    return true;
+                }
+                i = numEnd > i ? numEnd : i + 1;
+                continue;
+            }
+            ++i;
+        }
+        return false;
+    }
+
+    juce::String cleanSpecName (juce::String s)
+    {
+        static const char* stop[] = { "a", "en", "de", "del", "el", "la", "los",
+                                      "las", "con", "y", "db", "dbfs" };
+        const juce::String edges (" \t,;:=@|");
+        for (;;)
+        {
+            s = s.trim();
+            while (s.isNotEmpty() && edges.containsChar (s[0]))
+                s = s.substring (1).trim();
+            while (s.isNotEmpty() && edges.containsChar (s[s.length() - 1]))
+                s = s.dropLastCharacters (1).trim();
+            if (s.isEmpty()) return s;
+            const int sp = s.indexOfChar (' ');
+            const auto first = sp > 0 ? s.substring (0, sp) : s;
+            const int lsp = s.lastIndexOfChar (' ');
+            const auto last = lsp >= 0 ? s.substring (lsp + 1) : s;
+            bool cut = false;
+            for (auto* w : stop)
+                if (first.equalsIgnoreCase (w))
+                {
+                    s = sp > 0 ? s.substring (sp + 1) : juce::String();
+                    cut = true;
+                    break;
+                }
+            if (cut) continue;
+            for (auto* w : stop)
+                if (last.equalsIgnoreCase (w))
+                {
+                    s = lsp >= 0 ? s.substring (0, lsp) : juce::String();
+                    cut = true;
+                    break;
+                }
+            if (cut) continue;
+            break;
+        }
+        return s.trim();
+    }
+
+    bool parseSpecLine (const juce::String& rawLine, PresetBuilderSpec& out,
+                        juce::String& err)
+    {
+        const auto line = rawLine.trim();
+        if (line.isEmpty()) { err = "vacia"; return false; }
+        const auto low = line.toLowerCase();
+        int fS = 0, fE = 0, dS = 0, dE = 0;
+        double lo = 0, hi = 0, db = 0;
+        if (! findFreqInLine (low, fS, fE, lo, hi))
+        { err = "falta la frecuencia (ej:50-54 Hz o100 Hz)"; return false; }
+        if (! findDbInLine (low, fS, fE, db, dS, dE))
+        { err = "falta el nivel en dB (ej: -10 o -10 dB)"; return false; }
+
+        // Nombre = linea original sin los dos tramos (low conserva la longitud).
+        int aS = fS, aE = fE, bS = dS, bE = dE;
+        if (bS < aS) { std::swap (aS, bS); std::swap (aE, bE); }
+        juce::String name;
+        if (bS >= aE)
+        {
+            name = line.substring (0, aS) + " " + line.substring (aE, bS)
+                 + " " + line.substring (bE);
+        }
+        else
+        {
+            name = line.substring (0, aS) + " " + line.substring (aE);
+        }
+        name = cleanSpecName (name);
+        if (name.isEmpty()) { err = "falta el nombre del instrumento"; return false; }
+
+        out.name = name;
+        out.db = db;
+        out.lo = lo;
+        out.hi = hi;
+        out.colour = 0;
+        return true;
+    }
+
+    void parseSpecFile (const juce::String& text,
+                        std::vector<PresetBuilderSpec>& ok,
+                        std::vector<juce::String>& bad)
+    {
+        for (const auto& raw : juce::StringArray::fromLines (text))
+        {
+            auto line = raw;
+            const int hash = line.indexOfChar ('#');
+            if (hash >= 0) line = line.substring (0, hash);
+            line = line.trim();
+            if (line.isEmpty()) continue;
+            PresetBuilderSpec s;
+            juce::String err;
+            if (parseSpecLine (line, s, err))
+                ok.push_back (s);
+            else
+                bad.push_back (line + " -> " + err);
+        }
+    }
+
+    bool parseDbField (juce::String s, double& v)
+    {
+        s = s.trim().replaceCharacter (',', '.');
+        if (s.isEmpty()) return false;
+        int dots = 0;
+        for (int i = 0; i < s.length(); ++i)
+        {
+            const auto c = s[i];
+            if (c == '-') { if (i != 0) return false; }
+            else if (c == '.') { if (++dots > 1) return false; }
+            else if (! juce::CharacterFunctions::isDigit (c)) return false;
+        }
+        if (s == "-" || s == ".") return false;
+        v = s.getDoubleValue();
+        return std::isfinite (v);
+    }
+
+    juce::String dbTextFor (double db)
+    {
+        const auto r = std::round (db);
+        if (std::abs (db - r) < 0.05) return juce::String ((int) r);
+        return juce::String (db, 1);
+    }
+
+    juce::String freqTextFor (double lo, double hi)
+    {
+        auto num = [] (double v)
+        {
+            const auto r = std::round (v);
+            if (std::abs (v - r) < 0.05) return juce::String ((int) r);
+            return juce::String (v, 1);
+        };
+        if (hi > lo * 1.0001)
+            return num (lo) + "-" + num (hi) + " Hz";
+        return num (lo) + " Hz";
+    }
+
+    juce::Colour paletteColour (int index)
+    {
+        static const float hues[] = { 0.00f, 0.06f, 0.11f, 0.30f, 0.46f, 0.52f,
+                                      0.58f, 0.66f, 0.76f, 0.90f, 0.00f, 0.00f };
+        static const float sat[]  = { 0.78f, 0.85f, 0.80f, 0.70f, 0.70f, 0.75f,
+                                      0.78f, 0.70f, 0.65f, 0.60f, 0.00f, 0.00f };
+        static const float bri[]  = { 0.92f, 0.95f, 0.95f, 0.90f, 0.92f, 0.95f,
+                                      0.95f, 0.92f, 0.92f, 0.92f, 0.55f, 1.00f };
+        index = juce::jlimit (0, 11, index);
+        return juce::Colour::fromHSV (hues[index], sat[index], bri[index], 1.0f);
+    }
+
+    // Dialogo: una fila por burbuja (instrumento + dB + frecuencia), con
+    // importacion de .txt y colores por instrumento editables.
+    class PresetBuilderComponent : public juce::Component
+    {
+    public:
+        std::vector<PresetBuilderSpec> lastSpecs;
+
+        explicit PresetBuilderComponent (const juce::StringArray& instruments)
+            : stock (instruments)
+        {
+            help.setText (scUtf8 ("Cada fila crea una burbuja: dBFS y rango de frecuencias (Hz o kHz). "
+                                  "Ejemplos: kick -10 50-54 Hz | bajo -13 100 Hz | voz 300-1 kHz -9"),
+                          juce::dontSendNotification);
+            help.setFont (juce::Font (juce::FontOptions (11.0f)));
+            help.setColour (juce::Label::textColourId, juce::Colour (0xff8fa6b6));
+            help.setJustificationType (juce::Justification::centredLeft);
+            addAndMakeVisible (help);
+
+            addRow ("Kick");
+            addRow ("Bajo");
+            addRow ("Voz");
+
+            status.setFont (juce::Font (juce::FontOptions (10.0f)));
+            status.setColour (juce::Label::textColourId, juce::Colour (0xffeaa63a));
+            status.setJustificationType (juce::Justification::centredLeft);
+            addAndMakeVisible (status);
+
+            setupButton (addRowBtn, scUtf8 ("+ Agregar fila"));
+            setupButton (importBtn, scUtf8 ("Importar .txt..."));
+            setupButton (clearBtn, scUtf8 ("Limpiar"));
+            setupButton (createBtn, scUtf8 ("Crear preset"));
+            setupButton (cancelBtn, scUtf8 ("Cancelar"));
+            addAndMakeVisible (addRowBtn);
+            addAndMakeVisible (importBtn);
+            addAndMakeVisible (clearBtn);
+            addAndMakeVisible (createBtn);
+            addAndMakeVisible (cancelBtn);
+
+            addRowBtn.onClick = [this]
+            {
+                if ((int) rows.size() >= 14)
+                {
+                    setStatus (scUtf8 ("Maximo14 filas"));
+                    return;
+                }
+                addRow ({});
+            };
+            importBtn.onClick = [this] { importTxt(); };
+            clearBtn.onClick = [this]
+            {
+                rows.clear();
+                addRow ("Kick");
+                addRow ("Bajo");
+                addRow ("Voz");
+            };
+            createBtn.onClick = [this] { tryCreate(); };
+            cancelBtn.onClick = [this] { closeWith (0); };
+
+            setSize (680, 520);
+        }
+
+        void resized() override
+        {
+            auto b = getLocalBounds().reduced (8);
+            help.setBounds (b.removeFromTop (34));
+            b.removeFromTop (4);
+
+            auto bottom = b.removeFromBottom (30);
+            addRowBtn.setBounds (bottom.removeFromLeft (118));
+            bottom.removeFromLeft (6);
+            importBtn.setBounds (bottom.removeFromLeft (128));
+            bottom.removeFromLeft (6);
+            clearBtn.setBounds (bottom.removeFromLeft (78));
+            bottom.removeFromLeft (8);
+            status.setBounds (bottom);
+
+            const int rowH = 26, gap = 4;
+            for (auto& r : rows)
+            {
+                auto row = b.removeFromTop (rowH);
+                auto& rr = *r;
+                rr.swatch.setBounds (row.removeFromLeft (22));
+                row.removeFromLeft (6);
+                rr.instrument.setBounds (row.removeFromLeft (176));
+                row.removeFromLeft (6);
+                rr.db.setBounds (row.removeFromLeft (64));
+                row.removeFromLeft (6);
+                rr.freq.setBounds (row.removeFromLeft (150));
+                row.removeFromLeft (6);
+                rr.removeBtn.setBounds (row.removeFromLeft (24));
+                b.removeFromTop (gap);
+            }
+        }
+
+        void fillFrom (const std::vector<PresetBuilderSpec>& specs,
+                       const juce::String& note)
+        {
+            rows.clear();
+            for (const auto& s : specs)
+                addRow (s.name, dbTextFor (s.db), freqTextFor (s.lo, s.hi), s.colour);
+            if (rows.empty()) addRow ({});
+            setStatus (note.isNotEmpty()
+                       ? note
+                       : juce::String ((int) specs.size()) + scUtf8 (" filas"));
+            resized();
+        }
+
+        std::vector<PresetBuilderSpec> collect (bool showErrors)
+        {
+            std::vector<PresetBuilderSpec> out;
+            for (size_t i = 0; i < rows.size(); ++i)
+            {
+                auto* r = rows[i].get();
+                const auto n = juce::String ((int) i + 1);
+                const auto name = r->instrument.getText().trim();
+                if (name.isEmpty())
+                {
+                    if (showErrors)
+                        setStatus ("Fila " + n + scUtf8 (": falta el instrumento"));
+                    return {};
+                }
+                double db = 0.0;
+                if (! parseDbField (r->db.getText(), db))
+                {
+                    if (showErrors)
+                        setStatus ("Fila " + n + scUtf8 (": dB invalido (ej: -10)"));
+                    return {};
+                }
+                double lo = 0.0, hi = 0.0;
+                if (! parseFreqSpec (r->freq.getText(), lo, hi))
+                {
+                    if (showErrors)
+                        setStatus ("Fila " + n
+                                   + scUtf8 (": frecuencia invalida (ej: 50-54 Hz o 100 Hz)"));
+                    return {};
+                }
+                PresetBuilderSpec s;
+                s.name = name;
+                s.db = db;
+                s.lo = lo;
+                s.hi = hi;
+                s.colour = r->colourTouched ? r->customColour : 0;
+                out.push_back (s);
+            }
+            if (out.empty())
+            {
+                if (showErrors)
+                    setStatus (scUtf8 ("Agrega al menos una fila"));
+                return {};
+            }
+            return out;
+        }
+
+    private:
+        struct Row
+        {
+            juce::ComboBox instrument;
+            juce::TextEditor db, freq;
+            juce::TextButton swatch { "" }, removeBtn { "x" };
+            juce::uint32 customColour = 0;
+            bool colourTouched = false;
+        };
+
+        juce::StringArray stock;
+        std::vector<std::unique_ptr<Row>> rows;
+        juce::Label help, status;
+        juce::TextButton addRowBtn, importBtn, clearBtn, createBtn, cancelBtn;
+
+        static void setupButton (juce::TextButton& b, const juce::String& text)
+        {
+            b.setButtonText (text);
+        }
+
+        void setStatus (const juce::String& text)
+        {
+            status.setText (text, juce::dontSendNotification);
+        }
+
+        bool isRowPresent (Row* r) const
+        {
+            for (auto& x : rows)
+                if (x.get() == r) return true;
+            return false;
+        }
+
+        void updateSwatch (Row* r)
+        {
+            const auto c = r->colourTouched ? juce::Colour (r->customColour)
+                                            : instrumentColourFor (r->instrument.getText());
+            r->swatch.setColour (juce::TextButton::buttonColourId, c);
+            r->swatch.setColour (juce::TextButton::buttonOnColourId, c);
+        }
+
+        void showPalette (Row* r)
+        {
+            juce::PopupMenu m;
+            m.addItem (1, scUtf8 ("Color por defecto"));
+            m.addSeparator();
+            static const char* colNames[] = { "Rojo", "Naranja", "Ambar", "Verde",
+                                              "Turquesa", "Cian", "Azul", "Indigo",
+                                              "Violeta", "Rosa", "Gris", "Blanco" };
+            for (int i = 0; i < 12; ++i)
+                m.addItem (100 + i, colNames[i]);
+            juce::Component::SafePointer<PresetBuilderComponent> safe (this);
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&r->swatch),
+                             [safe, r] (int choice)
+            {
+                if (! safe || choice == 0 || ! safe->isRowPresent (r)) return;
+                if (choice == 1)
+                {
+                    r->colourTouched = false;
+                    r->customColour = 0;
+                }
+                else
+                {
+                    r->colourTouched = true;
+                    r->customColour = paletteColour (choice - 100).getARGB();
+                }
+                safe->updateSwatch (r);
+            });
+        }
+
+        void addRow (const juce::String& name, const juce::String& dbText = {},
+                     const juce::String& freqText = {}, juce::uint32 colour = 0)
+        {
+            auto r = std::make_unique<Row>();
+            auto* raw = r.get();
+
+            raw->instrument.addItemList (stock, 1);
+            raw->instrument.setEditableText (true);
+            raw->instrument.setTextWhenNothingSelected (scUtf8 ("Instrumento"));
+            if (name.isNotEmpty())
+                raw->instrument.setText (name, juce::dontSendNotification);
+            raw->instrument.onChange = [this, raw]
+            {
+                if (! isRowPresent (raw)) return;
+                if (! raw->colourTouched) updateSwatch (raw);
+            };
+
+            raw->db.setTextToShowWhenEmpty ("-10", juce::Colour (0xff8fa6b6));
+            if (dbText.isNotEmpty())
+                raw->db.setText (dbText, juce::dontSendNotification);
+            raw->freq.setTextToShowWhenEmpty (scUtf8 ("50-54 Hz"),
+                                              juce::Colour (0xff8fa6b6));
+            if (freqText.isNotEmpty())
+                raw->freq.setText (freqText, juce::dontSendNotification);
+
+            if (colour != 0)
+            {
+                raw->colourTouched = true;
+                raw->customColour = colour;
+            }
+
+            raw->swatch.onClick = [this, raw] { showPalette (raw); };
+            raw->removeBtn.onClick = [this, raw]
+            {
+                if (! isRowPresent (raw)) return;
+                for (size_t i = 0; i < rows.size(); ++i)
+                    if (rows[i].get() == raw)
+                    {
+                        rows.erase (rows.begin() + (std::ptrdiff_t) i);
+                        break;
+                    }
+                resized();
+            };
+
+            addAndMakeVisible (raw->instrument);
+            addAndMakeVisible (raw->db);
+            addAndMakeVisible (raw->freq);
+            addAndMakeVisible (raw->swatch);
+            addAndMakeVisible (raw->removeBtn);
+            updateSwatch (raw);
+
+            rows.push_back (std::move (r));
+            resized();
+        }
+
+        void closeWith (int result)
+        {
+            if (auto* aw = findParentComponentOfClass<juce::AlertWindow>())
+                aw->exitModalState (result);
+        }
+
+        void tryCreate()
+        {
+            lastSpecs = collect (true);
+            if (lastSpecs.empty()) return;
+            closeWith (1);
+            // 'this' puede haberse destruido junto con el dialogo: no tocar mas miembros.
+        }
+
+        void importTxt()
+        {
+            auto chooser = std::make_shared<juce::FileChooser> (
+                scUtf8 ("Importar preset desde .txt"), juce::File(), "*.txt");
+            juce::Component::SafePointer<PresetBuilderComponent> safe (this);
+            chooser->launchAsync (juce::FileBrowserComponent::openMode
+                                      | juce::FileBrowserComponent::canSelectFiles,
+                                  [safe, chooser] (const juce::FileChooser& fc)
+            {
+                const auto file = fc.getResult();
+                if (! safe || file == juce::File()) return;
+                std::vector<PresetBuilderSpec> ok;
+                std::vector<juce::String> bad;
+                parseSpecFile (file.loadFileAsString(), ok, bad);
+                if (ok.empty())
+                {
+                    safe->setStatus (bad.empty()
+                        ? scUtf8 ("No se encontraron lineas validas.")
+                        : scUtf8 ("Error: ") + bad.front());
+                    return;
+                }
+                juce::String note = juce::String ((int) ok.size())
+                                  + scUtf8 (" filas importadas");
+                if (! bad.empty())
+                    note += ", " + juce::String ((int) bad.size())
+                          + scUtf8 (" con error omitidas");
+                safe->fillFrom (ok, note);
+            });
+        }
+    };
+} // namespace
+
+void SpectrumEditor::openPresetBuilder (const std::vector<PresetBuilderSpec>& prefill,
+                                        const juce::String& importNote)
+{
+    if (! customLibraryReady)
+    {
+        status.setText (scUtf8 ("Biblioteca de presets no disponible"),
+                        juce::dontSendNotification);
+        return;
+    }
+    if (! canEditSavedPreset())
+    {
+        status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"),
+                        juce::dontSendNotification);
+        return;
+    }
+
+    juce::StringArray stock;
+    for (int i = 0; i < element.getNumItems(); ++i)
+        if (element.getItemId (i) != kAllInstrumentsId)
+            stock.add (element.getItemText (i));
+
+    auto* comp = new PresetBuilderComponent (stock);
+    if (! prefill.empty())
+        comp->fillFrom (prefill, importNote);
+
+    auto* dialog = new juce::AlertWindow (
+        scUtf8 ("Crear preset con instrumentos"),
+        scUtf8 ("Nivel en dBFS y frecuencia por fila; el color es el del instrumento salvo que lo cambies."),
+        juce::MessageBoxIconType::NoIcon);
+    dialog->addCustomComponent (comp);
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    juce::Component::SafePointer<PresetBuilderComponent> safeComp (comp);
+    dialog->enterModalState (true,
+        juce::ModalCallbackFunction::create ([safe, safeComp] (int result)
+        {
+            if (result != 1 || ! safe || ! safeComp) return;
+            const auto specs = safeComp->lastSpecs;
+            if (specs.empty()) return;
+            if (safe->applyBuilderBubbles (specs))
+                safe->promptPresetMetadata (false);
+        }),
+        true); // se borra al cerrar (y el componente junto con el)
+}
+
+void SpectrumEditor::importPresetFromTxt()
+{
+    if (! customLibraryReady) return;
+
+    auto txtPicker = std::make_shared<juce::FileChooser> (
+        scUtf8 ("Importar preset desde .txt"), juce::File(), "*.txt");
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    txtPicker->launchAsync (juce::FileBrowserComponent::openMode
+                                | juce::FileBrowserComponent::canSelectFiles,
+                            [safe, txtPicker] (const juce::FileChooser& fc)
+    {
+        const auto file = fc.getResult();
+        if (! safe || file == juce::File()) return;
+        std::vector<PresetBuilderSpec> ok;
+        std::vector<juce::String> bad;
+        parseSpecFile (file.loadFileAsString(), ok, bad);
+        if (ok.empty())
+        {
+            juce::AlertWindow::showMessageBoxAsync (
+                juce::MessageBoxIconType::WarningIcon,
+                scUtf8 ("Importar preset"),
+                bad.empty() ? scUtf8 ("No se encontraron lineas validas.")
+                            : (scUtf8 ("No se encontraron lineas validas. Primera: ")
+                               + bad.front()));
+            return;
+        }
+        juce::String note = juce::String ((int) ok.size()) + scUtf8 (" filas importadas");
+        if (! bad.empty())
+            note += ", " + juce::String ((int) bad.size())
+                  + scUtf8 (" con error omitidas (ej: ") + bad.front() + ")";
+        safe->openPresetBuilder (ok, note);
+    });
+}
+
+bool SpectrumEditor::applyBuilderBubbles (const std::vector<PresetBuilderSpec>& specs)
+{
+    if (specs.empty()) return false;
+    if (! canEditSavedPreset())
+    {
+        status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"),
+                        juce::dontSendNotification);
+        return false;
+    }
+
+    checkpointBubbles();
+    bubbles.clear();
+    for (const auto& s : specs)
+    {
+        const double lo = juce::jmax (1.0, s.lo);
+        const double hi = juce::jmax (lo, s.hi);
+        const float width = (hi > lo * 1.0001)
+            ? juce::jlimit (0.05f, 4.0f, float (std::log2 (hi / lo)))
+            : 0.5f;
+        const float centre = float (std::sqrt (lo * hi));
+        auto elementName = bubbleElementName (s.name);
+        if (elementName.isEmpty()) elementName = s.name;
+        bubbles.push_back ({ genre.getText(), elementName, s.name,
+                             centre, float (s.db), width, s.colour, 0.0f });
+    }
+    saveBubbles();
+    repaint();
+    status.setText (juce::String ((int) specs.size())
+                        + scUtf8 (" burbujas creadas; guardalo con nombre en el siguiente paso"),
+                    juce::dontSendNotification);
+    return true;
+}
+
 void SpectrumEditor::promptPresetMetadata (bool editSelected)
 {
     if (! customLibraryReady)
@@ -7295,6 +8082,8 @@ void SpectrumEditor::showPresetMenu()
     const bool builtinSong = juce::isPositiveAndBelow (songIndex, int (songPresets.size()));
 
     menu.addItem (1, "Crear preset personal...", customLibraryReady);
+    menu.addItem (9, scUtf8 ("Crear preset con instrumentos..."), customLibraryReady);
+    menu.addItem (10, scUtf8 ("Importar preset desde .txt..."), customLibraryReady);
     menu.addItem (4, "Editar Song, Artist y Genre...", customLibraryReady && editable);
     menu.addItem (6, scUtf8 ("Editar género de la canción..."), builtinSong);
     menu.addItem (5, scUtf8 (favourite ? "Quitar de favoritos" : "Añadir a favoritos"),
@@ -7337,6 +8126,8 @@ void SpectrumEditor::showPresetMenu()
             return;
         }
         if (choice == 1) safe->promptPresetMetadata (false);
+        else if (choice == 9) safe->openPresetBuilder();
+        else if (choice == 10) safe->importPresetFromTxt();
         else if (choice == 4) safe->promptPresetMetadata (true);
         else if (choice == 6) safe->promptSongGenreEdit();
         else if (choice == 5) safe->toggleFavorite();

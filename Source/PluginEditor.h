@@ -669,6 +669,17 @@ private:
     double lastUpdateMs = 0;
 };
 
+// Fila del constructor de presets: una burbuja a crear (nivel dBFS + rango de
+// frecuencias en Hz). colour0 deja el color por defecto del instrumento.
+struct PresetBuilderSpec
+{
+    juce::String name;
+    double db = 0.0;
+    double lo = 0.0;
+    double hi = 0.0;
+    juce::uint32 colour = 0;
+};
+
 //==============================================================================
 // Main Editor (combines MeteringClone architecture + UltimateReference features)
 class SpectrumEditor : public juce::AudioProcessorEditor,
@@ -677,7 +688,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.39";
+    static constexpr const char* kReleaseVersion = "0.40";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 182;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -820,6 +831,10 @@ public:
     void settingsWindowClosed();
     void setGraphView (bool);
     void showPresetMenu();
+    void openPresetBuilder (const std::vector<PresetBuilderSpec>& prefill = {},
+                            const juce::String& importNote = {});
+    void importPresetFromTxt();
+    bool applyBuilderBubbles (const std::vector<PresetBuilderSpec>& specs);
     void promptPresetName (bool rename);
     void promptPresetMetadata (bool editSelected = false);
     void quickSavePreset();
