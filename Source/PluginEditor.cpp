@@ -2897,7 +2897,8 @@ void SpectrumEditor::paint (juce::Graphics& g)
     // v0.27: la fila de match vive en la SECCION DELTA (centrada sobre el
     // lane), que es donde REFERENCE3 muestra su MATCH; si no hay delta se
     // queda arriba del grafico. Texto cian sin caja, un solo lugar.
-    if (matchOverallPct >= 0)
+    // v0.42: la fila MATCH solo aparece cuando el boton Delta esta activo.
+    if (matchOverallPct >= 0 && deltaCurveEnabled)
     {
         struct Item { const char* label; int value; int slot; };
         Item items[5];

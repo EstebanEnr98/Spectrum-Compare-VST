@@ -688,7 +688,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.41";
+    static constexpr const char* kReleaseVersion = "0.42";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 182;
     // Reffrey reference adaptation: compensate the display slope of the

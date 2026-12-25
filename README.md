@@ -34,6 +34,9 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.42 (2026-12-25)** — La fila de MATCH (general, tono, loud, ancho, din) solo
+  aparece cuando el boton **Delta** esta activado; con Delta apagado el grafico
+  queda limpio.
 - **0.41 (2026-12-16)** — Vista de gráfico por defecto: el plugin ahora abre en
   pantalla completa (solo el analizador); el botón de la esquina lo minimiza para
   ver las opciones de nuevo. Botón **×** para cerrar el cuadro "Crear preset"
