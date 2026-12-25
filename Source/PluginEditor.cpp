@@ -7356,14 +7356,25 @@ namespace
             createBtn.onClick = [this] { tryCreate(); };
             cancelBtn.onClick = [this] { closeWith (0); };
 
+            setupButton (closeBtn, juce::String::fromUTF8 ("\xC3\x97")); // x (cerrar)
+            closeBtn.setTooltip (scUtf8 ("Cerrar el cuadro (Esc tambien cierra)"));
+            addAndMakeVisible (closeBtn);
+            closeBtn.onClick = [this] { closeWith (0); };
+
             setSize (680, 520);
         }
 
         void resized() override
         {
             auto b = getLocalBounds().reduced (8);
-            help.setBounds (b.removeFromTop (34));
+            auto head = b.removeFromTop (34);
+            closeBtn.setBounds (head.removeFromRight (26));
+            head.removeFromRight (4);
+            help.setBounds (head);
             b.removeFromTop (4);
+
+            auto statusRow = b.removeFromBottom (18);
+            status.setBounds (statusRow);
 
             auto bottom = b.removeFromBottom (30);
             addRowBtn.setBounds (bottom.removeFromLeft (118));
@@ -7371,8 +7382,9 @@ namespace
             importBtn.setBounds (bottom.removeFromLeft (128));
             bottom.removeFromLeft (6);
             clearBtn.setBounds (bottom.removeFromLeft (78));
-            bottom.removeFromLeft (8);
-            status.setBounds (bottom);
+            createBtn.setBounds (bottom.removeFromRight (118));
+            bottom.removeFromRight (6);
+            cancelBtn.setBounds (bottom.removeFromRight (84));
 
             const int rowH = 26, gap = 4;
             for (auto& r : rows)
@@ -7464,7 +7476,7 @@ namespace
         juce::StringArray stock;
         std::vector<std::unique_ptr<Row>> rows;
         juce::Label help, status;
-        juce::TextButton addRowBtn, importBtn, clearBtn, createBtn, cancelBtn;
+        juce::TextButton addRowBtn, importBtn, clearBtn, createBtn, cancelBtn, closeBtn;
 
         static void setupButton (juce::TextButton& b, const juce::String& text)
         {

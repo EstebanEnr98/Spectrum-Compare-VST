@@ -34,6 +34,11 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.41 (2026-12-16)** — Vista de gráfico por defecto: el plugin ahora abre en
+  pantalla completa (solo el analizador); el botón de la esquina lo minimiza para
+  ver las opciones de nuevo. Botón **×** para cerrar el cuadro "Crear preset"
+  (además de Esc) y fix: "Crear preset" y "Cancelar" ahora se colocan en el pie
+  del diálogo (quedaban sin posición y no se veían).
 - **0.40 (2026-12-16)** — Constructor de presets por instrumentos: nuevo
   diálogo "Crear preset con instrumentos..." en el menú de presets con una
   fila por burbuja (instrumento + nivel dBFS + frecuencia en Hz/kHz, ej.
