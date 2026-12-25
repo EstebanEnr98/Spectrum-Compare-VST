@@ -1,0 +1,635 @@
+#pragma once
+// v0.42: pestanas de visualizacion (Meter / Phase Scope / VU Meter /
+// Spectrum / Spectrogram) y modo oscuro. Header-only para no tocar el
+// sistema de build. Los datos llegan del procesador (ver processBlock).
+#include <JuceHeader.h>
+#include <array>
+#include <cmath>
+#include <functional>
+#include <mutex>
+#include <vector>
+#include "PluginProcessor.h"
+
+enum class VizTab { meter = 0, phase = 1, vu = 2, spectrum = 3, spectrogram = 4 };
+
+namespace VizUi
+{
+    // Modo oscuro: tono de la captura de referencia (#1F1E1E) + rejilla gris.
+    inline juce::Colour darkBg()       { return juce::Colour (0xff000000); }
+    inline juce::Colour darkTop()      { return juce::Colour (0xff000000); }
+    inline juce::Colour grid()         { return juce::Colour (0xff4a4a4a); }
+    inline juce::Colour gridSoft()     { return juce::Colour (0xff333333); }
+    // Modo claro: colores actuales del grafico.
+    inline juce::Colour lightBg()      { return juce::Colour (0xff1b2631); }
+    inline juce::Colour lightGrid()    { return juce::Colour (0xff46525c); }
+    inline juce::Colour lightGridSoft(){ return juce::Colour (0xff303b44); }
+    inline juce::Colour text()         { return juce::Colour (0xffc2ccd2); }
+    inline juce::Colour dim()          { return juce::Colour (0xff8a959c); }
+    inline juce::Colour accent()       { return juce::Colour (0xffeea63a); }
+    inline juce::Colour blue()         { return juce::Colour (0xff1f8fd6); }
+    inline juce::Colour cream()        { return juce::Colour (0xffcfc0a2); }
+    inline juce::String fmt (float v)  { return v <= -99.0f ? juce::String ("--") : juce::String (v, 1); }
+}
+
+// Barra de pestanas + boton de modo oscuro (icono sol/luna).
+class VizTabBar : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    static constexpr int kCount = 5;
+    static constexpr bool kShowDarkToggle = false;  // v0.43: solo modo oscuro
+    std::function<void (VizTab)> onSelect;
+    std::function<void()> onDarkToggle;
+
+    static juce::Rectangle<int> tabRect (int i)    { return { i * 34, 0, 32, 26 }; }
+    static juce::Rectangle<int> toggleRect()       { return { kCount * 34 + 10, 0, 32, 26 }; }
+    static int preferredWidth()                    { return kShowDarkToggle ? toggleRect().getRight() : kCount * 34 - 2; }
+
+    void setSelected (VizTab t) { selected = t; repaint(); }
+    void setDark (bool d)       { dark = d; repaint(); }
+
+    void paint (juce::Graphics& g) override
+    {
+        const juce::Colour ink = dark ? juce::Colour (0xff9a9a9a) : juce::Colour (0xff9fb6c6);
+        for (int i = 0; i < kCount; ++i)
+        {
+            const auto r = tabRect (i).toFloat();
+            const bool on = (int) selected == i;
+            if (on)
+            {
+                g.setColour (juce::Colour (0xff3a3020));
+                g.fillRoundedRectangle (r, 5.0f);
+                g.setColour (VizUi::accent());
+                g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
+            }
+            drawIcon (g, i, r.reduced (6.0f), on ? VizUi::accent() : ink);
+        }
+
+        if (! kShowDarkToggle) return;
+        const auto t = toggleRect().toFloat();
+        g.setColour (ink);
+        g.drawRoundedRectangle (t.reduced (0.5f), 5.0f, 1.0f);
+        const auto ic = t.reduced (7.0f);
+        if (dark)
+        {
+            // Modo oscuro activo -> el boton ofrece pasar a claro (sol).
+            g.drawEllipse (ic.reduced (3.0f), 1.2f);
+            for (int k = 0; k < 8; ++k)
+            {
+                const float a = juce::MathConstants<float>::twoPi * (float) k / 8.0f;
+                const auto c = ic.getCentre();
+                g.drawLine (c.x + 7.0f * std::cos (a), c.y + 7.0f * std::sin (a),
+                            c.x + 9.5f * std::cos (a), c.y + 9.5f * std::sin (a), 1.2f);
+            }
+        }
+        else
+        {
+            // Modo claro -> el boton ofrece pasar a oscuro (luna).
+            juce::Path moon;
+            moon.addCentredArc (ic.getCentreX(), ic.getCentreY(), ic.getWidth() * 0.5f, ic.getHeight() * 0.5f,
+                                0.0f, 0.6f, 5.7f, true);
+            moon.addCentredArc (ic.getCentreX() + 3.0f, ic.getCentreY() - 2.0f, ic.getWidth() * 0.42f,
+                                ic.getHeight() * 0.42f, 0.0f, 0.2f, 5.0f, true);
+            g.setColour (ink);
+            g.fillPath (moon);
+        }
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        setTooltip (tooltipFor (e.x, e.y));
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        for (int i = 0; i < kCount; ++i)
+            if (tabRect (i).contains (e.x, e.y))
+            {
+                if (onSelect) onSelect ((VizTab) i);
+                return;
+            }
+        if (kShowDarkToggle && toggleRect().contains (e.x, e.y) && onDarkToggle)
+            onDarkToggle();
+    }
+
+private:
+    VizTab selected = VizTab::spectrum;
+    bool dark = false;
+
+    juce::String tooltipFor (int x, int y) const
+    {
+        static const char* names[kCount] = { "Meter", "Phase Scope", "VU Meter",
+                                             "Spectrum Analyzer", "Spectrogram" };
+        for (int i = 0; i < kCount; ++i)
+            if (tabRect (i).contains (x, y)) return names[i];
+        if (toggleRect().contains (x, y)) return "Modo oscuro / claro";
+        (void) y;
+        return {};
+    }
+
+    static void drawIcon (juce::Graphics& g, int idx, juce::Rectangle<float> r, juce::Colour col)
+    {
+        g.setColour (col);
+        switch (idx)
+        {
+            case 0: // Meter: tres barras
+            {
+                const float w = r.getWidth() / 5.0f;
+                const float hs[3] = { 0.90f, 0.55f, 0.75f };
+                for (int k = 0; k < 3; ++k)
+                {
+                    const float x = r.getX() + w * (1.0f + 1.5f * (float) k);
+                    const float h = r.getHeight() * hs[k];
+                    g.fillRect (x, r.getBottom() - h, w, h);
+                }
+                break;
+            }
+            case 1: // Phase: rombo dentro de cuadrado
+            {
+                g.drawRect (r, 1.2f);
+                juce::Path d;
+                d.startNewSubPath (r.getCentreX(), r.getY() + 2.0f);
+                d.lineTo (r.getRight() - 2.0f, r.getCentreY());
+                d.lineTo (r.getCentreX(), r.getBottom() - 2.0f);
+                d.lineTo (r.getX() + 2.0f, r.getCentreY());
+                d.closeSubPath();
+                g.strokePath (d, juce::PathStrokeType (1.2f));
+                break;
+            }
+            case 2: // VU: arco con aguja
+            {
+                juce::Path arc;
+                const float R = r.getHeight() * 0.95f;
+                const float px = r.getCentreX(), py = r.getBottom();
+                arc.addCentredArc (px, py, R, R, 0.0f, -0.9f, 0.9f, true);
+                g.strokePath (arc, juce::PathStrokeType (1.3f));
+                g.drawLine (px, py, px + R * 0.55f * std::sin (0.5f), py - R * 0.55f * std::cos (0.5f), 1.3f);
+                break;
+            }
+            case 3: // Spectrum: curva
+            {
+                juce::Path c;
+                const float ys[7] = { 0.80f, 0.35f, 0.55f, 0.15f, 0.45f, 0.30f, 0.60f };
+                for (int k = 0; k < 7; ++k)
+                {
+                    const float x = r.getX() + r.getWidth() * (float) k / 6.0f;
+                    const float y = r.getY() + r.getHeight() * ys[k];
+                    if (k == 0) c.startNewSubPath (x, y); else c.lineTo (x, y);
+                }
+                g.strokePath (c, juce::PathStrokeType (1.4f));
+                break;
+            }
+            default: // Spectrogram: tres ondas
+            {
+                for (int k = 0; k < 3; ++k)
+                {
+                    juce::Path w;
+                    for (int s = 0; s <= 12; ++s)
+                    {
+                        const float x = r.getX() + r.getWidth() * (float) s / 12.0f;
+                        const float y = r.getY() + r.getHeight() * (0.22f + 0.28f * (float) k)
+                                      + 2.0f * std::sin ((float) s * 1.2f + (float) k);
+                        if (s == 0) w.startNewSubPath (x, y); else w.lineTo (x, y);
+                    }
+                    g.strokePath (w, juce::PathStrokeType (1.1f));
+                }
+                break;
+            }
+        }
+    }
+};
+
+// Base comun: fondo segun modo, titulo y repintado periodico si esta visible.
+class VizPanelBase : public juce::Component, public juce::Timer
+{
+public:
+    VizPanelBase (SpectrumProcessor& p, juce::String t, int hz)
+        : proc (p), title (std::move (t))
+    {
+        setOpaque (true);
+        startTimerHz (hz);
+    }
+    ~VizPanelBase() override { stopTimer(); }
+
+    void setDark (bool d) { dark = d; repaint(); }
+
+protected:
+    juce::Colour bg() const       { return dark ? VizUi::darkBg() : VizUi::lightBg(); }
+    juce::Colour gridCol() const  { return dark ? VizUi::grid() : VizUi::lightGrid(); }
+    juce::Colour gridSoft() const { return dark ? VizUi::gridSoft() : VizUi::lightGridSoft(); }
+
+    void paintTitle (juce::Graphics& g) const
+    {
+        g.setColour (VizUi::text());
+        g.setFont (14.0f);
+        g.drawText (title, juce::Rectangle<float> (0.0f, 6.0f, (float) getWidth(), 18.0f),
+                    juce::Justification::centred, false);
+    }
+
+    SpectrumProcessor& proc;
+    juce::String title;
+    bool dark = false;
+};
+
+// ---------------------------------------------------------------------------
+// METER: barras L/R (peak dBFS), lecturas PEAK / RMS / LUFS I / DR y barra
+// de LUFS momentaneo. Escala 0 .. -50 dB en barras, -36 .. 0 LUFS.
+class MeterPanel : public VizPanelBase
+{
+public:
+    explicit MeterPanel (SpectrumProcessor& p) : VizPanelBase (p, "Meter", 30) {}
+
+    void timerCallback() override { if (isVisible()) repaint(); }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (bg());
+        paintTitle (g);
+
+        const auto area = getLocalBounds().withTrimmedTop (30).reduced (14, 8);
+        auto group = area.withSizeKeepingCentre (juce::jmin (area.getWidth(), 480), area.getHeight());
+        auto bars  = group.removeFromLeft (150);
+        auto lufsA = group.removeFromRight (96);
+        auto boxes = group;
+
+        const float pkL = proc.vizPeakL.load(), pkR = proc.vizPeakR.load();
+        const float pkMax = juce::jmax (pkL, pkR);
+        const float rms = proc.vizRmsDb.load();
+        const float lufsM = proc.meterLufs.load();
+        const float lufsI = proc.meterLufsIntegrated.load();
+
+        const float top = (float) bars.getY() + 22.0f;
+        const float bot = (float) bars.getBottom() - 22.0f;
+        auto yOf = [top, bot] (float db) { return top + (bot - top) * juce::jlimit (0.0f, 1.0f, -db / 50.0f); };
+
+        // Escala dB (0 .. -50) a la derecha de las barras.
+        g.setFont (10.0f);
+        for (int i = 0; i <= 10; ++i)
+        {
+            const float db = -5.0f * (float) i;
+            const float y = yOf (db);
+            g.setColour (gridCol());
+            g.drawHorizontalLine (int (y), (float) bars.getX() + 66.0f, (float) bars.getX() + 80.0f);
+            g.setColour (VizUi::dim());
+            g.drawText (juce::String ((int) db), juce::Rectangle<float> ((float) bars.getX() + 84.0f, y - 7.0f, 40.0f, 14.0f),
+                        juce::Justification::left, false);
+        }
+
+        // Barras L y R
+        const float barX[2] = { (float) bars.getX() + 6.0f, (float) bars.getX() + 34.0f };
+        const float pk[2] = { pkL, pkR };
+        for (int k = 0; k < 2; ++k)
+        {
+            g.setColour (gridSoft());
+            g.fillRect (barX[k], top, 22.0f, bot - top);
+            g.setColour (pk[k] >= -0.1f ? juce::Colour (0xffd23a3a) : VizUi::blue());
+            g.fillRect (barX[k], yOf (pk[k]), 22.0f, bot - yOf (pk[k]));
+        }
+        g.setColour (VizUi::text());
+        g.drawText ("L", juce::Rectangle<float> (barX[0], bot + 4.0f, 22.0f, 14.0f), juce::Justification::centred, false);
+        g.drawText ("R", juce::Rectangle<float> (barX[1], bot + 4.0f, 22.0f, 14.0f), juce::Justification::centred, false);
+
+        // Lecturas
+        struct Row { const char* label; float value; };
+        const Row rows[4] = { { "PEAK dBFS", pkMax }, { "RMS dBFS", rms }, { "LUFS I", lufsI }, { "DR", proc.vizDrDb.load() } };
+        const float boxH = 52.0f, gap = 12.0f;
+        const float totalH = 4.0f * boxH + 3.0f * gap;
+        const float y0 = (float) boxes.getCentreY() - totalH * 0.5f;
+        for (int i = 0; i < 4; ++i)
+        {
+            const juce::Rectangle<float> box ((float) boxes.getCentreX() - 65.0f, y0 + (float) i * (boxH + gap), 130.0f, boxH);
+            g.setColour (dark ? juce::Colour (0xff2a2a2a) : juce::Colour (0xff243444));
+            g.fillRoundedRectangle (box, 4.0f);
+            g.setColour (VizUi::dim());
+            g.setFont (10.0f);
+            g.drawText (rows[i].label, box.withTrimmedTop (4.0f).withHeight (14.0f), juce::Justification::centred, false);
+            g.setColour (VizUi::accent());
+            g.setFont (20.0f);
+            g.drawText (VizUi::fmt (rows[i].value), box.withTrimmedTop (18.0f), juce::Justification::centred, false);
+        }
+
+        // Barra LUFS momentaneo (-36 .. 0)
+        const float lx = (float) lufsA.getX() + 10.0f;
+        g.setColour (gridSoft());
+        g.fillRect (lx, top, 22.0f, bot - top);
+        const float frac = juce::jlimit (0.0f, 1.0f, (lufsM + 36.0f) / 36.0f);
+        g.setColour (VizUi::blue());
+        g.fillRect (lx, bot - (bot - top) * frac, 22.0f, (bot - top) * frac);
+        g.setColour (VizUi::text());
+        g.setFont (10.0f);
+        g.drawText ("LUFS M", juce::Rectangle<float> (lx - 14.0f, bot + 4.0f, 50.0f, 14.0f), juce::Justification::left, false);
+        g.setColour (VizUi::accent());
+        g.drawText (VizUi::fmt (lufsM), juce::Rectangle<float> (lx - 14.0f, top - 20.0f, 50.0f, 16.0f), juce::Justification::left, false);
+    }
+};
+
+// ---------------------------------------------------------------------------
+// PHASE SCOPE: rombo mid/side (mono = linea vertical) + barra de correlacion
+// (-1..+1) y de balance (L..R).
+class PhasePanel : public VizPanelBase
+{
+public:
+    explicit PhasePanel (SpectrumProcessor& p) : VizPanelBase (p, "Phase Scope", 30) {}
+
+    void timerCallback() override { if (isVisible()) repaint(); }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (bg());
+        paintTitle (g);
+
+        auto area = getLocalBounds().withTrimmedTop (30).reduced (14, 8);
+        const int bottomH = 58;
+        auto plotArea = area.withTrimmedBottom (bottomH);
+        const int side = juce::jmax (10, juce::jmin (plotArea.getWidth(), plotArea.getHeight()) - 10);
+        const auto sq = plotArea.withSizeKeepingCentre (side, side).toFloat();
+        const float cx = sq.getCentreX(), cy = sq.getCentreY(), half = (float) side * 0.5f;
+
+        g.setColour (gridCol());
+        g.drawRect (sq, 1.0f);
+        juce::Path d;
+        d.startNewSubPath (cx, cy - half);
+        d.lineTo (cx + half, cy);
+        d.lineTo (cx, cy + half);
+        d.lineTo (cx - half, cy);
+        d.closeSubPath();
+        g.strokePath (d, juce::PathStrokeType (1.0f));
+        g.setColour (gridSoft());
+        g.drawLine (cx, sq.getY(), cx, sq.getBottom(), 1.0f);
+        g.drawLine (sq.getX(), cy, sq.getRight(), cy, 1.0f);
+
+        // Puntos copiados bajo lock (try_lock: si el audio esta escribiendo, se
+        // reutiliza el frame anterior sin bloquear).
+        std::vector<PhaseScope::Point> pts;
+        {
+            std::unique_lock<std::mutex> lk (proc.vizMutex, std::try_to_lock);
+            if (lk.owns_lock()) pts = proc.vizPoints;
+        }
+        // Los puntos llegan como (x = R, y = L): se rotan a mid (vertical) / side (horizontal).
+        g.setColour (VizUi::blue().withAlpha (0.45f));
+        for (const auto& p : pts)
+        {
+            const float sx = (p.y - p.x) * 0.5f, sy = (p.x + p.y) * 0.5f;
+            g.fillRect (cx + sx * half, cy - sy * half, 1.0f, 1.0f);
+        }
+
+        // Barra de correlacion (-1 .. +1)
+        const auto bottomArea = area.removeFromBottom (bottomH).toFloat().withTrimmedLeft (0.0f);
+        const float bx = sq.getX(), bw = sq.getWidth();
+        const float corr = juce::jlimit (-1.0f, 1.0f, proc.vizCorr.load());
+        const float y1 = bottomArea.getY() + 6.0f;
+        g.setColour (gridSoft());
+        g.fillRect (bx, y1, bw, 8.0f);
+        g.setColour (VizUi::accent());
+        g.fillRect (bx + bw * (corr + 1.0f) * 0.5f - 2.0f, y1 - 3.0f, 4.0f, 14.0f);
+        g.setColour (VizUi::dim());
+        g.setFont (10.0f);
+        g.drawText ("-1", juce::Rectangle<float> (bx, y1 + 14.0f, 30.0f, 12.0f), juce::Justification::left, false);
+        g.drawText ("0", juce::Rectangle<float> (bx + bw * 0.5f - 15.0f, y1 + 14.0f, 30.0f, 12.0f), juce::Justification::centred, false);
+        g.drawText ("+1", juce::Rectangle<float> (bx + bw - 30.0f, y1 + 14.0f, 30.0f, 12.0f), juce::Justification::right, false);
+
+        // Barra de balance (L .. R) a partir de los picos L/R.
+        const float pl = std::pow (10.0f, proc.vizPeakL.load() / 20.0f);
+        const float pr = std::pow (10.0f, proc.vizPeakR.load() / 20.0f);
+        const float bal = (pl + pr > 1e-6f) ? juce::jlimit (-1.0f, 1.0f, (pr - pl) / (pr + pl)) : 0.0f;
+        const float y2 = y1 + 34.0f;
+        g.setColour (gridSoft());
+        g.fillRect (bx, y2, bw, 8.0f);
+        g.setColour (VizUi::blue());
+        g.fillRect (bx + bw * (bal + 1.0f) * 0.5f - 2.0f, y2 - 3.0f, 4.0f, 14.0f);
+        g.setColour (VizUi::dim());
+        g.drawText ("L", juce::Rectangle<float> (bx, y2 + 14.0f, 30.0f, 12.0f), juce::Justification::left, false);
+        g.drawText ("C", juce::Rectangle<float> (bx + bw * 0.5f - 15.0f, y2 + 14.0f, 30.0f, 12.0f), juce::Justification::centred, false);
+        g.drawText ("R", juce::Rectangle<float> (bx + bw - 30.0f, y2 + 14.0f, 30.0f, 12.0f), juce::Justification::right, false);
+    }
+};
+
+// ---------------------------------------------------------------------------
+// VU METER: cuatro gauges (L, R, M, S). Clic en VU / PPM (arriba a la izquierda).
+class VuPanel : public VizPanelBase
+{
+public:
+    explicit VuPanel (SpectrumProcessor& p) : VizPanelBase (p, "VU Meter", 30) {}
+
+    void timerCallback() override { if (isVisible()) repaint(); }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.y < 34 && e.x < 116)
+        {
+            proc.vizPpm.store (! proc.vizPpm.load());
+            repaint();
+        }
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (bg());
+        paintTitle (g);
+        const bool ppm = proc.vizPpm.load();
+
+        // Selector VU / PPM
+        const juce::Rectangle<float> chipVU (8.0f, 6.0f, 50.0f, 22.0f), chipPPM (62.0f, 6.0f, 50.0f, 22.0f);
+        g.setFont (12.0f);
+        g.setColour (!ppm ? juce::Colour (0xff4b3b1f) : juce::Colour (0xff222a30));
+        g.fillRoundedRectangle (chipVU, 4.0f);
+        g.setColour (ppm ? juce::Colour (0xff4b3b1f) : juce::Colour (0xff222a30));
+        g.fillRoundedRectangle (chipPPM, 4.0f);
+        g.setColour (!ppm ? VizUi::accent() : VizUi::dim());
+        g.drawText ("VU", chipVU, juce::Justification::centred, false);
+        g.setColour (ppm ? VizUi::accent() : VizUi::dim());
+        g.drawText ("PPM", chipPPM, juce::Justification::centred, false);
+
+        g.setColour (VizUi::dim());
+        g.drawText ("Reference -18 dBFS", juce::Rectangle<float> ((float) getWidth() - 170.0f, 8.0f, 160.0f, 18.0f),
+                    juce::Justification::right, false);
+
+        const auto area = getLocalBounds().withTrimmedTop (40).reduced (14, 8);
+        const int cw = (area.getWidth() - 10) / 2, ch = (area.getHeight() - 10) / 2;
+        const char* names[4] = { "L", "R", "M", "S" };
+        for (int k = 0; k < 4; ++k)
+        {
+            const int col = k % 2, row = k / 2;
+            const juce::Rectangle<float> cell ((float) (area.getX() + col * (cw + 10)), (float) (area.getY() + row * (ch + 10)),
+                                               (float) cw, (float) ch);
+            const float value = proc.vizVu[(ppm ? 4 : 0) + k].load();
+            drawGauge (g, cell, names[k], value);
+        }
+    }
+
+private:
+    static float angleFor (float db)
+    {
+        const float t = juce::jlimit (0.0f, 1.0f, (db + 20.0f) / 23.0f);
+        return juce::degreesToRadians (-60.0f + 120.0f * t);
+    }
+
+    static void drawGauge (juce::Graphics& g, juce::Rectangle<float> r, const char* name, float db)
+    {
+        g.setColour (VizUi::cream());
+        g.fillRoundedRectangle (r, 6.0f);
+
+        const float h = r.getHeight();
+        const float px = r.getCentreX(), py = r.getBottom() - h * 0.12f;
+        const float R = h * 0.72f;
+
+        // Escala negra y tramo rojo (0 .. +3)
+        juce::Path arc;
+        arc.addCentredArc (px, py, R, R, 0.0f, angleFor (-20.0f), angleFor (3.0f), true);
+        g.setColour (juce::Colour (0xff111111));
+        g.strokePath (arc, juce::PathStrokeType (1.6f));
+        juce::Path red;
+        red.addCentredArc (px, py, R, R, 0.0f, angleFor (0.0f), angleFor (3.0f), true);
+        g.setColour (juce::Colour (0xffd43a3a));
+        g.strokePath (red, juce::PathStrokeType (3.0f));
+
+        // Marcas y numeros
+        const float marks[] = { -20.0f, -10.0f, -7.0f, -5.0f, -3.0f, -2.0f, -1.0f, 0.0f, 1.0f, 2.0f, 3.0f };
+        g.setFont (11.0f);
+        for (float m : marks)
+        {
+            const float a = angleFor (m);
+            const float s = std::sin (a), c = std::cos (a);
+            g.setColour (m >= 0.0f ? juce::Colour (0xffd43a3a) : juce::Colour (0xff111111));
+            g.drawLine (px + (R - 6.0f) * s, py - (R - 6.0f) * c, px + R * s, py - R * c, 1.2f);
+            const float lr = R + 12.0f;
+            g.drawText (juce::String ((int) m),
+                        juce::Rectangle<float> (px + lr * s - 14.0f, py - lr * c - 7.0f, 28.0f, 14.0f),
+                        juce::Justification::centred, false);
+        }
+
+        // Aguja
+        const float v = juce::jlimit (-20.0f, 3.0f, db <= -99.0f ? -20.0f : db);
+        const float a = angleFor (v);
+        g.setColour (juce::Colour (0xff111111));
+        g.drawLine (px, py, px + R * 0.98f * std::sin (a), py - R * 0.98f * std::cos (a), 1.5f);
+        g.fillEllipse (px - 3.0f, py - 3.0f, 6.0f, 6.0f);
+
+        // Nombre del canal
+        g.setColour (juce::Colour (0xff111111));
+        g.setFont (22.0f);
+        g.drawText (name, juce::Rectangle<float> (r.getCentreX() - 40.0f, py - R * 0.42f, 80.0f, 26.0f),
+                    juce::Justification::centred, false);
+    }
+};
+
+// ---------------------------------------------------------------------------
+// SPECTROGRAM: historial de espectros (columnas = tiempo, eje Y log 20 Hz-20 kHz).
+// Lee las columnas del Spectrogram del procesador bajo vizMutex y genera una
+// imagen a ~10 Hz.
+class SpectrogramPanel : public VizPanelBase
+{
+public:
+    explicit SpectrogramPanel (SpectrumProcessor& p) : VizPanelBase (p, "Spectrogram", 10) {}
+
+    void timerCallback() override
+    {
+        if (! isVisible()) return;
+        rebuild();
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (bg());
+        paintTitle (g);
+
+        const auto plot = plotRect();
+        if (img.isValid())
+            g.drawImage (img, plot.getX(), plot.getY(), plot.getWidth(), plot.getHeight(),
+                         0, 0, img.getWidth(), img.getHeight());
+
+        // Rejilla gris (frecuencias y tiempo)
+        const float x0 = (float) plot.getX(), y0 = (float) plot.getY();
+        const float w = (float) plot.getWidth(), h = (float) plot.getHeight();
+        const float freqs[] = { 20.0f, 50.0f, 100.0f, 200.0f, 500.0f, 1000.0f, 2000.0f, 5000.0f, 10000.0f, 20000.0f };
+        const char* fl[] = { "20", "50", "100", "200", "500", "1k", "2k", "5k", "10k", "20k" };
+        g.setFont (11.0f);
+        for (int i = 0; i < 10; ++i)
+        {
+            const float y = y0 + (1.0f - std::log (freqs[i] / 20.0f) / std::log (1000.0f)) * h;
+            g.setColour (gridCol());
+            g.drawHorizontalLine ((int) y, x0, x0 + w);
+            g.setColour (VizUi::text());
+            g.drawText (fl[i], juce::Rectangle<float> (x0 - 48.0f, y - 7.0f, 42.0f, 14.0f), juce::Justification::right, false);
+        }
+
+        const double dur = durationSec;
+        if (dur > 0.0)
+        {
+            for (int s = 0; s <= (int) dur; s += 10)
+            {
+                const float x = x0 + w - (float) (s / dur) * w;
+                g.setColour (gridCol());
+                g.drawVerticalLine ((int) x, y0, y0 + h);
+                g.setColour (VizUi::text());
+                g.drawText (juce::String (s), juce::Rectangle<float> (x - 20.0f, y0 + h + 4.0f, 40.0f, 14.0f),
+                            juce::Justification::centred, false);
+            }
+        }
+        g.setColour (gridCol());
+        g.drawRect (x0, y0, w, h, 1.0f);
+        g.setColour (VizUi::dim());
+        g.drawText ("Seconds", juce::Rectangle<float> (x0, y0 + h + 4.0f, w, 14.0f), juce::Justification::centred, false);
+    }
+
+private:
+    juce::Image img;
+    double durationSec = 0.0;
+
+    juce::Rectangle<int> plotRect() const
+    {
+        return getLocalBounds().withTrimmedTop (30).withTrimmedLeft (56).withTrimmedRight (14).withTrimmedBottom (26);
+    }
+
+    // Azul (silencio) -> cian -> verde -> amarillo -> rojo (mapa "jet").
+    static juce::Colour jet (float t)
+    {
+        t = juce::jlimit (0.0f, 1.0f, t);
+        const float r = juce::jlimit (0.0f, 1.0f, 1.5f - std::abs (4.0f * t - 3.0f));
+        const float gg = juce::jlimit (0.0f, 1.0f, 1.5f - std::abs (4.0f * t - 2.0f));
+        const float b = juce::jlimit (0.0f, 1.0f, 1.5f - std::abs (4.0f * t - 1.0f));
+        return juce::Colour::fromFloatRGBA (r, gg, b, 1.0f);
+    }
+
+    void rebuild()
+    {
+        const auto plot = plotRect();
+        const int w = plot.getWidth(), h = plot.getHeight();
+        if (w < 4 || h < 4) return;
+        if (! img.isValid() || img.getWidth() != w || img.getHeight() != h)
+            img = juce::Image (juce::Image::ARGB, w, h, true);
+
+        auto& sp = proc.getSpectrogram();
+        std::lock_guard<std::mutex> lk (proc.vizMutex);
+
+        const int cols = sp.getNumColumns(), bins = sp.getNumBins();
+        const double sr = sp.getSampleRate(), fft = (double) sp.getFftSize();
+        durationSec = cols * sp.getHopSeconds();
+
+        juce::Image::BitmapData bd (img, juce::Image::BitmapData::writeOnly);
+        if (cols <= 0 || bins <= 0 || sr <= 0.0)
+        {
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x)
+                    bd.setPixelColour (x, y, jet (0.0f));
+            return;
+        }
+
+        std::vector<int> rowBin ((size_t) h);
+        for (int y = 0; y < h; ++y)
+        {
+            const double f = 20.0 * std::pow (1000.0, 1.0 - (y + 0.5) / (double) h);
+            rowBin[(size_t) y] = juce::jlimit (0, bins - 1, (int) (f * fft / sr + 0.5));
+        }
+
+        for (int x = 0; x < w; ++x)
+        {
+            const int col = juce::jmin (cols - 1, x * cols / w);
+            for (int y = 0; y < h; ++y)
+            {
+                const float db = sp.getPixel (col, rowBin[(size_t) y]);
+                bd.setPixelColour (x, y, jet ((db + 90.0f) / 90.0f));
+            }
+        }
+    }
+};

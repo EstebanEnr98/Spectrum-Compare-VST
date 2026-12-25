@@ -475,6 +475,15 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
 
     // Add all UI components
     addAndMakeVisible (signalMeter);
+
+    // v0.42: pestanas de visualizacion y modo oscuro (preferencia guardada).
+    addAndMakeVisible (vizTabBar);
+    for (auto* c : vizPanelPtrs()) addChildComponent (*c);
+    vizTabBar.onSelect = [this] (VizTab t) { setVizTab (t); };
+    darkMode = true;  // v0.43: el modo oscuro reemplaza al claro
+    vizTabBar.setDark (darkMode);
+    for (auto* c : vizPanelPtrs()) c->setDark (darkMode);
+    applyVizTab (VizTab::spectrum);   // siempre arranca en el analizador
     setSize (1040, 780);
     setResizable (true, true);
     setResizeLimits (800, 650, 1800, 1200);
@@ -1290,6 +1299,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
 
 SpectrumEditor::~SpectrumEditor()
 {
+    processor.vizTab.store (3);   // v0.42: no seguir analizando al cerrar
     setLookAndFeel (nullptr);
 }
 
@@ -2383,7 +2393,7 @@ void SpectrumEditor::resized()
     auto all = getLocalBounds();
     const int meterHeight = (graphView ? getHeight() : getHeight() - 255)
                           - 105 - (graphView && graphMenuExpanded ? kGraphPanelHeight : 0);
-    signalMeter.setBounds (getWidth() - 82, 65, 72, meterHeight);
+    signalMeter.setBounds (getWidth() - 82, 76, 72, meterHeight);
     graphOnly.setBounds (getWidth() - 41, 5, 36, 34);
     settings.setBounds (getWidth() - 81, 5, 36, 34);
     undoButton.setBounds (5, 7, 30, 30);
@@ -2414,7 +2424,7 @@ void SpectrumEditor::resized()
         if (graphMenuExpanded)
             panelArea.removeFromBottom (kGraphPanelHeight);
 
-        graph = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (96).withTrimmedTop (65).withTrimmedBottom (38);
+        graph = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (96).withTrimmedTop (76).withTrimmedBottom (38);
         graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
         // The delta lane geometry is shared by the curve and zone-bar views.
         if (deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2))
@@ -2482,12 +2492,13 @@ void SpectrumEditor::resized()
         {
             graphMenuToggle.setBounds (getWidth() / 2 - 11, getHeight() - 22, 22, 18);
         }
+        layoutVizArea();
         return;
     }
 
     auto bottom = all.removeFromBottom (255);
     referenceSlots.setBounds (all.removeFromBottom (32).reduced (25, 2));
-    graph = all.toFloat().withTrimmedLeft (54).withTrimmedRight (96).withTrimmedTop (65).withTrimmedBottom (39);
+    graph = all.toFloat().withTrimmedLeft (54).withTrimmedRight (96).withTrimmedTop (76).withTrimmedBottom (39);
     graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
     if (deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2))
     {
@@ -2548,6 +2559,7 @@ void SpectrumEditor::resized()
     top.setBounds (r6.removeFromLeft (100).reduced (3));
     range.setBounds (r6.removeFromLeft (100).reduced (3));
     tilt.setBounds (r6.removeFromLeft (150).reduced (3));
+    layoutVizArea();
 }
 
 //==============================================================================
@@ -2712,16 +2724,16 @@ void SpectrumEditor::showGraphColourMenu()
 // Paint - Main rendering with Logic vs T-Racks aesthetics
 void SpectrumEditor::paintStaticSection (juce::Graphics& g)
 {
-    g.fillAll (Colors::bg);
+    g.fillAll (darkMode ? VizUi::darkBg() : Colors::bg);
 
     // Top bar
     auto panel = graphView ? juce::Rectangle<int>() : getLocalBounds().removeFromBottom (255);
-    juce::ColourGradient grad (juce::Colour (0xff31465b), 0, float (panel.getY()),
-                               juce::Colour (0xff283d50), 0, float (panel.getBottom()), false);
+    juce::ColourGradient grad (darkMode ? juce::Colour (0xff262626) : juce::Colour (0xff31465b), 0, float (panel.getY()),
+                               darkMode ? VizUi::darkBg() : juce::Colour (0xff283d50), 0, float (panel.getBottom()), false);
     g.setGradientFill (grad);
     g.fillRect (panel);
 
-    g.setColour (Colors::panelBg);
+    g.setColour (darkMode ? VizUi::darkTop() : Colors::panelBg);
     g.fillRect (0, 0, getWidth(), 44);
     g.setColour (juce::Colour (0xff425365));
     g.drawHorizontalLine (43, 0.0f, float (getWidth()));
@@ -2753,7 +2765,7 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
     label (presetAdapt, "Refs Reffrey");
 
     // Graph background
-    g.setColour (juce::Colour (0xff1b2631));
+    g.setColour (darkMode ? VizUi::darkBg() : juce::Colour (0xff1b2631));
     g.fillRect (graph.expanded (0, 1));
     g.setFont (12.0f);
 
@@ -2761,7 +2773,7 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
     for (float d = std::ceil (lo / 5) * 5; d <= topDb(); d += 5)
     {
         float y = yForDb (d);
-        g.setColour (d == 0 ? juce::Colour (0xff46525c) : juce::Colour (0xff303b44));
+        g.setColour (darkMode ? (d == 0 ? VizUi::grid() : VizUi::gridSoft()) : (d == 0 ? juce::Colour (0xff46525c) : juce::Colour (0xff303b44)));
         g.drawHorizontalLine (int (y), graph.getX(), graph.getRight());
         g.setColour (juce::Colour (0xff8799a7));
         g.drawText (juce::String (int (d)), 5, int (y - 7), int (graph.getX() - 14), 14, juce::Justification::right);
@@ -2842,6 +2854,16 @@ void SpectrumEditor::paint (juce::Graphics& g)
                                    juce::jmax (1, getWidth()), juce::jmax (1, getHeight()), true);
         juce::Graphics sg (staticLayer);
         paintStaticSection (sg);
+    }
+    // v0.42: en las otras pestanas solo se dibuja la barra superior (y la
+    // inferior en vista normal); el panel de la pestana cubre el area del grafico.
+    if (vizTab != VizTab::spectrum)
+    {
+        g.fillAll (darkMode ? VizUi::darkBg() : Colors::bg);
+        g.drawImage (staticLayer, 0, 0, getWidth(), 76, 0, 0, getWidth(), 76);
+        if (! graphView)
+            g.drawImage (staticLayer, 0, getHeight() - 255, getWidth(), 255, 0, getHeight() - 255, getWidth(), 255);
+        return;
     }
     g.drawImageAt (staticLayer, 0, 0);
     // Restaura el estado que la seccion estatica dejaba antes (ultimo
@@ -4088,6 +4110,8 @@ void SpectrumEditor::paint (juce::Graphics& g)
 juce::uint64 SpectrumEditor::computeStaticLayerSig()
 {
     juce::uint64 sig = 14695981039346656037ull;   // FNV-1a offset basis
+    sig = (sig ^ (darkMode ? 1ull : 0ull)) * 1099511628211ull;             // v0.42
+    sig = (sig ^ (juce::uint64) (int) vizTab) * 1099511628211ull;          // v0.42
     auto mix = [&sig] (juce::uint64 v)
     {
         for (int i = 0; i < 8; ++i)
@@ -8754,5 +8778,57 @@ void SpectrumEditor::rangeWindowClosed()
     showReferencePane (true);
 }
 
+//==============================================================================
+// v0.42: pestanas de visualizacion y modo oscuro.
+std::array<VizPanelBase*, 4> SpectrumEditor::vizPanelPtrs()
+{
+    return { &meterPanel, &phasePanel, &vuPanel, &spectroPanel };
+}
 
+void SpectrumEditor::applyVizTab (VizTab t)
+{
+    vizTab = t;
+    processor.vizTab.store ((int) t, std::memory_order_relaxed);
+    vizTabBar.setSelected (t);
 
+    // Meter=0, Phase=1, VU=2, Spectrogram=3 en el array de paneles.
+    const int panelIndex = t == VizTab::meter ? 0 : t == VizTab::phase ? 1 : t == VizTab::vu ? 2
+                         : t == VizTab::spectrogram ? 3 : -1;
+    const auto panels = vizPanelPtrs();
+    for (int i = 0; i < 4; ++i)
+        panels[(size_t) i]->setVisible (i == panelIndex);
+
+    // Controles del analizador que viven sobre el grafico: solo en su pestana.
+    const bool spectrum = t == VizTab::spectrum;
+    ab.setVisible (spectrum);
+    overlayButton.setVisible (spectrum);
+    deltaButton.setVisible (spectrum);
+    brushButton.setVisible (spectrum);
+    repaint();
+}
+
+void SpectrumEditor::setVizTab (VizTab t)
+{
+    applyVizTab (t);
+    resized();
+    repaint();
+}
+
+void SpectrumEditor::setDarkMode (bool d)
+{
+    juce::ignoreUnused (d);
+    darkMode = true;  // v0.43: solo oscuro
+    processor.setUiSetting ("vizDarkMode", true);
+    vizTabBar.setDark (d);
+    for (auto* c : vizPanelPtrs()) c->setDark (d);
+    repaint();
+}
+
+void SpectrumEditor::layoutVizArea()
+{
+    const int bottom = juce::jmax (80, int (graph.getBottom()));
+    const juce::Rectangle<int> area (8, 76, juce::jmax (1, getWidth() - 100), juce::jmax (1, bottom - 76));
+    for (auto* c : vizPanelPtrs()) c->setBounds (area);
+    const int tabW = VizTabBar::preferredWidth();
+    vizTabBar.setBounds (juce::jmax (0, (getWidth() - tabW) / 2), 46, tabW, 26);
+}

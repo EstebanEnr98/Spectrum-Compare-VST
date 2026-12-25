@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FftAnalyzer.h"
+#include <algorithm>
 #include <vector>
 
 // Scrolling spectrogram built from an internal FFT analyzer.
@@ -25,6 +26,14 @@ public:
 
     int   getNumColumns() const noexcept { return count; }
     int   getNumBins()    const noexcept { return (int) columns.empty() ? 0 : (int) columns[0].size(); }
+    double getSampleRate() const noexcept { return cfg.sampleRate; }
+    int    getFftSize()    const noexcept { return cfg.fftSize; }
+    // Segundos entre columnas consecutivas (hop = fft / overlap).
+    double getHopSeconds() const noexcept
+    {
+        return cfg.sampleRate > 0.0
+            ? double (std::max (1, cfg.fftSize / std::max (1, cfg.overlap))) / cfg.sampleRate : 0.0;
+    }
     float getPixel (int col, int bin) const;
 
 private:

@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <vector>
 #include "../third_party/libebur128/ebur128.h"
 
@@ -448,6 +449,24 @@ public:
     PhaseScope& getPhaseScope() { return phaseScope; }
     VuPpm& getVuPpm() { return vuPpm; }
     PeakMeter& getPeakMeter() { return peakMeter; }
+
+    // ---- v0.42: visualizaciones (pestanas del editor) ----
+    // El editor escribe vizTab/vizPpm; el audio publica los atomicos o, para
+    // phase y espectrograma, llena vizPoints / Spectrogram bajo vizMutex.
+    std::atomic<int>   vizTab { 3 };      // 0 meter, 1 phase, 2 vu, 3 spectrum, 4 spectrogram
+    std::atomic<bool>  vizPpm { false };  // VU (false) / PPM (true)
+    std::atomic<float> vizPeakL { -100.0f }, vizPeakR { -100.0f };
+    std::atomic<float> vizRmsDb { -100.0f }, vizCorr { 0.0f };
+    std::atomic<float> vizVu[8] { { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f },
+                                  { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f } };
+    std::mutex vizMutex;
+    std::vector<PhaseScope::Point> vizPoints;
+    // v0.43: DR aproximado (bloques de 3 s; media del 20 % mas fuerte menos media total).
+    // Solo lo toca el hilo de audio.
+    std::atomic<float> vizDrDb { -100.0f };
+    std::vector<float> drBlocks;
+    double drBlockAcc = 0.0;
+    int drBlockN = 0;
     juce::AudioProcessorValueTreeState& getApvts() { return apvts; }
 
 private:

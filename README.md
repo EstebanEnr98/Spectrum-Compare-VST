@@ -34,6 +34,16 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
 
 ## Historial
 
+- **0.43 (2026-12-25)** - Pestanas de visualizacion en la fila superior (de izq. a der.):
+  **Meter** (barras L/R con PEAK, RMS, LUFS I y DR; barra de LUFS momentaneo),
+  **Phase Scope** (rombo mid/side, correlacion y balance L-R), **VU Meter**
+  (VU/PPM de L, R, M, S con referencia -18 dBFS), **Spectrum Analyzer** (por defecto)
+  y **Spectrogram**. El modo oscuro (fondo negro #000000, rejilla gris) reemplaza
+  al claro; ya no hay boton de cambio.
+  - DR: aproximado. Bloques de 3 s de potencia (L+R)/2; DR = media dB del 20 % de
+    bloques mas fuertes menos media dB de todos. Se acumula desde que se carga el
+    plugin (se reinicia al preparar audio). Sin verificar contra una referencia EBU/PLR.
+  - Los medidores nuevos solo leen la entrada; el A/B del harness no cambio.
 - **0.42 (2026-12-25)** — La fila de MATCH (general, tono, loud, ancho, din) solo
   aparece cuando el boton **Delta** esta activado; con Delta apagado el grafico
   queda limpio.

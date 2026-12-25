@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <cmath>
+#include <algorithm>
 #include <vector>
 
 //==============================================================================
@@ -194,11 +195,32 @@ void SpectrumProcessor::rebuildResampleTable (double srIn, double srOut)
     }
 }
 
+// v0.43: DR aproximado. drBlocks = potencia media (L+R)/2 de cada bloque de 3 s.
+static float drFromBlocks (const std::vector<float>& blocks)
+{
+    if (blocks.size() < 5) return -100.0f;
+    double total = 0.0;
+    for (float b : blocks) total += b;
+    const double meanAll = total / (double) blocks.size();
+    if (meanAll < 1.0e-12) return -100.0f;                  // silencio
+    auto v = blocks;
+    std::sort (v.begin(), v.end(), std::greater<float>());
+    const size_t n = juce::jmax ((size_t) 1, (size_t) std::ceil (0.2 * (double) v.size()));
+    double top = 0.0;
+    for (size_t i = 0; i < n; ++i) top += v[i];
+    const double topMean = top / (double) n;
+    return (float) (10.0 * std::log10 (topMean + 1.0e-20) - 10.0 * std::log10 (meanAll));
+}
+
 void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
 {
     juce::ignoreUnused (samplesPerBlock);
     const double currentSampleRate = sr > 0.0 ? sr : 44100.0;
     sampleRate.store (currentSampleRate);
+    drBlocks.clear();
+    drBlockAcc = 0.0;
+    drBlockN = 0;
+    vizDrDb.store (-100.0f, std::memory_order_relaxed);
 
     fifo.reset();
     quietInputSamples.store (0, std::memory_order_relaxed);
@@ -296,6 +318,69 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const int numCh = buffer.getNumChannels();
     const float* l = numCh > 0 ? buffer.getReadPointer (0) : nullptr;
     const float* r = numCh > 1 ? buffer.getReadPointer (1) : l;
+
+    // ---- v0.43: DR aproximado (siempre activo, solo hilo de audio) ----
+    if (l != nullptr && r != nullptr)
+    {
+        const int blockLen = juce::jmax (1, (int) (getCurrentSampleRate() * 3.0));
+        for (int i = 0; i < numSamples; ++i)
+        {
+            drBlockAcc += 0.5 * ((double) l[i] * l[i] + (double) r[i] * r[i]);
+            if (++drBlockN >= blockLen)
+            {
+                drBlocks.push_back ((float) (drBlockAcc / (double) drBlockN));
+                if (drBlocks.size() > 1200)            // ~1 h de ventana
+                    drBlocks.erase (drBlocks.begin());
+                vizDrDb.store (drFromBlocks (drBlocks), std::memory_order_relaxed);
+                drBlockAcc = 0.0;
+                drBlockN = 0;
+            }
+        }
+    }
+
+    // ---- v0.42: pestanas de visualizacion (solo lectura de la entrada) ----
+    // Corre solo el medidor de la pestana activa. Phase y espectrograma usan
+    // try_lock: si la UI esta copiando, este bloque se salta sin bloquear audio.
+    if (l != nullptr)
+    {
+        const int viewTab = vizTab.load (std::memory_order_relaxed);
+        if (viewTab == 0)
+        {
+            peakMeter.process (l, r, numSamples);
+            dr.process (l, r, numSamples);
+            const auto pm = peakMeter.getResult();
+            vizPeakL.store (pm.peakL, std::memory_order_relaxed);
+            vizPeakR.store (pm.peakR, std::memory_order_relaxed);
+            vizRmsDb.store (dr.getResult().rmsLdb, std::memory_order_relaxed);
+        }
+        else if (viewTab == 1)
+        {
+            phaseScope.process (l, r, numSamples);
+            vizCorr.store (phaseScope.getCorrelation(), std::memory_order_relaxed);
+            if (vizMutex.try_lock())
+            {
+                vizPoints.assign (phaseScope.getPoints().begin(), phaseScope.getPoints().end());
+                vizMutex.unlock();
+            }
+        }
+        else if (viewTab == 2)
+        {
+            vuPpm.setMode (vizPpm.load (std::memory_order_relaxed));
+            vuPpm.process (l, r, numSamples);
+            const auto v = vuPpm.getResult();
+            const float vals[8] = { v.vuL, v.vuR, v.vuM, v.vuS, v.ppmL, v.ppmR, v.ppmM, v.ppmS };
+            for (int k = 0; k < 8; ++k)
+                vizVu[k].store (vals[k], std::memory_order_relaxed);
+        }
+        else if (viewTab == 4)
+        {
+            if (vizMutex.try_lock())
+            {
+                spectrogram.process (l, r, numSamples);
+                vizMutex.unlock();
+            }
+        }
+    }
 
     // ---- Metering (audio thread) -----------------------------------------
     // Peak/RMS/width accumulators: folded into the reference mix loop below so

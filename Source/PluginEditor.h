@@ -9,6 +9,7 @@
 #include "ReferencePanel.h"
 #include "MeterBallistics.h"
 #include "Parameters.h"
+#include "VizPanels.h"
 
 //==============================================================================
 // JUCE 8 treats plain const char* literals as ASCII. Spanish text needs an
@@ -688,7 +689,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.42";
+    static constexpr const char* kReleaseVersion = "0.43";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 182;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -953,6 +954,20 @@ public:
 
     // UI Components (UltimateReference style)
     SignalMeter signalMeter { processor };
+
+    // v0.42: pestanas de visualizacion (Meter / Phase / VU / Spectrum / Spectrogram) y modo oscuro.
+    VizTab vizTab = VizTab::spectrum;
+    bool darkMode = false;
+    VizTabBar vizTabBar;
+    MeterPanel meterPanel { processor };
+    PhasePanel phasePanel { processor };
+    VuPanel vuPanel { processor };
+    SpectrogramPanel spectroPanel { processor };
+    std::array<VizPanelBase*, 4> vizPanelPtrs();
+    void applyVizTab (VizTab t);
+    void setVizTab (VizTab t);
+    void setDarkMode (bool d);
+    void layoutVizArea();
 
     // MeteringClone's recovered fractional-octave filter bank. This is the
     // actual bar-measurement engine: 20 kHz-anchored grid, prewarped 4th-order
