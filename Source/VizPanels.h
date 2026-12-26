@@ -570,6 +570,17 @@ public:
         g.drawRect (x0, y0, w, h, 1.0f);
         g.setColour (VizUi::dim());
         g.drawText ("Seconds", juce::Rectangle<float> (x0, y0 + h + 4.0f, w, 14.0f), juce::Justification::centred, false);
+
+        // DEBUG: contadores del espectrograma (bloques descartados por lock).
+        {
+            const unsigned sk = proc.specSkipBlocks.load (std::memory_order_relaxed);
+            const unsigned pa = proc.specPassBlocks.load (std::memory_order_relaxed);
+            g.setColour (juce::Colours::yellow);
+            g.drawText (juce::String::formatted ("DEBUG bloques descartados %u / %u | duracion %.1f s",
+                                                 sk, sk + pa, durationSec),
+                        juce::Rectangle<float> (x0 + 6.0f, y0 + 4.0f, w - 12.0f, 14.0f),
+                        juce::Justification::left, false);
+        }
     }
 
 private:

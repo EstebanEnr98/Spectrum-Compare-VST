@@ -460,6 +460,9 @@ public:
     std::atomic<float> vizVu[8] { { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f },
                                   { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f } };
     std::mutex vizMutex;
+    // DEBUG espectrograma: bloques descartados por try_lock y bloques aceptados.
+    std::atomic<unsigned> specSkipBlocks { 0 };
+    std::atomic<unsigned> specPassBlocks { 0 };
     std::vector<PhaseScope::Point> vizPoints;
     // v0.43: DR14 (bloques de 3 s por canal; RMS del 20 % mas fuerte; pico = 2do pico).
     // Solo lo toca el hilo de audio.

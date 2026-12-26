@@ -401,6 +401,11 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             {
                 spectrogram.process (l, r, numSamples);
                 vizMutex.unlock();
+                specPassBlocks.fetch_add (1, std::memory_order_relaxed);
+            }
+            else
+            {
+                specSkipBlocks.fetch_add (1, std::memory_order_relaxed);
             }
         }
     }
