@@ -280,14 +280,14 @@ int ReferenceSlotBar::slotAt (juce::Point<int> p) const
 void ReferenceSlotBar::paint (juce::Graphics& g)
 {
     auto b = getLocalBounds().toFloat();
-    g.setColour (juce::Colour (0xff1a2833));
+    g.setColour (juce::Colour (0xff1f1f1f));
     g.fillRoundedRectangle (b.reduced (1.0f), 5.0f);
     g.setColour (juce::Colour (0xff3a3a3a));
     g.drawRoundedRectangle (b.reduced (1.0f), 5.0f, 1.0f);
 
     // Arrow handle: up when the pane is closed, down when it is open.
     auto a = arrowBounds().toFloat().reduced (6.0f, 7.0f);
-    g.setColour (hoverArrow ? juce::Colour (0xffeea63a) : juce::Colour (0xff9fb6c6));
+    g.setColour (hoverArrow ? juce::Colour (0xffeea63a) : juce::Colour (0xff9a9a9a));
     juce::Path arrow;
     const float cx = a.getCentreX(), cy = a.getCentreY();
     if (paneOpen)
@@ -309,26 +309,26 @@ void ReferenceSlotBar::paint (juce::Graphics& g)
         const bool loaded = name.isNotEmpty();
         const bool isActive = loaded && i == activeIndex;
 
-        auto fill = loaded ? juce::Colour (0xff243848) : juce::Colour (0xff1d2b36);
+        auto fill = loaded ? juce::Colour (0xff2b2b2b) : juce::Colour (0xff222222);
         if (isActive) fill = juce::Colour (0xff3a3020);
         if (hoverSlot == i) fill = fill.brighter (0.18f);
 
         g.setColour (fill);
         g.fillRoundedRectangle (r, 4.0f);
         g.setColour (isActive ? juce::Colour (0xffeea63a)
-                              : (loaded ? juce::Colour (0xff4a6478) : juce::Colour (0xff30434f)));
+                              : (loaded ? juce::Colour (0xff4d4d4d) : juce::Colour (0xff3a3a3a)));
         g.drawRoundedRectangle (r, 4.0f, isActive ? 1.6f : 1.0f);
 
         auto text = r.reduced (6.0f, 1.0f);
         g.setFont (juce::Font (juce::FontOptions (9.5f)));
-        g.setColour (isActive ? juce::Colour (0xffeea63a) : juce::Colour (0xff7f97a8));
+        g.setColour (isActive ? juce::Colour (0xffeea63a) : juce::Colour (0xff8a8a8a));
         g.drawText (juce::String (i + 1),
                     text.removeFromLeft (11.0f).toNearestInt(),
                     juce::Justification::centredLeft, false);
 
         g.setFont (juce::Font (juce::FontOptions (10.5f, isActive ? juce::Font::bold
                                                                   : juce::Font::plain)));
-        g.setColour (loaded ? juce::Colour (0xffd7e7ef) : juce::Colour (0xff6f8797));
+        g.setColour (loaded ? juce::Colour (0xffe0e0e0) : juce::Colour (0xff7a7a7a));
         g.drawText (loaded ? name : juce::String (juce::CharPointer_UTF8 ("Vac\xc3\xado")),
                     text.toNearestInt(), juce::Justification::centredLeft, true);
 
@@ -866,7 +866,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     graphMenuToggle.setTooltip (scUtf8 ("Mostrar u ocultar Barras, Suavizado y referencias"));
     graphMenuToggle.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1a2833));
     graphMenuToggle.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2a3d4c));
-    graphMenuToggle.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff9fb6c6));
+    graphMenuToggle.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff9a9a9a));
     graphMenuToggle.setColour (juce::TextButton::textColourOnId, juce::Colour (0xffeea63a));
     graphMenuToggle.onClick = [this]
     {

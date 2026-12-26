@@ -629,16 +629,20 @@ public:
     void paint (juce::Graphics& g) override
     {
         auto b = getLocalBounds().toFloat();
-        g.setColour (juce::Colour (0xff202f3d));
+        // Paleta gris/negra: fondo, textos y segmentos apagados.
+        // Rojo solo cuando el pico pasa de 0 dBFS.
+        const bool over = peakDb > 0.0f;
+        const juce::Colour overRed (0xffd23a3a);
+        g.setColour (juce::Colour (0xff222222));
         g.fillRoundedRectangle (b, 8);
-        g.setColour (juce::Colour (0xffaabac7));
+        g.setColour (juce::Colour (0xff9a9a9a));
         g.setFont (10.0f);
         g.drawText (showTruePeak ? "TRUE PEAK" : "PEAK", 0, 8, getWidth(), 14, juce::Justification::centred);
         g.setFont (15.0f);
-        g.setColour (juce::Colours::white);
+        g.setColour (over ? overRed : juce::Colours::white);
         g.drawText (peakDb <= -119.0f ? "--" : juce::String (peakDb, 1), 0, 23, getWidth(), 20, juce::Justification::centred);
         g.setFont (10.0f);
-        g.setColour (juce::Colour (0xffaabac7));
+        g.setColour (juce::Colour (0xff9a9a9a));
         g.drawText (showRms ? "RMS" : (showShortTerm ? "LUFS S" : "LUFS M"), 0, getHeight() - 19, getWidth(), 16, juce::Justification::centred);
         g.setFont (15.0f);
         g.setColour (juce::Colours::white);
@@ -650,11 +654,13 @@ public:
         for (int i = 0; i < steps; ++i)
         {
             float y = bottom - (i + 1) * 6.0f;
-            g.setColour ((i + 1) <= norm * steps ? juce::Colour (0xff467fc3) : juce::Colour (0xff344758));
+            // Segmentos encendidos en rojo si el pico pasa de 0 dBFS.
+            const bool lit = (i + 1) <= norm * steps;
+            g.setColour (lit ? (over ? overRed : juce::Colour (0xff467fc3)) : juce::Colour (0xff3a3a3a));
             g.fillRoundedRectangle (11, y, float (getWidth() - 22), 3.5f, 1.5f);
         }
         float py = bottom - h * juce::jlimit (0.0f, 1.0f, (peakDb + 48.0f) / 48.0f);
-        g.setColour (juce::Colour (0xff91bbfb));
+        g.setColour (over ? overRed : juce::Colour (0xffd0d0d0));
         g.fillRoundedRectangle (10, py, float (getWidth() - 20), 3, 1.5f);
     }
 
