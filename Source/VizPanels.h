@@ -573,11 +573,10 @@ public:
 
         // DEBUG: contadores del espectrograma (bloques descartados por lock).
         {
-            const unsigned sk = proc.specSkipBlocks.load (std::memory_order_relaxed);
-            const unsigned pa = proc.specPassBlocks.load (std::memory_order_relaxed);
+            const unsigned ov = proc.specOverflow.load (std::memory_order_relaxed);
             g.setColour (juce::Colours::yellow);
-            g.drawText (juce::String::formatted ("DEBUG bloques descartados %u / %u | duracion %.1f s",
-                                                 sk, sk + pa, durationSec),
+            g.drawText (juce::String::formatted ("DEBUG muestras perdidas %u | duracion %.1f s",
+                                                 ov, durationSec),
                         juce::Rectangle<float> (x0 + 6.0f, y0 + 4.0f, w - 12.0f, 14.0f),
                         juce::Justification::left, false);
         }
@@ -610,8 +609,7 @@ private:
         if (! img.isValid() || img.getWidth() != w || img.getHeight() != h)
             img = juce::Image (juce::Image::ARGB, w, h, true);
 
-        auto& sp = proc.getSpectrogram();
-        std::lock_guard<std::mutex> lk (proc.vizMutex);
+        auto& sp = proc.getSpectrogram();   // solo hilo de UI (v0.44)
 
         const int cols = sp.getNumColumns(), bins = sp.getNumBins();
         const double sr = sp.getSampleRate(), fft = (double) sp.getFftSize();

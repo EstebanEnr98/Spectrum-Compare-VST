@@ -132,7 +132,7 @@ void SpectrumProcessor::releaseResources()
 {
     // Clean up any resources allocated in prepareToPlay
     analyzer.reset();
-    spectrogram.clear();
+    specClearPending.store (true);
     loudness.reset();
     dr.reset();
     phaseScope.reset();
@@ -291,7 +291,7 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
 
     // Prepare all DSP objects
     analyzer.prepare (currentSampleRate);
-    spectrogram.prepare (currentSampleRate);
+    specClearPending.store (true);
     loudness.prepare (currentSampleRate);
     dr.prepare (currentSampleRate);
     phaseScope.prepare (currentSampleRate);
@@ -395,20 +395,11 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             for (int k = 0; k < 8; ++k)
                 vizVu[k].store (vals[k], std::memory_order_relaxed);
         }
-        else if (viewTab == 4)
-        {
-            if (vizMutex.try_lock())
-            {
-                spectrogram.process (l, r, numSamples);
-                vizMutex.unlock();
-                specPassBlocks.fetch_add (1, std::memory_order_relaxed);
-            }
-            else
-            {
-                specSkipBlocks.fetch_add (1, std::memory_order_relaxed);
-            }
-        }
     }
+
+    // Espectrograma: copia sin lock aunque su pestaña no sea visible.
+    if (l != nullptr)
+        pushSpectrogramInput (l, r != nullptr ? r : l, numSamples);
 
     // ---- Metering (audio thread) -----------------------------------------
     // Peak/RMS/width accumulators: folded into the reference mix loop below so
@@ -1185,7 +1176,6 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     static const float peakScales[] = { 0.5f, 0.75f, 1.0f, 1.5f, 2.0f };
     peakMeter.setScale (peakScales[juce::jlimit (0, 4, choice (ParamIDs::peakMeterScale))]);
 
-    spectrogram.setHold (flag (ParamIDs::spectrogramHold));
     // The editor's RTA bank (rtaLive) runs on the UI timer from popFFT, so the
     // processor copy is no longer advanced on the audio thread.
 
@@ -3397,13 +3387,6 @@ void SpectrumProcessor::syncAnalyzerConfig (double sr, bool forceRebuild)
         c.storePeak   = storePeak;
         analyzer.configure (c);
 
-        Spectrogram::Config sc;
-        sc.sampleRate  = sr;
-        sc.fftSize     = fftSize;
-        sc.windowType  = c.windowType;
-        sc.overlap     = c.overlap;
-        sc.channelMode = c.channelMode;
-        spectrogram.configure (sc);
 
         snap.fftSize    = fftSize;
         snap.fftWindow  = windowIdx;
@@ -3428,5 +3411,109 @@ void SpectrumProcessor::syncAnalyzerConfig (double sr, bool forceRebuild)
         snap.averaging = averaging;
         snap.aRelease  = aRelease;
         snap.storePeak = storePeak;
+    }
+}
+
+//==============================================================================
+// Espectrograma (v0.44)
+
+void SpectrumProcessor::pushSpectrogramInput (const float* l, const float* r, int n)
+{
+    if (n <= 0)
+        return;
+
+    int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
+    specFifo.prepareToWrite (n, s1, n1, s2, n2);
+    const int k = n1 + n2;
+    if (k < n)
+        specOverflow.fetch_add ((unsigned) (n - k), std::memory_order_relaxed);
+
+    for (int i = 0; i < n1; ++i)
+    {
+        specFifoL[(size_t) (s1 + i)] = l[i];
+        specFifoR[(size_t) (s1 + i)] = r[i];
+    }
+    for (int i = 0; i < n2; ++i)
+    {
+        specFifoL[(size_t) (s2 + i)] = l[n1 + i];
+        specFifoR[(size_t) (s2 + i)] = r[n1 + i];
+    }
+    specFifo.finishedWrite (k);
+}
+
+void SpectrumProcessor::drainSpectrogram()
+{
+    const double sr = sampleRate.load();
+    if (sr <= 0.0)
+        return;
+
+    int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
+
+    if (specClearPending.exchange (false))
+    {
+        // Vacia lo acumulado (solo el consumidor toca la FIFO) y borra la historia.
+        const int pending = specFifo.getNumReady();
+        specFifo.prepareToRead (pending, s1, n1, s2, n2);
+        specFifo.finishedRead (n1 + n2);
+        spectrogram.clear();
+    }
+
+    // Configuracion del espectrograma: sus propios ajustes (no los del Analyzer).
+    const int fftSize = 2048 << juce::jlimit (0, 4, choice (ParamIDs::spectrogramFFTSize));
+    Spectrogram::Config c;
+    c.sampleRate  = sr;
+    c.fftSize     = fftSize;
+    c.windowType  = juce::jlimit (0, 4, choice (ParamIDs::spectrogramFFTWindow));
+    c.overlap     = 2 << juce::jlimit (0, 3, choice (ParamIDs::spectrogramFFTOverlap));
+    c.channelMode = juce::jlimit (0, 2, choice (ParamIDs::spectrogramChannelMode));
+    // Historia de hasta ~85 s, con tope de memoria (32 MB de columnas).
+    c.maxColumns  = juce::jlimit (128, 2000, (32 * 1024 * 1024) / ((fftSize / 2) * (int) sizeof (float)));
+
+    const bool changed = ! specHaveCfg
+                      || c.sampleRate  != specCfg.sampleRate
+                      || c.fftSize     != specCfg.fftSize
+                      || c.windowType  != specCfg.windowType
+                      || c.overlap     != specCfg.overlap
+                      || c.channelMode != specCfg.channelMode
+                      || c.maxColumns  != specCfg.maxColumns;
+    if (changed)
+    {
+        spectrogram.configure (c);
+        spectrogram.clear();
+        specCfg = c;
+        specHaveCfg = true;
+    }
+    spectrogram.setHold (flag (ParamIDs::spectrogramHold));
+
+    const int avail = specFifo.getNumReady();
+    if (avail <= 0)
+        return;
+
+    specFifo.prepareToRead (avail, s1, n1, s2, n2);
+    if ((int) specScratchL.size() < specFifoSize)
+    {
+        specScratchL.assign ((size_t) specFifoSize, 0.0f);
+        specScratchR.assign ((size_t) specFifoSize, 0.0f);
+    }
+
+    int idx = 0;
+    for (int i = 0; i < n1; ++i, ++idx)
+    {
+        specScratchL[(size_t) idx] = specFifoL[(size_t) (s1 + i)];
+        specScratchR[(size_t) idx] = specFifoR[(size_t) (s1 + i)];
+    }
+    for (int i = 0; i < n2; ++i, ++idx)
+    {
+        specScratchL[(size_t) idx] = specFifoL[(size_t) (s2 + i)];
+        specScratchR[(size_t) idx] = specFifoR[(size_t) (s2 + i)];
+    }
+    specFifo.finishedRead (n1 + n2);
+
+    // Trozos de exactamente 'hop' muestras: cada trozo produce una columna.
+    const int hop = std::max (1, c.fftSize / c.overlap);
+    for (int pos = 0; pos < idx; pos += hop)
+    {
+        const int len = std::min (hop, idx - pos);
+        spectrogram.process (specScratchL.data() + pos, specScratchR.data() + pos, len);
     }
 }

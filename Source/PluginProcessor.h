@@ -444,6 +444,8 @@ public:
     FftAnalyzer& getAnalyzer() { return analyzer; }
     RtaBank& getRta() { return rta; }
     Spectrogram& getSpectrogram() { return spectrogram; }
+    // Hilo de UI: aplica la configuracion del espectrograma y procesa la FIFO.
+    void drainSpectrogram();
     Loudness& getLoudness() { return loudness; }
     DynamicRange& getDynamicRange() { return dr; }
     PhaseScope& getPhaseScope() { return phaseScope; }
@@ -460,9 +462,17 @@ public:
     std::atomic<float> vizVu[8] { { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f },
                                   { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f } };
     std::mutex vizMutex;
-    // DEBUG espectrograma: bloques descartados por try_lock y bloques aceptados.
-    std::atomic<unsigned> specSkipBlocks { 0 };
-    std::atomic<unsigned> specPassBlocks { 0 };
+    // Espectrograma (v0.44): el audio solo copia muestras a esta FIFO, sin lock.
+    // El hilo de UI (drainSpectrogram) las procesa y dibuja. Asi no se pierde audio.
+    static constexpr int specFifoSize = 1 << 17;
+    juce::AbstractFifo specFifo { specFifoSize };
+    std::array<float, specFifoSize> specFifoL {}, specFifoR {};
+    std::vector<float> specScratchL, specScratchR;   // solo hilo de UI
+    std::atomic<unsigned> specOverflow { 0 };         // muestras que no cupieron en la FIFO
+    std::atomic<bool>     specClearPending { false };
+    Spectrogram::Config   specCfg {};                 // solo hilo de UI
+    bool                  specHaveCfg = false;        // solo hilo de UI
+    void pushSpectrogramInput (const float* l, const float* r, int n);
     std::vector<PhaseScope::Point> vizPoints;
     // v0.43: DR14 (bloques de 3 s por canal; RMS del 20 % mas fuerte; pico = 2do pico).
     // Solo lo toca el hilo de audio.
