@@ -639,7 +639,7 @@ public:
         g.setFont (10.0f);
         g.drawText (showTruePeak ? "TRUE PEAK" : "PEAK", 0, 8, getWidth(), 14, juce::Justification::centred);
         g.setFont (15.0f);
-        g.setColour (over ? overRed : juce::Colours::white);
+        g.setColour (juce::Colour (0xffeea63a));
         g.drawText (peakDb <= -119.0f ? "--" : juce::String (peakDb, 1), 0, 23, getWidth(), 20, juce::Justification::centred);
         g.setFont (10.0f);
         g.setColour (juce::Colour (0xff9a9a9a));
@@ -648,20 +648,30 @@ public:
         g.setColour (juce::Colours::white);
         g.drawText (levelDb <= -119.0f ? "--" : juce::String (levelDb, 1), 0, getHeight() - 39, getWidth(), 20, juce::Justification::centred);
 
-        float top = 49.0f, bottom = float (getHeight() - 44), h = bottom - top;
-        int steps = int (h / 6);
-        float norm = juce::jlimit (0.0f, 1.0f, (livePeakDb + 48.0f) / 48.0f);
-        for (int i = 0; i < steps; ++i)
+        // Barra continua con los tonos de la referencia: azul intenso de 0 a -12 dB,
+        // cian debajo, y punta roja en la parte superior si el pico pasa de 0 dBFS.
+        const float top = 49.0f, bottom = float (getHeight() - 44), h = bottom - top;
+        const float x0 = 11.0f, w = float (getWidth() - 22);
+        auto yOfS = [top, bottom, h] (float db) { return bottom - h * juce::jlimit (0.0f, 1.0f, (db + 48.0f) / 48.0f); };
+        const float yLevel = yOfS (livePeakDb);
+        const float yZone  = yOfS (-12.0f);
+
+        g.setColour (juce::Colour (0xff3a3a3a));
+        g.fillRoundedRectangle (x0, top, w, h, 1.5f);
+        g.setColour (juce::Colour (0xff299cd3));
+        g.fillRect (x0, yLevel, w, bottom - yLevel);
+        if (yZone > yLevel)
         {
-            float y = bottom - (i + 1) * 6.0f;
-            // Segmentos encendidos en rojo si el pico pasa de 0 dBFS.
-            const bool lit = (i + 1) <= norm * steps;
-            g.setColour (lit ? (over ? overRed : juce::Colour (0xff467fc3)) : juce::Colour (0xff3a3a3a));
-            g.fillRoundedRectangle (11, y, float (getWidth() - 22), 3.5f, 1.5f);
+            juce::ColourGradient zone (juce::Colour (0xff0166fd), x0, top,
+                                       juce::Colour (0xff006fba), x0, yZone, false);
+            g.setGradientFill (zone);
+            g.fillRect (x0, yLevel, w, yZone - yLevel);
         }
-        float py = bottom - h * juce::jlimit (0.0f, 1.0f, (peakDb + 48.0f) / 48.0f);
-        g.setColour (over ? overRed : juce::Colour (0xffd0d0d0));
-        g.fillRoundedRectangle (10, py, float (getWidth() - 20), 3, 1.5f);
+        if (over)
+        {
+            g.setColour (overRed);
+            g.fillRect (x0, top, w, 4.0f);
+        }
     }
 
 private:
