@@ -672,24 +672,37 @@ public:
         auto yOfS = [top, bottom, h] (float db) { return bottom - h * juce::jlimit (0.0f, 1.0f, (db + 48.0f) / 48.0f); };
         const float yZone = yOfS (-12.0f);
 
+        // Opcion B (segmentado): segmentos de 4 px cada 6 px. Azul de 0 a -12 dB,
+        // cian debajo, apagados en gris; el segmento superior se pinta en rojo si
+        // ese canal retiene un pico por encima de 0 dBFS.
+        const juce::Colour segBlue (0xff0166fd), segBlueLow (0xff006fba), segCyan (0xff299cd3), segOff (0xff2c2c2c);
+        auto dbAtY = [top, bottom, h] (float y) { return (bottom - y) / h * 48.0f - 48.0f; };
         auto drawBar = [&] (float x, float barDb, float heldDb)
         {
             const float yLevel = yOfS (barDb);
-            g.setColour (juce::Colour (0xff3a3a3a));
-            g.fillRoundedRectangle (x, top, bw, h, 1.5f);
-            g.setColour (juce::Colour (0xff299cd3));
-            g.fillRect (x, yLevel, bw, bottom - yLevel);
-            if (yZone > yLevel)
+            const int steps = juce::jmax (1, int (h / 6.0f));
+            for (int i = 0; i < steps; ++i)
             {
-                juce::ColourGradient zone (juce::Colour (0xff0166fd), x, top,
-                                           juce::Colour (0xff006fba), x, yZone, false);
-                g.setGradientFill (zone);
-                g.fillRect (x, yLevel, bw, yZone - yLevel);
-            }
-            if (heldDb > 0.0f)
-            {
-                g.setColour (overRed);
-                g.fillRect (x, top, bw, 4.0f);
+                const float yb  = bottom - (float) i * 6.0f;  // base del segmento
+                const float yt  = yb - 4.0f;                    // parte superior
+                const float mid = yb - 2.0f;
+                const float db  = dbAtY (mid);
+                if (heldDb > 0.0f && yt <= top + 4.0f)
+                {
+                    g.setColour (overRed);
+                }
+                else if (mid >= yLevel)
+                {
+                    if (db >= -12.0f)
+                        g.setColour (segBlue.interpolatedWith (segBlueLow, juce::jlimit (0.0f, 1.0f, -db / 12.0f)));
+                    else
+                        g.setColour (segCyan);
+                }
+                else
+                {
+                    g.setColour (segOff);
+                }
+                g.fillRect (x, yt, bw, 4.0f);
             }
         };
         drawBar (x0, barL, heldL);
