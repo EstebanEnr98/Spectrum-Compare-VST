@@ -1,4 +1,5 @@
 #include "SettingsPanel.h"
+#include "WheelComboBox.h"
 
 #include "Parameters.h"
 
@@ -184,7 +185,7 @@ void MeteringSettingsPanel::build()
 
         if (auto* ch = dynamic_cast<juce::AudioParameterChoice*> (p))
         {
-            auto* box = new juce::ComboBox();
+            auto* box = new WheelComboBox();
             box->addItemList (ch->getAllValueStrings(), 1);
             box->setColour (juce::ComboBox::backgroundColourId, kPanel);
             box->setColour (juce::ComboBox::outlineColourId,    kGrid);
@@ -276,7 +277,7 @@ void MeteringSettingsPanel::build()
                                                 const juce::StringArray& items, int g)
     {
         addCustomLabel (text, g);
-        auto* box = new juce::ComboBox();
+        auto* box = new WheelComboBox();
         box->addItemList (items, 1);
         box->setColour (juce::ComboBox::backgroundColourId, kPanel);
         box->setColour (juce::ComboBox::outlineColourId,    kGrid);

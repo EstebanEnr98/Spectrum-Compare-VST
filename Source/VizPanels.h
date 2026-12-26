@@ -20,9 +20,9 @@ namespace VizUi
     inline juce::Colour grid()         { return juce::Colour (0xff4d4d4d); }
     inline juce::Colour gridSoft()     { return juce::Colour (0xff484848); }
     // Modo claro: colores actuales del grafico.
-    inline juce::Colour lightBg()      { return juce::Colour (0xff1b2631); }
-    inline juce::Colour lightGrid()    { return juce::Colour (0xff46525c); }
-    inline juce::Colour lightGridSoft(){ return juce::Colour (0xff303b44); }
+    inline juce::Colour lightBg()      { return juce::Colour (0xff1f1e1e); }
+    inline juce::Colour lightGrid()    { return juce::Colour (0xff4d4d4d); }
+    inline juce::Colour lightGridSoft(){ return juce::Colour (0xff3a3a3a); }
     inline juce::Colour text()         { return juce::Colour (0xffc2ccd2); }
     inline juce::Colour dim()          { return juce::Colour (0xff8a959c); }
     inline juce::Colour accent()       { return juce::Colour (0xffeea63a); }
@@ -277,12 +277,25 @@ public:
         // Barras L y R
         const float barX[2] = { (float) bars.getX() + 6.0f, (float) bars.getX() + 34.0f };
         const float pk[2] = { pkL, pkR };
+        const juce::Colour overRed (0xffd23a3a);
         for (int k = 0; k < 2; ++k)
         {
+            const bool over = pk[k] > 0.0f;   // pico por encima de 0 dBFS
             g.setColour (gridSoft());
             g.fillRect (barX[k], top, 22.0f, bot - top);
-            g.setColour (pk[k] >= -0.1f ? juce::Colour (0xffd23a3a) : VizUi::blue());
+            g.setColour (over ? overRed : VizUi::blue());
             g.fillRect (barX[k], yOf (pk[k]), 22.0f, bot - yOf (pk[k]));
+
+            // Lectura del pico encima de cada barra; fondo rojo si pasa de 0 dBFS.
+            const juce::Rectangle<float> tag (barX[k] - 3.0f, (float) bars.getY() + 2.0f, 28.0f, 16.0f);
+            if (over)
+            {
+                g.setColour (overRed);
+                g.fillRoundedRectangle (tag, 3.0f);
+            }
+            g.setColour (over ? juce::Colours::white : VizUi::accent());
+            g.setFont (10.0f);
+            g.drawText (VizUi::fmt (pk[k]), tag, juce::Justification::centred, false);
         }
         g.setColour (VizUi::text());
         g.drawText ("L", juce::Rectangle<float> (barX[0], bot + 4.0f, 22.0f, 14.0f), juce::Justification::centred, false);
@@ -297,7 +310,7 @@ public:
         for (int i = 0; i < 4; ++i)
         {
             const juce::Rectangle<float> box ((float) boxes.getCentreX() - 65.0f, y0 + (float) i * (boxH + gap), 130.0f, boxH);
-            g.setColour (dark ? juce::Colour (0xff2a2a2a) : juce::Colour (0xff243444));
+            g.setColour (dark ? juce::Colour (0xff2a2a2a) : juce::Colour (0xff2a2a2a));
             g.fillRoundedRectangle (box, 4.0f);
             g.setColour (VizUi::dim());
             g.setFont (10.0f);
@@ -430,9 +443,9 @@ public:
         // Selector VU / PPM
         const juce::Rectangle<float> chipVU (8.0f, 6.0f, 50.0f, 22.0f), chipPPM (62.0f, 6.0f, 50.0f, 22.0f);
         g.setFont (12.0f);
-        g.setColour (!ppm ? juce::Colour (0xff4b3b1f) : juce::Colour (0xff222a30));
+        g.setColour (!ppm ? juce::Colour (0xff4b3b1f) : juce::Colour (0xff222222));
         g.fillRoundedRectangle (chipVU, 4.0f);
-        g.setColour (ppm ? juce::Colour (0xff4b3b1f) : juce::Colour (0xff222a30));
+        g.setColour (ppm ? juce::Colour (0xff4b3b1f) : juce::Colour (0xff222222));
         g.fillRoundedRectangle (chipPPM, 4.0f);
         g.setColour (!ppm ? VizUi::accent() : VizUi::dim());
         g.drawText ("VU", chipVU, juce::Justification::centred, false);

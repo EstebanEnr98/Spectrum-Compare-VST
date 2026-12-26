@@ -1,5 +1,7 @@
 #pragma once
 
+#include "WheelComboBox.h"
+
 #include "PluginProcessor.h"
 #include "DataDirs.h"
 #include "CustomPresets.h"
@@ -64,7 +66,7 @@ public:
 
 //==============================================================================
 // Custom UI Components (from UltimateReference)
-class SubtleCombo : public juce::ComboBox
+class SubtleCombo : public WheelComboBox
 {
 public:
     // Optional sectioned menu: when set, the drop-down uses the shared menu
@@ -114,7 +116,7 @@ public:
     GraphViewButton() { setTooltip (scUtf8 ("Alternar vista de gráfico")); setTitle (scUtf8 ("Alternar vista de gráfico")); }
     void paintButton (juce::Graphics& g, bool hover, bool down) override
     {
-        if (hover || down) { g.setColour (juce::Colour (0xff40566a)); g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2), 4.0f); }
+        if (hover || down) { g.setColour (juce::Colour (0xff474747)); g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2), 4.0f); }
         g.setColour (juce::Colour (0xffc7d6e1));
         const float cx = getWidth() * 0.5f, cy = getHeight() * 0.5f, r = 7.0f, l = 4.0f;
         for (int sx : {-1, 1}) for (int sy : {-1, 1})
@@ -170,7 +172,7 @@ public:
     SettingsIconButton() { setTooltip ("Ajustes"); setTitle ("Ajustes"); }
     void paintButton (juce::Graphics& g, bool hover, bool down) override
     {
-        if (hover || down) { g.setColour (juce::Colour (0xff40566a)); g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2), 4.0f); }
+        if (hover || down) { g.setColour (juce::Colour (0xff474747)); g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2), 4.0f); }
         const float x = getWidth() * 0.5f, y = getHeight() * 0.5f;
         juce::Path gear;
         gear.addEllipse (x - 6.0f, y - 6.0f, 12.0f, 12.0f);
@@ -183,7 +185,7 @@ public:
         }
         g.setColour (juce::Colour (0xffc7d6e1));
         g.fillPath (gear);
-        g.setColour (juce::Colour (0xff263746));
+        g.setColour (juce::Colour (0xff2b2b2b));
         g.fillEllipse (x - 2.7f, y - 2.7f, 5.4f, 5.4f);
     }
 };
@@ -200,7 +202,7 @@ public:
     {
         if (getToggleState() || hover || down)
         {
-            g.setColour (getToggleState() ? juce::Colour (0xff435f77) : juce::Colour (0xff40566a));
+            g.setColour (getToggleState() ? juce::Colour (0xff585858) : juce::Colour (0xff474747));
             g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2), 5.0f);
         }
         g.setColour (juce::Colour (0xffc7d6e1));
@@ -295,7 +297,7 @@ public:
         if (getToggleState() || hover || down)
         {
             g.setColour (getToggleState() ? juce::Colour (0xff57431d)
-                                          : juce::Colour (0xff40566a));
+                                          : juce::Colour (0xff474747));
             g.fillRoundedRectangle (r, 5.0f);
         }
         if (getToggleState())
@@ -374,7 +376,7 @@ public:
         const float luma = fill.getFloatRed() * 0.2126f + fill.getFloatGreen() * 0.7152f
                          + fill.getFloatBlue() * 0.0722f;
         const bool lightFill = luma > 0.55f;
-        const juce::Colour ink = lightFill ? juce::Colour (0xff16222d)
+        const juce::Colour ink = lightFill ? juce::Colour (0xff1a1a1a)
                                           : juce::Colour (0xfff2f6fa);
         g.setFont (13.0f);
         g.setColour (ink.withAlpha (0.35f));
@@ -405,7 +407,7 @@ public:
         const auto r = getLocalBounds().toFloat().reduced (2.0f);
         if (hover || down)
         {
-            g.setColour (juce::Colour (0xff40566a));
+            g.setColour (juce::Colour (0xff474747));
             g.fillRoundedRectangle (r, 5.0f);
         }
         if (getToggleState())
@@ -426,7 +428,7 @@ public:
         // Shutter at the top and label at the bottom, like a classic floppy.
         g.fillRect (cx - 3.5f, body.getY() + 1.0f, 7.0f, 4.5f);
         g.fillRect (cx - 4.5f, cy + 1.5f, 9.0f, 5.0f);
-        g.setColour (juce::Colour (0xff263746));
+        g.setColour (juce::Colour (0xff2b2b2b));
         g.fillRect (cx - 2.0f, body.getY() + 2.0f, 4.0f, 2.5f);
     }
 };
@@ -444,7 +446,7 @@ public:
         const juce::Rectangle<float> r (0.5f, 0.5f,
                                        juce::jmax (1.0f, float (width) - 1.0f),
                                        juce::jmax (1.0f, float (height) - 1.0f));
-        g.setColour (juce::Colour (0xff16222d));
+        g.setColour (juce::Colour (0xff1a1a1a));
         g.fillRoundedRectangle (r, 9.0f);
         g.setColour (juce::Colour (0xff3e5568));
         g.drawRoundedRectangle (r, 9.0f, 1.0f);
@@ -475,7 +477,7 @@ public:
         {
             auto r = area.reduced (10, 0);
             r.removeFromTop (juce::roundToInt (float (r.getHeight()) * 0.5f));
-            g.setColour (juce::Colour (0xff334a5c));
+            g.setColour (juce::Colour (0xff3a3a3a));
             g.fillRect (r.removeFromTop (1));
             return;
         }

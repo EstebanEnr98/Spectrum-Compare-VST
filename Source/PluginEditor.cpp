@@ -217,8 +217,8 @@ namespace Colors
 {
     // Shared
     const juce::Colour bg { 0xff1c2733 };
-    const juce::Colour panelBg { 0xff263746 };
-    const juce::Colour gridLines { 0xff303b44 };
+    const juce::Colour panelBg { 0xff2b2b2b };
+    const juce::Colour gridLines { 0xff3a3a3a };
     const juce::Colour textMain { 0xffd7e7df };
     const juce::Colour textDim { 0xff9bafbd };
     const juce::Colour accent { 0xffe8a52e };
@@ -282,7 +282,7 @@ void ReferenceSlotBar::paint (juce::Graphics& g)
     auto b = getLocalBounds().toFloat();
     g.setColour (juce::Colour (0xff1a2833));
     g.fillRoundedRectangle (b.reduced (1.0f), 5.0f);
-    g.setColour (juce::Colour (0xff334a5c));
+    g.setColour (juce::Colour (0xff3a3a3a));
     g.drawRoundedRectangle (b.reduced (1.0f), 5.0f, 1.0f);
 
     // Arrow handle: up when the pane is closed, down when it is open.
@@ -756,7 +756,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     presetActions.setTooltip (scUtf8 ("Crear, guardar, editar o renombrar preset; abrir carpeta de presets (personales e integradas)"));
     presetActions.onClick = [this] { showPresetMenu(); };
 
-    saveButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff263746));
+    saveButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
     saveButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2f6b4a));
     saveButton.onClick = [this] { quickSavePreset(); };
 
@@ -766,11 +766,11 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     songs.buildFolders = [this] (juce::PopupMenu& menu) { buildPresetFolderMenu (menu); };
     updateFavoriteButton();
 
-    songs.setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff263746));
+    songs.setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff2b2b2b));
     songs.setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
 
     for (auto* b : {&presetPrev, &presetNext})
-        b->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff263746));
+        b->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
 
     presetPrev.setTooltip ("Preset anterior");
     presetNext.setTooltip ("Preset siguiente");
@@ -2765,7 +2765,7 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
     label (presetAdapt, "Refs Reffrey");
 
     // Graph background
-    g.setColour (darkMode ? VizUi::darkBg() : juce::Colour (0xff1b2631));
+    g.setColour (darkMode ? VizUi::darkBg() : juce::Colour (0xff1f1e1e));
     g.fillRect (graph.expanded (0, 1));
     g.setFont (12.0f);
 
@@ -2773,7 +2773,7 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
     for (float d = std::ceil (lo / 5) * 5; d <= topDb(); d += 5)
     {
         float y = yForDb (d);
-        g.setColour (darkMode ? (d == 0 ? VizUi::grid() : VizUi::gridSoft()) : (d == 0 ? juce::Colour (0xff46525c) : juce::Colour (0xff303b44)));
+        g.setColour (darkMode ? (d == 0 ? VizUi::grid() : VizUi::gridSoft()) : (d == 0 ? juce::Colour (0xff4d4d4d) : juce::Colour (0xff3a3a3a)));
         g.drawHorizontalLine (int (y), graph.getX(), graph.getRight());
         g.setColour (juce::Colour (0xff8799a7));
         g.drawText (juce::String (int (d)), 5, int (y - 7), int (graph.getX() - 14), 14, juce::Justification::right);
@@ -3487,7 +3487,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
                     {
                         g.setColour (juce::Colours::white);
                         g.fillRoundedRectangle (r, 3.0f);
-                        g.setColour (juce::Colour (0xff16222d));
+                        g.setColour (juce::Colour (0xff1a1a1a));
                         g.setFont (10.0f);
                         g.drawText (text, r.toNearestInt(), juce::Justification::centred);
                     };
@@ -3537,7 +3537,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
                     g.setFont (9.0f);
                     g.drawText (labels[z], int (deltaArea.getX()) + 6, int (y), 58, int (textH),
                                 juce::Justification::centredLeft);
-                    g.setColour (juce::Colour (0xff20262b));
+                    g.setColour (juce::Colour (0xff222222));
                     g.fillRoundedRectangle (barLeft, barY, barRight - barLeft, barH, 2.0f);
                     g.setColour (juce::Colours::white.withAlpha (0.48f));
                     g.drawVerticalLine (int (std::round (barMid)), barY - 1.0f, barY + barH + 1.0f);
@@ -3584,7 +3584,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
                 const float phaseRight = deltaArea.getRight() - 65.0f;
                 const float phaseMid = (phaseLeft + phaseRight) * 0.5f;
                 const float phaseHalf = juce::jmax (1.0f, (phaseRight - phaseLeft) * 0.5f);
-                g.setColour (juce::Colour (0xff20262b));
+                g.setColour (juce::Colour (0xff222222));
                 g.drawLine (phaseLeft, mixTrackY, phaseRight, mixTrackY, 3.0f);
                 g.drawLine (phaseLeft, refTrackY, phaseRight, refTrackY, 3.0f);
                 g.setColour (juce::Colours::white.withAlpha (0.48f));
@@ -3874,7 +3874,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
         auto handle = [&] (float cx, float cy)
         {
             const juce::Rectangle<float> h (cx - s * 0.5f, cy - s * 0.5f, s, s);
-            g.setColour (juce::Colour (0xff16222d));
+            g.setColour (juce::Colour (0xff1a1a1a));
             g.fillRoundedRectangle (h, 2.0f);
             g.setColour (grip);
             g.drawRoundedRectangle (h, 2.0f, 1.4f);
