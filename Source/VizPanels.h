@@ -283,9 +283,19 @@ public:
             const bool over = pk[k] > 0.0f;   // pico por encima de 0 dBFS
             g.setColour (gridSoft());
             g.fillRect (barX[k], top, 22.0f, bot - top);
-            // La barra conserva su color; solo la punta superior se marca en rojo.
-            g.setColour (VizUi::blue());
-            g.fillRect (barX[k], yOf (pk[k]), 22.0f, bot - yOf (pk[k]));
+            // Tonos de la captura de referencia: azul intenso de 0 a -12 dB y
+            // cian debajo. Solo la punta superior se marca en rojo sobre 0 dBFS.
+            const float yLevel = yOf (pk[k]);
+            const float yZone  = yOf (-12.0f);
+            g.setColour (juce::Colour (0xff299cd3));
+            g.fillRect (barX[k], yLevel, 22.0f, bot - yLevel);
+            if (yZone > yLevel)
+            {
+                juce::ColourGradient zone (juce::Colour (0xff0166fd), barX[k], top,
+                                           juce::Colour (0xff006fba), barX[k], yZone, false);
+                g.setGradientFill (zone);
+                g.fillRect (barX[k], yLevel, 22.0f, yZone - yLevel);
+            }
             if (over)
             {
                 g.setColour (overRed);
