@@ -283,8 +283,14 @@ public:
             const bool over = pk[k] > 0.0f;   // pico por encima de 0 dBFS
             g.setColour (gridSoft());
             g.fillRect (barX[k], top, 22.0f, bot - top);
-            g.setColour (over ? overRed : VizUi::blue());
+            // La barra conserva su color; solo la punta superior se marca en rojo.
+            g.setColour (VizUi::blue());
             g.fillRect (barX[k], yOf (pk[k]), 22.0f, bot - yOf (pk[k]));
+            if (over)
+            {
+                g.setColour (overRed);
+                g.fillRect (barX[k], top, 22.0f, 4.0f);
+            }
 
             // Lectura del pico encima de cada barra; fondo rojo si pasa de 0 dBFS.
             const juce::Rectangle<float> tag (barX[k] - 3.0f, (float) bars.getY() + 2.0f, 28.0f, 16.0f);
