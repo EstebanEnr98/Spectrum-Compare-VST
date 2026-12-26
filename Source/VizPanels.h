@@ -15,10 +15,10 @@ enum class VizTab { meter = 0, phase = 1, vu = 2, spectrum = 3, spectrogram = 4 
 namespace VizUi
 {
     // Modo oscuro: tono de la captura de referencia (#1F1E1E) + rejilla gris.
-    inline juce::Colour darkBg()       { return juce::Colour (0xff000000); }
-    inline juce::Colour darkTop()      { return juce::Colour (0xff000000); }
-    inline juce::Colour grid()         { return juce::Colour (0xff4a4a4a); }
-    inline juce::Colour gridSoft()     { return juce::Colour (0xff333333); }
+    inline juce::Colour darkBg()       { return juce::Colour (0xff1f1e1e); }
+    inline juce::Colour darkTop()      { return juce::Colour (0xff1f1e1e); }
+    inline juce::Colour grid()         { return juce::Colour (0xff4d4d4d); }
+    inline juce::Colour gridSoft()     { return juce::Colour (0xff484848); }
     // Modo claro: colores actuales del grafico.
     inline juce::Colour lightBg()      { return juce::Colour (0xff1b2631); }
     inline juce::Colour lightGrid()    { return juce::Colour (0xff46525c); }

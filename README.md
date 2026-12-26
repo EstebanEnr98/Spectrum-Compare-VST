@@ -38,7 +38,7 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
   **Meter** (barras L/R con PEAK, RMS, LUFS I y DR; barra de LUFS momentaneo),
   **Phase Scope** (rombo mid/side, correlacion y balance L-R), **VU Meter**
   (VU/PPM de L, R, M, S con referencia -18 dBFS), **Spectrum Analyzer** (por defecto)
-  y **Spectrogram**. El modo oscuro (fondo negro #000000, rejilla gris) reemplaza
+  y **Spectrogram**. El modo oscuro (fondo #1f1e1e como la referencia, lineas de rejilla #4d4d4d y #484848) reemplaza
   al claro; ya no hay boton de cambio.
   - DR: aproximado. Bloques de 3 s de potencia (L+R)/2; DR = media dB del 20 % de
     bloques mas fuertes menos media dB de todos. Se acumula desde que se carga el
