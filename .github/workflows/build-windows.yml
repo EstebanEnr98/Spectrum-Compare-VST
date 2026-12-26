@@ -2,7 +2,7 @@ name: Build VST3 (Windows)
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, debug-spectro-44 ]
   workflow_dispatch:
 
 jobs:
