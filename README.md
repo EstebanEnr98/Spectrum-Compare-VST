@@ -40,9 +40,11 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
   (VU/PPM de L, R, M, S con referencia -18 dBFS), **Spectrum Analyzer** (por defecto)
   y **Spectrogram**. El modo oscuro (fondo #1f1e1e como la referencia, lineas de rejilla #4d4d4d y #484848) reemplaza
   al claro; ya no hay boton de cambio.
-  - DR: aproximado. Bloques de 3 s de potencia (L+R)/2; DR = media dB del 20 % de
-    bloques mas fuertes menos media dB de todos. Se acumula desde que se carga el
-    plugin (se reinicia al preparar audio). Sin verificar contra una referencia EBU/PLR.
+  - DR14 (Pleasurize): bloques de 3 s por canal; RMS del 20 % de bloques mas fuertes;
+    pico = segundo pico mas alto; DR = 20*log10(pico/RMS), promedio de L y R.
+    Se acumula desde que carga el plugin (se reinicia al preparar audio).
+    Implementacion propia segun la descripcion publica; no comparada aun con la
+    herramienta DR14 original ni con T-RackS (el manual no nombra su estandar).
   - Los medidores nuevos solo leen la entrada; el A/B del harness no cambio.
   - Espectrograma: el Hold por defecto estaba en "1s", y cualquier valor distinto de Off
     congelaba la imagen antes de dibujar nada (pantalla azul). Ahora el default es Off.

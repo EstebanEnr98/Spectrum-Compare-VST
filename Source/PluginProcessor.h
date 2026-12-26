@@ -461,11 +461,12 @@ public:
                                   { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f } };
     std::mutex vizMutex;
     std::vector<PhaseScope::Point> vizPoints;
-    // v0.43: DR aproximado (bloques de 3 s; media del 20 % mas fuerte menos media total).
+    // v0.43: DR14 (bloques de 3 s por canal; RMS del 20 % mas fuerte; pico = 2do pico).
     // Solo lo toca el hilo de audio.
     std::atomic<float> vizDrDb { -100.0f };
-    std::vector<float> drBlocks;
-    double drBlockAcc = 0.0;
+    std::vector<float> drPowL, drPowR, drPkL, drPkR;
+    double drAccL = 0.0, drAccR = 0.0;
+    float drPkAccL = 0.0f, drPkAccR = 0.0f;
     int drBlockN = 0;
     juce::AudioProcessorValueTreeState& getApvts() { return apvts; }
 

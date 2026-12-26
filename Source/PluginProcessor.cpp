@@ -195,21 +195,32 @@ void SpectrumProcessor::rebuildResampleTable (double srIn, double srOut)
     }
 }
 
-// v0.43: DR aproximado. drBlocks = potencia media (L+R)/2 de cada bloque de 3 s.
-static float drFromBlocks (const std::vector<float>& blocks)
+// v0.43: DR14 por canal (definicion publica de Pleasurize).
+//   pow = potencia media de cada bloque de 3 s; pk = pico de muestra de cada bloque.
+//   RMS = raiz de la media de potencia del 20 % de bloques mas fuertes.
+//   Pico = segundo pico mas alto del audio (evita un pico aislado).
+//   DR_canal = 20*log10(pico / RMS). DR final = promedio de L y R.
+static float dr14Channel (std::vector<float> pow, std::vector<float> pk)
 {
-    if (blocks.size() < 5) return -100.0f;
-    double total = 0.0;
-    for (float b : blocks) total += b;
-    const double meanAll = total / (double) blocks.size();
-    if (meanAll < 1.0e-12) return -100.0f;                  // silencio
-    auto v = blocks;
-    std::sort (v.begin(), v.end(), std::greater<float>());
-    const size_t n = juce::jmax ((size_t) 1, (size_t) std::ceil (0.2 * (double) v.size()));
-    double top = 0.0;
-    for (size_t i = 0; i < n; ++i) top += v[i];
-    const double topMean = top / (double) n;
-    return (float) (10.0 * std::log10 (topMean + 1.0e-20) - 10.0 * std::log10 (meanAll));
+    const size_t N = pow.size();
+    if (N < 5 || pk.size() != N) return -100.0f;
+    std::sort (pow.begin(), pow.end(), std::greater<float>());
+    const size_t n = juce::jmax ((size_t) 1, (size_t) std::ceil (0.2 * (double) N));
+    double s = 0.0;
+    for (size_t i = 0; i < n; ++i) s += pow[i];
+    const double rms = std::sqrt (s / (double) n);
+    std::sort (pk.begin(), pk.end(), std::greater<float>());
+    const double peak2 = pk[1];
+    if (rms < 1.0e-6 || peak2 < 1.0e-6) return -100.0f;   // silencio
+    return (float) (20.0 * std::log10 (peak2 / rms));
+}
+
+static float dr14Mix (const std::vector<float>& powL, const std::vector<float>& powR,
+                      const std::vector<float>& pkL, const std::vector<float>& pkR)
+{
+    const float dl = dr14Channel (powL, pkL), dr = dr14Channel (powR, pkR);
+    if (dl <= -99.0f || dr <= -99.0f) return -100.0f;
+    return 0.5f * (dl + dr);
 }
 
 void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
@@ -217,8 +228,9 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     juce::ignoreUnused (samplesPerBlock);
     const double currentSampleRate = sr > 0.0 ? sr : 44100.0;
     sampleRate.store (currentSampleRate);
-    drBlocks.clear();
-    drBlockAcc = 0.0;
+    drPowL.clear(); drPowR.clear(); drPkL.clear(); drPkR.clear();
+    drAccL = drAccR = 0.0;
+    drPkAccL = drPkAccR = 0.0f;
     drBlockN = 0;
     vizDrDb.store (-100.0f, std::memory_order_relaxed);
 
@@ -325,14 +337,25 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         const int blockLen = juce::jmax (1, (int) (getCurrentSampleRate() * 3.0));
         for (int i = 0; i < numSamples; ++i)
         {
-            drBlockAcc += 0.5 * ((double) l[i] * l[i] + (double) r[i] * r[i]);
+            const float a = l[i], b = r[i];
+            drAccL += (double) a * a;
+            drAccR += (double) b * b;
+            drPkAccL = juce::jmax (drPkAccL, std::abs (a));
+            drPkAccR = juce::jmax (drPkAccR, std::abs (b));
             if (++drBlockN >= blockLen)
             {
-                drBlocks.push_back ((float) (drBlockAcc / (double) drBlockN));
-                if (drBlocks.size() > 1200)            // ~1 h de ventana
-                    drBlocks.erase (drBlocks.begin());
-                vizDrDb.store (drFromBlocks (drBlocks), std::memory_order_relaxed);
-                drBlockAcc = 0.0;
+                drPowL.push_back ((float) (drAccL / (double) drBlockN));
+                drPowR.push_back ((float) (drAccR / (double) drBlockN));
+                drPkL.push_back (drPkAccL);
+                drPkR.push_back (drPkAccR);
+                if (drPowL.size() > 1200)              // ~1 h de ventana
+                {
+                    drPowL.erase (drPowL.begin()); drPowR.erase (drPowR.begin());
+                    drPkL.erase (drPkL.begin());   drPkR.erase (drPkR.begin());
+                }
+                vizDrDb.store (dr14Mix (drPowL, drPowR, drPkL, drPkR), std::memory_order_relaxed);
+                drAccL = drAccR = 0.0;
+                drPkAccL = drPkAccR = 0.0f;
                 drBlockN = 0;
             }
         }
