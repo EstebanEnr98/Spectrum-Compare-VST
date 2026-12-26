@@ -421,6 +421,7 @@ public:
     std::atomic<float> meterRms{0};
     std::atomic<float> meterLufs{-120}, meterLufsShort{-120}, meterLufsIntegrated{-120};
     std::atomic<float> pendingSamplePeak{0}, pendingTruePeak{0};
+    std::atomic<float> pendingPeakL{0}, pendingPeakR{0};   // pico de muestra por canal (medidor lateral)
 
     double getCurrentSampleRate() const { return sampleRate.load(); }
 

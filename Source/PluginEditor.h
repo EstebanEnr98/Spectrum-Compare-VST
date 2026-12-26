@@ -575,10 +575,14 @@ public:
         showShortTerm = bool (processor.getUiSetting ("meterLufsShort", true));
         processor.pendingSamplePeak.exchange (0.0f);
         processor.pendingTruePeak.exchange (0.0f);
+        processor.pendingPeakL.exchange (0.0f);
+        processor.pendingPeakR.exchange (0.0f);
     }
 
     bool showTruePeak = false, showRms = false, showShortTerm = true;
     float peakDb = -120, livePeakDb = -120, levelDb = -120;
+    // Barras L y R independientes (caida propia por canal).
+    float barL = -120, barR = -120, heldL = -120, heldR = -120;
     bool frozen = false;
 
     void updateValues()
@@ -589,6 +593,8 @@ public:
 
         const float sample = processor.pendingSamplePeak.exchange (0.0f, std::memory_order_relaxed);
         const float tp = processor.pendingTruePeak.exchange (0.0f, std::memory_order_relaxed);
+        const float sampleL = processor.pendingPeakL.exchange (0.0f, std::memory_order_relaxed);
+        const float sampleR = processor.pendingPeakR.exchange (0.0f, std::memory_order_relaxed);
 
         if (frozen) return;
 
@@ -597,6 +603,16 @@ public:
         meterDisplay.advance (unsupported ? -200.0f : level, dt);
         peakDb = unsupported ? -120.0f : meterDisplay.held;
         livePeakDb = unsupported ? -120.0f : meterDisplay.bar;
+
+        // En True Peak las dos barras muestran el valor combinado; si no, cada canal.
+        const float lvL = juce::Decibels::gainToDecibels (showTruePeak ? tp : sampleL, -200.0f);
+        const float lvR = juce::Decibels::gainToDecibels (showTruePeak ? tp : sampleR, -200.0f);
+        meterL.advance (unsupported ? -200.0f : lvL, dt);
+        meterR.advance (unsupported ? -200.0f : lvR, dt);
+        barL  = unsupported ? -120.0f : meterL.bar;
+        barR  = unsupported ? -120.0f : meterR.bar;
+        heldL = unsupported ? -120.0f : meterL.held;
+        heldR = unsupported ? -120.0f : meterR.held;
         levelDb = showRms ? juce::Decibels::gainToDecibels (processor.meterRms.load(), -120.0f)
                           : (showShortTerm ? processor.meterLufsShort.load() : processor.meterLufs.load());
         repaint();
@@ -631,7 +647,6 @@ public:
         auto b = getLocalBounds().toFloat();
         // Paleta gris/negra: fondo, textos y segmentos apagados.
         // Rojo solo cuando el pico pasa de 0 dBFS.
-        const bool over = peakDb > 0.0f;
         const juce::Colour overRed (0xffd23a3a);
         g.setColour (juce::Colour (0xff222222));
         g.fillRoundedRectangle (b, 8);
@@ -648,30 +663,37 @@ public:
         g.setColour (juce::Colours::white);
         g.drawText (levelDb <= -119.0f ? "--" : juce::String (levelDb, 1), 0, getHeight() - 39, getWidth(), 20, juce::Justification::centred);
 
-        // Barra continua con los tonos de la referencia: azul intenso de 0 a -12 dB,
-        // cian debajo, y punta roja en la parte superior si el pico pasa de 0 dBFS.
+        // Dos barras (L y R) independientes con los tonos de la referencia:
+        // azul intenso de 0 a -12 dB, cian debajo, punta roja si ese canal
+        // retiene un pico por encima de 0 dBFS.
         const float top = 49.0f, bottom = float (getHeight() - 44), h = bottom - top;
         const float x0 = 11.0f, w = float (getWidth() - 22);
+        const float gap = 4.0f, bw = (w - gap) * 0.5f;
         auto yOfS = [top, bottom, h] (float db) { return bottom - h * juce::jlimit (0.0f, 1.0f, (db + 48.0f) / 48.0f); };
-        const float yLevel = yOfS (livePeakDb);
-        const float yZone  = yOfS (-12.0f);
+        const float yZone = yOfS (-12.0f);
 
-        g.setColour (juce::Colour (0xff3a3a3a));
-        g.fillRoundedRectangle (x0, top, w, h, 1.5f);
-        g.setColour (juce::Colour (0xff299cd3));
-        g.fillRect (x0, yLevel, w, bottom - yLevel);
-        if (yZone > yLevel)
+        auto drawBar = [&] (float x, float barDb, float heldDb)
         {
-            juce::ColourGradient zone (juce::Colour (0xff0166fd), x0, top,
-                                       juce::Colour (0xff006fba), x0, yZone, false);
-            g.setGradientFill (zone);
-            g.fillRect (x0, yLevel, w, yZone - yLevel);
-        }
-        if (over)
-        {
-            g.setColour (overRed);
-            g.fillRect (x0, top, w, 4.0f);
-        }
+            const float yLevel = yOfS (barDb);
+            g.setColour (juce::Colour (0xff3a3a3a));
+            g.fillRoundedRectangle (x, top, bw, h, 1.5f);
+            g.setColour (juce::Colour (0xff299cd3));
+            g.fillRect (x, yLevel, bw, bottom - yLevel);
+            if (yZone > yLevel)
+            {
+                juce::ColourGradient zone (juce::Colour (0xff0166fd), x, top,
+                                           juce::Colour (0xff006fba), x, yZone, false);
+                g.setGradientFill (zone);
+                g.fillRect (x, yLevel, bw, yZone - yLevel);
+            }
+            if (heldDb > 0.0f)
+            {
+                g.setColour (overRed);
+                g.fillRect (x, top, bw, 4.0f);
+            }
+        };
+        drawBar (x0, barL, heldL);
+        drawBar (x0 + bw + gap, barR, heldR);
     }
 
 private:
@@ -681,10 +703,13 @@ private:
         processor.pendingSamplePeak.exchange (0.0f, std::memory_order_relaxed);
         processor.pendingTruePeak.exchange (0.0f, std::memory_order_relaxed);
         processor.resetMeterPeaks.store (true);
+        meterL.reset();
+        meterR.reset();
     }
 
     SpectrumProcessor& processor;
     MeterBallistics meterDisplay;
+    MeterBallistics meterL, meterR;
     double lastUpdateMs = 0;
 };
 

@@ -288,6 +288,8 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     meterLufsIntegrated.store (-120);
     pendingSamplePeak.store (0);
     pendingTruePeak.store (0);
+    pendingPeakL.store (0);
+    pendingPeakR.store (0);
 
     // Prepare all DSP objects
     analyzer.prepare (currentSampleRate);
@@ -405,7 +407,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // Peak/RMS/width accumulators: folded into the reference mix loop below so
     // the input buffer is traversed once instead of twice (same per-sample
     // arithmetic in the same order — bit-identical values).
-    float pk = 0;
+    float pk = 0, pkL = 0, pkR = 0;
     float mixBMin = 0.0f, mixBMax = 0.0f;
     double sq = 0, mid = 0, side = 0;
     // v0.21 Match %: acumuladores del lado de la referencia (solo
@@ -706,6 +708,8 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         float rv = r[i] * aStreamGain;
         // Metering accumulators (former separate pass over the buffer).
         pk = std::max (pk, std::max (std::abs (lv), std::abs (rv)));
+        pkL = std::max (pkL, std::abs (lv));
+        pkR = std::max (pkR, std::abs (rv));
         if (l[i] < mixBMin) mixBMin = l[i];
         if (l[i] > mixBMax) mixBMax = l[i];
         if (r[i] < mixBMin) mixBMin = r[i];
@@ -1098,6 +1102,8 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     publishMaximum (pendingSamplePeak, pk);
     publishMaximum (pendingTruePeak, float (blockTrue));
+    publishMaximum (pendingPeakL, pkL);
+    publishMaximum (pendingPeakR, pkR);
 
     if (resetMeterPeaks.exchange (false))
     {
