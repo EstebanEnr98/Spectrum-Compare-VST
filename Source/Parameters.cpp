@@ -76,7 +76,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     params.push_back (choiceSync  (ParamIDs::spectrogramFFTOverlap,{ "2x", "4x", "8x", "16x" }, 0));  // MeteringClone default: 2x (index 0)
     params.push_back (choiceSync  (ParamIDs::spectrogramFFTWindow, { "Hann", "Hamming", "Blackman-Harris", "Flat Top", "No window" }, 0));
     params.push_back (choiceSync  (ParamIDs::spectrogramChannelMode,{ "L+R", "L", "R" }, 0));
-    params.push_back (choiceSync  (ParamIDs::spectrogramHold,      { "Off", "1s", "2s", "3s", "10s", "Infinite" }, 1));
+    params.push_back (choiceSync  (ParamIDs::spectrogramHold,      { "Off", "1s", "2s", "3s", "10s", "Infinite" }, 0));  // v0.43: default Off (antes 1s => hold activo y espectrograma vacio)
 
     // ---- RTA -------------------------------------------------------------
     // MATCH MeteringClone EXACTLY

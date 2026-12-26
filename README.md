@@ -44,6 +44,9 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
     bloques mas fuertes menos media dB de todos. Se acumula desde que se carga el
     plugin (se reinicia al preparar audio). Sin verificar contra una referencia EBU/PLR.
   - Los medidores nuevos solo leen la entrada; el A/B del harness no cambio.
+  - Espectrograma: el Hold por defecto estaba en "1s", y cualquier valor distinto de Off
+    congelaba la imagen antes de dibujar nada (pantalla azul). Ahora el default es Off.
+    Nota: el hold no respeta la duracion (1s, 10s, Infinite se comportan igual); pendiente.
 - **0.42 (2026-12-25)** — La fila de MATCH (general, tono, loud, ancho, din) solo
   aparece cuando el boton **Delta** esta activado; con Delta apagado el grafico
   queda limpio.
