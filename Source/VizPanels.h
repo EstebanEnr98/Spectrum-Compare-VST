@@ -359,6 +359,8 @@ class PhasePanel : public VizPanelBase
 public:
     explicit PhasePanel (SpectrumProcessor& p) : VizPanelBase (p, "Phase Scope", 30) {}
 
+    static constexpr int kGrid = 256;   // resolucion de la densidad (kGrid x kGrid)
+
     void timerCallback() override { if (isVisible()) repaint(); }
 
     void paint (juce::Graphics& g) override
@@ -394,12 +396,35 @@ public:
             if (lk.owns_lock()) pts = proc.vizPoints;
         }
         // Los puntos llegan como (x = R, y = L): se rotan a mid (vertical) / side (horizontal).
-        g.setColour (VizUi::blue().withAlpha (0.45f));
+        // Se acumulan en una rejilla de densidad con persistencia y se pinta la
+        // densidad (no puntos sueltos), para que la nube sea densa como en la referencia.
+        constexpr int kN = kGrid;
+        if (phaseDens.size() != (size_t) kN * kN)
+        {
+            phaseDens.assign ((size_t) kN * kN, 0.0f);
+            phaseImg = juce::Image (juce::Image::ARGB, kN, kN, true);
+        }
+        for (auto& v : phaseDens) v *= 0.90f;
         for (const auto& p : pts)
         {
-            const float sx = (p.y - p.x) * 0.5f, sy = (p.x + p.y) * 0.5f;
-            g.fillRect (cx + sx * half, cy - sy * half, 1.0f, 1.0f);
+            const float sx = (p.y - p.x) * 0.5f, sy = (p.x + p.y) * 0.5f;   // rango -1..+1
+            const int ix = juce::jlimit (0, kN - 1, (int) ((sx + 1.0f) * 0.5f * (kN - 1)));
+            const int iy = juce::jlimit (0, kN - 1, (int) ((1.0f - sy) * 0.5f * (kN - 1)));
+            float& d = phaseDens[(size_t) iy * kN + ix];
+            d = juce::jmin (d + 1.0f, 60.0f);
         }
+        {
+            juce::Image::BitmapData bd (phaseImg, juce::Image::BitmapData::writeOnly);
+            const juce::Colour base = VizUi::blue();
+            for (int y = 0; y < kN; ++y)
+                for (int x = 0; x < kN; ++x)
+                {
+                    const float d = phaseDens[(size_t) y * kN + x];
+                    const float a = juce::jlimit (0.0f, 1.0f, std::sqrt (d / 4.0f));
+                    bd.setPixelColour (x, y, a > 0.0f ? base.withAlpha (a * 0.9f) : juce::Colours::transparentBlack);
+                }
+        }
+        g.drawImage (phaseImg, sq);
 
         // Barra de correlacion (-1 .. +1)
         const auto bottomArea = area.removeFromBottom (bottomH).toFloat().withTrimmedLeft (0.0f);
@@ -430,6 +455,10 @@ public:
         g.drawText ("C", juce::Rectangle<float> (bx + bw * 0.5f - 15.0f, y2 + 14.0f, 30.0f, 12.0f), juce::Justification::centred, false);
         g.drawText ("R", juce::Rectangle<float> (bx + bw - 30.0f, y2 + 14.0f, 30.0f, 12.0f), juce::Justification::right, false);
     }
+
+private:
+    std::vector<float> phaseDens;
+    juce::Image phaseImg;
 };
 
 // ---------------------------------------------------------------------------
