@@ -1,6 +1,8 @@
 #pragma once
 
 // VU (300 ms integration) and PPM (fast attack / slow decay) meters.
+// L y R se miden sobre la señal de cada canal; M y S se miden sobre las
+// señales mid = (L+R)/2 y side = (L-R)/2, no sobre L/R.
 class VuPpm
 {
 public:
@@ -27,8 +29,9 @@ private:
     float  vuCal = -18.0f, ppmCal = -18.0f;
     bool   usePpm = false;
 
-    float vuEnvL = 0.0f, vuEnvR = 0.0f;
-    float ppmEnvL = 0.0f, ppmEnvR = 0.0f;
+    // Envolventes: L, R, M, S.
+    float vuEnv[4] { 0.0f, 0.0f, 0.0f, 0.0f };
+    float ppmEnv[4] { 0.0f, 0.0f, 0.0f, 0.0f };
 
     float vuCoef = 0.0f;
     float ppmAttack = 0.0f, ppmRelease = 0.0f;
