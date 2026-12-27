@@ -583,6 +583,8 @@ public:
     float peakDb = -120, livePeakDb = -120, levelDb = -120;
     // Barras L y R independientes (caida propia por canal).
     float barL = -120, barR = -120, heldL = -120, heldR = -120;
+    // Estilo visual: 0 = segmentado (por defecto), 1 = cristal, 2 = pulido.
+    int style = 0;
     bool frozen = false;
 
     void updateValues()
@@ -670,14 +672,12 @@ public:
         const float x0 = 11.0f, w = float (getWidth() - 22);
         const float gap = 4.0f, bw = (w - gap) * 0.5f;
         auto yOfS = [top, bottom, h] (float db) { return bottom - h * juce::jlimit (0.0f, 1.0f, (db + 48.0f) / 48.0f); };
-        const float yZone = yOfS (-12.0f);
-
-        // Opcion B (segmentado): segmentos de 4 px cada 6 px. Azul de 0 a -12 dB,
-        // cian debajo, apagados en gris; el segmento superior se pinta en rojo si
-        // ese canal retiene un pico por encima de 0 dBFS.
-        const juce::Colour segBlue (0xff0166fd), segBlueLow (0xff006fba), segCyan (0xff299cd3), segOff (0xff2c2c2c);
         auto dbAtY = [top, bottom, h] (float y) { return (bottom - y) / h * 48.0f - 48.0f; };
-        auto drawBar = [&] (float x, float barDb, float heldDb)
+        const float yZone = yOfS (-12.0f);
+        const juce::Colour segBlue (0xff0166fd), segBlueLow (0xff006fba), segCyan (0xff299cd3), segOff (0xff2c2c2c);
+
+        // Estilo 0 (segmentado): segmentos de 4 px cada 6 px.
+        auto drawSegmented = [&] (float x, float barDb, float heldDb)
         {
             const float yLevel = yOfS (barDb);
             const int steps = juce::jmax (1, int (h / 6.0f));
@@ -688,25 +688,78 @@ public:
                 const float mid = yb - 2.0f;
                 const float db  = dbAtY (mid);
                 if (heldDb > 0.0f && yt <= top + 4.0f)
-                {
                     g.setColour (overRed);
-                }
                 else if (mid >= yLevel)
-                {
-                    if (db >= -12.0f)
-                        g.setColour (segBlue.interpolatedWith (segBlueLow, juce::jlimit (0.0f, 1.0f, -db / 12.0f)));
-                    else
-                        g.setColour (segCyan);
-                }
+                    g.setColour (db >= -12.0f ? segBlue.interpolatedWith (segBlueLow, juce::jlimit (0.0f, 1.0f, -db / 12.0f))
+                                              : segCyan);
                 else
-                {
                     g.setColour (segOff);
-                }
                 g.fillRect (x, yt, bw, 4.0f);
             }
         };
-        drawBar (x0, barL, heldL);
-        drawBar (x0 + bw + gap, barR, heldR);
+
+        // Estilos 1 (cristal) y 2 (pulido): barra continua.
+        auto drawContinuous = [&] (float x, float barDb, float heldDb)
+        {
+            const float yLevel = yOfS (barDb);
+            const bool polished = style == 2;
+            if (polished)
+            {
+                g.setColour (juce::Colour (0xff111111));
+                g.fillRoundedRectangle (x - 1.0f, top - 1.0f, bw + 2.0f, h + 2.0f, 3.0f);
+                g.setColour (juce::Colour (0xff262626));
+                g.fillRoundedRectangle (x, top, bw, h, 2.5f);
+            }
+            else
+            {
+                g.setColour (juce::Colour (0xff333333));
+                g.fillRoundedRectangle (x, top, bw, h, 3.0f);
+            }
+
+            g.setColour (segCyan);
+            g.fillRect (x, yLevel, bw, bottom - yLevel);
+            if (yZone > yLevel)
+            {
+                juce::ColourGradient zone (segBlue, x, top, segBlueLow, x, yZone, false);
+                g.setGradientFill (zone);
+                g.fillRect (x, yLevel, bw, yZone - yLevel);
+            }
+            if (polished)
+            {
+                // Reflejo a la izquierda y sombra a la derecha, para dar volumen.
+                g.setColour (juce::Colours::white.withAlpha (0.10f));
+                g.fillRect (x, yLevel, bw * 0.30f, bottom - yLevel);
+                g.setColour (juce::Colours::black.withAlpha (0.20f));
+                g.fillRect (x + bw * 0.70f, yLevel, bw * 0.30f, bottom - yLevel);
+            }
+
+            if (heldDb > 0.0f)
+            {
+                if (polished)
+                {
+                    g.setColour (overRed);
+                    g.fillRoundedRectangle (x, top, bw, 5.0f, 2.0f);
+                }
+                else
+                {
+                    g.setColour (overRed.withAlpha (0.28f));
+                    g.fillRect (x - 2.0f, top - 2.0f, bw + 4.0f, 8.0f);
+                    g.setColour (overRed);
+                    g.fillRect (x, top, bw, 4.0f);
+                }
+            }
+        };
+
+        if (style == 0)
+        {
+            drawSegmented (x0, barL, heldL);
+            drawSegmented (x0 + bw + gap, barR, heldR);
+        }
+        else
+        {
+            drawContinuous (x0, barL, heldL);
+            drawContinuous (x0 + bw + gap, barR, heldR);
+        }
     }
 
 private:
@@ -724,6 +777,37 @@ private:
     MeterBallistics meterDisplay;
     MeterBallistics meterL, meterR;
     double lastUpdateMs = 0;
+};
+
+// Flecha plegable del medidor lateral: oculta o muestra el medidor.
+class MeterCollapseArrow : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    MeterCollapseArrow() { setTooltip (scUtf8 ("Ocultar / mostrar medidor")); }
+    std::function<void()> onClick;
+
+    void setCollapsed (bool c) { collapsed = c; repaint(); }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto b = getLocalBounds().toFloat().reduced (0.5f);
+        g.setColour (juce::Colour (0xff2a2a2a));
+        g.fillRoundedRectangle (b, 3.0f);
+        g.setColour (hover ? juce::Colour (0xffeea63a) : juce::Colour (0xff9a9a9a));
+        const float cx = b.getCentreX(), cy = b.getCentreY();
+        juce::Path p;
+        // Abierto: apunta a la derecha (ocultar). Oculto: apunta a la izquierda (mostrar).
+        if (collapsed) p.addTriangle (cx + 2.5f, cy - 5.0f, cx + 2.5f, cy + 5.0f, cx - 2.5f, cy);
+        else           p.addTriangle (cx - 2.5f, cy - 5.0f, cx - 2.5f, cy + 5.0f, cx + 2.5f, cy);
+        g.fillPath (p);
+    }
+
+    void mouseEnter (const juce::MouseEvent&) override { hover = true; repaint(); }
+    void mouseExit  (const juce::MouseEvent&) override { hover = false; repaint(); }
+    void mouseUp (const juce::MouseEvent& e) override { if (e.mouseWasClicked() && onClick) onClick(); }
+
+private:
+    bool collapsed = false, hover = false;
 };
 
 // Fila del constructor de presets: una burbuja a crear (nivel dBFS + rango de
@@ -1010,6 +1094,10 @@ public:
 
     // UI Components (UltimateReference style)
     SignalMeter signalMeter { processor };
+    MeterCollapseArrow meterArrow;
+    bool meterCollapsed = false;
+    void setMeterCollapsed (bool collapsed);
+    void setMeterStyle (int style);
 
     // v0.42: pestanas de visualizacion (Meter / Phase / VU / Spectrum / Spectrogram) y modo oscuro.
     VizTab vizTab = VizTab::spectrum;

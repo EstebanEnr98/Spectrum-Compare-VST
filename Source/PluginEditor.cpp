@@ -475,6 +475,12 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
 
     // Add all UI components
     addAndMakeVisible (signalMeter);
+    addAndMakeVisible (meterArrow);
+    meterArrow.onClick = [this] { setMeterCollapsed (! meterCollapsed); };
+    signalMeter.style = juce::jlimit (0, 2, int (processor.getUiSetting ("meterStyle", 0)));
+    meterCollapsed = bool (processor.getUiSetting ("meterCollapsed", false));
+    signalMeter.setVisible (! meterCollapsed);
+    meterArrow.setCollapsed (meterCollapsed);
 
     // v0.42: pestanas de visualizacion y modo oscuro (preferencia guardada).
     addAndMakeVisible (vizTabBar);
@@ -1799,6 +1805,13 @@ void SpectrumEditor::showSettingsMenu()
             upd.addItem (16001 + i, updLabels[i], true, updCur == i);
         menu.addSubMenu (scUtf8 ("Actualización LUFS"), upd);
     }
+    {
+        juce::PopupMenu st;
+        const juce::String styleLabels[] = { "Segmentado", "Cristal", "Pulido" };
+        for (int i = 0; i < 3; ++i)
+            st.addItem (17001 + i, styleLabels[i], true, signalMeter.style == i);
+        menu.addSubMenu ("Estilo del medidor", st);
+    }
     menu.addItem (15008, scUtf8 ("Osciloscopio (mezcla / ref)"), true, scopeEnabled);
 
     menu.addSeparator();
@@ -1842,6 +1855,12 @@ void SpectrumEditor::showSettingsMenu()
         if (choice == 15007)
         {
             safe->setLufsHistoryEnabled (! safe->lufsHistoryEnabled);
+            return;
+        }
+
+        if (choice >= 17001 && choice <= 17003)
+        {
+            safe->setMeterStyle (choice - 17001);
             return;
         }
 
@@ -2394,6 +2413,10 @@ void SpectrumEditor::resized()
     const int meterHeight = (graphView ? getHeight() : getHeight() - 255)
                           - 105 - (graphView && graphMenuExpanded ? kGraphPanelHeight : 0);
     signalMeter.setBounds (getWidth() - 82, 76, 72, meterHeight);
+    // Flecha entre el gráfico y el medidor; si está oculto, queda pegada al borde.
+    meterArrow.setCollapsed (meterCollapsed);
+    meterArrow.setBounds (meterCollapsed ? getWidth() - 14 : getWidth() - 92,
+                          76 + meterHeight / 2 - 14, 10, 28);
     graphOnly.setBounds (getWidth() - 41, 5, 36, 34);
     settings.setBounds (getWidth() - 81, 5, 36, 34);
     undoButton.setBounds (5, 7, 30, 30);
@@ -8830,8 +8853,25 @@ void SpectrumEditor::setDarkMode (bool d)
 void SpectrumEditor::layoutVizArea()
 {
     const int bottom = juce::jmax (80, int (graph.getBottom()));
-    const juce::Rectangle<int> area (8, 76, juce::jmax (1, getWidth() - 100), juce::jmax (1, bottom - 76));
+    const juce::Rectangle<int> area (8, 76, juce::jmax (1, getWidth() - (meterCollapsed ? 24 : 100)), juce::jmax (1, bottom - 76));
     for (auto* c : vizPanelPtrs()) c->setBounds (area);
     const int tabW = VizTabBar::preferredWidth();
     vizTabBar.setBounds (juce::jmax (0, (getWidth() - tabW) / 2), 46, tabW, 26);
+}
+
+//==============================================================================
+void SpectrumEditor::setMeterCollapsed (bool collapsed)
+{
+    meterCollapsed = collapsed;
+    signalMeter.setVisible (! collapsed);
+    processor.setUiSetting ("meterCollapsed", collapsed);
+    resized();
+    repaint();
+}
+
+void SpectrumEditor::setMeterStyle (int style)
+{
+    signalMeter.style = juce::jlimit (0, 2, style);
+    processor.setUiSetting ("meterStyle", signalMeter.style);
+    signalMeter.repaint();
 }
