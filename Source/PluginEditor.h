@@ -908,6 +908,10 @@ private:
 
     // RTA/FFT engine
     bool shouldUseRta() const;
+    juce::Path makeShadowPath (const float* hi, const float* lo, int n, const std::vector<float>& centres,
+                               float viewLo, float viewHi, float tiltDbPerOct) const;
+    std::array<float, 512> bandShadeMin{}, bandShadeMax{};
+    bool shadeValid = false, shadeReset = true;
     void prepareRtaIfNeeded();
     void getBandLayout (int& count, int& first, float& divisions) const;
     void getBandEdges (int index, int count, int first, float divisions, float& low, float& high) const;
@@ -1198,7 +1202,7 @@ public:
     // Preset marks and bubbles (defined in PresetData.h). `element` groups
     // several bubbles that describe the same instrument (for example the low,
     // mid and high hits of a kick) so the graph can show one element at a time.
-    struct Bubble { juce::String genre, element, name; float hz, db; float widthOct = 0.5f; juce::uint32 colour = 0; float heightDb = 0.0f; };
+    struct Bubble { juce::String genre, element, name; float hz, db; float widthOct = 0.5f; juce::uint32 colour = 0; float heightDb = 0.0f; bool locked = false; };
 
     // UI Controls
     juce::ComboBox analyzerProfile, mode, hold, refs, bands, top, range, rate, tilt, anchor, zoom, detail, channel, axis, graphHeight, plotStyle, smoothing, presetAdapt;
@@ -1263,6 +1267,11 @@ public:
     bool dragRecorded = false, inspecting = false;
     juce::Point<float> inspectPoint;
     int dragging = -1;
+    std::vector<Bubble> bubbleClipboard;
+    juce::Point<float> lastGraphPos { 0.0f, 0.0f };
+    void handleBandMenu (int id);
+    float snapBubbleHz (float hz) const;
+    void generateBubblesFromDelta();
     int hoverBubble = -1, resizingBubble = -1, resizeEdge = 0;
     int holdBeforeOff = 3;
     double lastFrame = 0;

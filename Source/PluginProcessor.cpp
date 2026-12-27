@@ -2394,13 +2394,19 @@ bool SpectrumProcessor::matchReferenceLevel (LoudnessMatchMode mode)
     if (! active)
         return false;
 
-    const float mixDb = mixIntegratedLufs();
-    const float refDb = matchLufsFor (*active);
+    // Medida RMS (interruptor en el menu Match): mezcla = nivel RMS suavizado de 5 s,
+    // referencia = RMS del archivo completo (levelDb).
+    const bool rmsMode = static_cast<bool> (getUiSetting ("matchRms", false));
+    const float mixDb = rmsMode ? mixRmsDb.load() : mixIntegratedLufs();
+    const float refDb = rmsMode ? active->levelDb : matchLufsFor (*active);
     const float target = loudnessTargetLufsValue.load();
     auto gain = [] (float value) { return juce::jlimit (-18.0f, 18.0f, value); };
 
     const bool haveMix = std::isfinite (mixDb) && mixDb > -119.0f;
     const bool haveRef = std::isfinite (refDb) && refDb > -119.0f;
+    // En modo RMS no hay objetivo en LUFS: Match LUFS no aplica.
+    if (rmsMode && mode == LoudnessMatchMode::ToLufs)
+        return false;
 
     switch (mode)
     {
@@ -2444,14 +2450,17 @@ bool SpectrumProcessor::matchAllReferences (LoudnessMatchMode mode)
     if (references.empty())
         return false;
 
-    const float mixDb = mixIntegratedLufs();
+    const bool rmsMode = static_cast<bool> (getUiSetting ("matchRms", false));
+    const float mixDb = rmsMode ? mixRmsDb.load() : mixIntegratedLufs();
     const float target = loudnessTargetLufsValue.load();
     const bool haveMix = std::isfinite (mixDb) && mixDb > -119.0f;
     auto gain = [] (float value) { return juce::jlimit (-18.0f, 18.0f, value); };
+    if (rmsMode && mode == LoudnessMatchMode::ToLufs)
+        return false;
 
     if (mode == LoudnessMatchMode::ToB)
     {
-        const float refDb = active ? matchLufsFor (*active) : -120.0f;
+        const float refDb = active ? (rmsMode ? active->levelDb : matchLufsFor (*active)) : -120.0f;
         if (! haveMix || ! std::isfinite (refDb) || refDb <= -119.0f)
             return false;
         mixGainDbValue.store (gain (refDb - mixDb));
@@ -3452,6 +3461,7 @@ void SpectrumProcessor::pushSpectrogramInput (const float* l, const float* r, in
     int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
     specFifo.prepareToWrite (n, s1, n1, s2, n2);
     const int k = n1 + n2;
+    specIn.fetch_add ((unsigned long long) n, std::memory_order_relaxed);
     if (k < n)
         specOverflow.fetch_add ((unsigned) (n - k), std::memory_order_relaxed);
 
@@ -3531,6 +3541,8 @@ void SpectrumProcessor::drainSpectrogram()
         specFifo.finishedRead (n1 + n2);
         spectrogram.clear();
         specOverflow.store (0, std::memory_order_relaxed);
+        specIn.store (0, std::memory_order_relaxed);
+        specDone.store (0, std::memory_order_relaxed);
     }
 
     // Configuracion del espectrograma: sus propios ajustes (no los del Analyzer).
@@ -3583,6 +3595,7 @@ void SpectrumProcessor::drainSpectrogram()
         specScratchR[(size_t) idx] = specFifoR[(size_t) (s2 + i)];
     }
     specFifo.finishedRead (n1 + n2);
+    specDone.fetch_add ((unsigned long long) (n1 + n2), std::memory_order_relaxed);
 
     // Trozos de exactamente 'hop' muestras: cada trozo produce una columna.
     const int hop = std::max (1, c.fftSize / c.overlap);

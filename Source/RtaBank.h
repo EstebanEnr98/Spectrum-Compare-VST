@@ -36,6 +36,9 @@ public:
         float  tiltSlopeDbPerOct = 0.0f;   // 0, 3, 4.5, 6, 9
         float  peakHoldMs      = 0.0f;
         int    channelMode     = 0;        // 0 L+R, 1 L, 2 R
+        bool   normalizeBandwidth = true; // +10*log10(N/3) dB per band (bandwidth normalization)
+        bool   rmsMode = false;           // true: levelsDb = RMS of the filtered band (+3.01 dB sine calibration)
+        float  rmsWindowMs = 1000.0f;     // exponential RMS averaging, 20 dB per window like the detector law
     };
 
     void prepare (double sampleRate);
@@ -51,6 +54,8 @@ public:
     const std::vector<float>& getBandCentersHz() const noexcept { return centers; }
     const std::vector<float>& getBandLevelsDb()  const noexcept { return levelsDb; }
     const std::vector<float>& getBandPeaksDb()   const noexcept { return peaksDb; }
+    // RMS of the band without the sine calibration (only valid when rmsMode is on).
+    const std::vector<float>& getBandRawRmsDb()  const noexcept { return rawRmsDb; }
 
     // Recovered ballistics law: coef = 0.1^(1000 / (timeMs * sampleRate)).
     static double ballisticsCoefficient (double timeMs, double sampleRate) noexcept
@@ -76,6 +81,9 @@ private:
         // once per band when the levels are read.
         float peakS = 1.0e-10f;
         float holdCount = 0.0f;
+        // RMS path: its own filter states so the peak detector is untouched.
+        Biquad rqL[kSections], rqR[kSections];
+        float powL = 0.0f, powR = 0.0f;
     };
 
     void rebuild();
@@ -83,7 +91,8 @@ private:
     Config cfg;
     double sr = 44100.0;
     std::vector<Band> bands;
-    std::vector<float> centers, levelsDb, peaksDb;
+    std::vector<float> centers, levelsDb, peaksDb, rawRmsDb;
+    float coefP = 0.0f;   // RMS averaging coefficient (per sample)
 
     float coefA = 0.0f, coefR = 0.0f;
     float holdSamples = 0.0f;

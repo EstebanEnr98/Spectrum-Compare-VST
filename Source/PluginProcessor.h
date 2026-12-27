@@ -483,6 +483,8 @@ public:
     void pushPhaseInput (const float* l, const float* r, int n);
     std::vector<float> specScratchL, specScratchR;   // solo hilo de UI
     std::atomic<unsigned> specOverflow { 0 };         // muestras que no cupieron en la FIFO
+    std::atomic<unsigned long long> specIn { 0 };     // DEBUG: muestras ofrecidas a la FIFO por el audio
+    std::atomic<unsigned long long> specDone { 0 };   // DEBUG: muestras consumidas por el hilo de UI
     std::atomic<bool>     specClearPending { false };
     Spectrogram::Config   specCfg {};                 // solo hilo de UI
     bool                  specHaveCfg = false;        // solo hilo de UI

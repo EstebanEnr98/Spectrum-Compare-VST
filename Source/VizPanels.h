@@ -676,9 +676,11 @@ public:
         // DEBUG: contadores del espectrograma (bloques descartados por lock).
         {
             const unsigned ov = proc.specOverflow.load (std::memory_order_relaxed);
-            g.setColour (juce::Colours::yellow);
-            g.drawText (juce::String::formatted ("DEBUG muestras perdidas %u | duracion %.1f s",
-                                                 ov, durationSec),
+            const unsigned long long in = proc.specIn.load (std::memory_order_relaxed);
+            const unsigned long long done = proc.specDone.load (std::memory_order_relaxed);
+            g.setColour (ov == 0 ? juce::Colours::yellow : juce::Colours::red);
+            g.drawText (juce::String::formatted ("DEBUG perdidas %u (%s) | entrada %llu | procesadas %llu | duracion %.1f s",
+                                                 ov, ov == 0 ? "OK" : "HAY PERDIDAS", in, done, durationSec),
                         juce::Rectangle<float> (x0 + 6.0f, y0 + 4.0f, w - 12.0f, 14.0f),
                         juce::Justification::left, false);
         }

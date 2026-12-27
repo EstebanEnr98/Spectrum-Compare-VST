@@ -1455,6 +1455,30 @@ std::vector<float> SpectrumEditor::displayCurve (const float* src, int n,
     return out;
 }
 
+juce::Path SpectrumEditor::makeShadowPath (const float* hi, const float* lo, int n,
+                                          const std::vector<float>& centres,
+                                          float viewLo, float viewHi, float tiltDbPerOct) const
+{
+    std::vector<juce::Point<float>> up, down;
+    for (int i = 0; i < n && i < int (centres.size()); ++i)
+    {
+        const float center = centres[size_t (i)];
+        if (center < viewLo || center > viewHi) continue;
+        if (hi[i] <= -150.0f || lo[i] <= -150.0f) continue;
+        const float tilt = tiltDbPerOct * std::log2 (center / 1000.0f);
+        const float x = xForHz (center);
+        up.emplace_back (x, yForDb (hi[i] + tilt));
+        down.emplace_back (x, yForDb (lo[i] + tilt));
+    }
+    juce::Path path;
+    if (up.size() < 2) return path;
+    path.startNewSubPath (up.front());
+    for (size_t k = 1; k < up.size(); ++k) path.lineTo (up[k]);
+    for (size_t k = down.size(); k-- > 0;) path.lineTo (down[k]);
+    path.closeSubPath();
+    return path;
+}
+
 juce::Path SpectrumEditor::makeCurvePath (const float* db, int n,
                                           const std::vector<float>& centres,
                                           float viewLo, float viewHi,
@@ -1505,7 +1529,11 @@ void SpectrumEditor::prepareRtaIfNeeded()
     const float fLow     = param (ParamIDs::rtaFreqLow);
     const float fHigh    = param (ParamIDs::rtaFreqHigh);
 
-    const int sig = detail.getSelectedId() * 10000000
+    const bool rmsOnCfg  = static_cast<bool> (processor.getUiSetting ("rtaRms", true));
+    const int  rmsWinCfg = juce::jlimit (0, 2, static_cast<int> (processor.getUiSetting ("rmsWinIdx", 1)));
+    const int sig = (static_cast<bool> (processor.getUiSetting ("bandNorm", true)) ? 1000000000 : 0)
+                  + (rmsOnCfg ? 500000000 : 0) + rmsWinCfg * 1000000
+                  + detail.getSelectedId() * 10000000
                   + channel.getSelectedId() * 100000
                   + juce::jlimit (0, 2000, int (release)) * 10
                   + juce::jlimit (0, 1000, int (attack))
@@ -1541,6 +1569,9 @@ void SpectrumEditor::prepareRtaIfNeeded()
     rc.peakHoldMs        = juce::jmax (0.0f, peakHold);
     rc.tiltSlopeDbPerOct = 0.0f;                 // editor applies the UI tilt once
     rc.channelMode       = 0;                    // popFFT already selected the channel
+    rc.normalizeBandwidth = static_cast<bool> (processor.getUiSetting ("bandNorm", true));
+    rc.rmsMode           = rmsOnCfg;
+    rc.rmsWindowMs       = (rmsWinCfg == 0) ? 500.0f : (rmsWinCfg == 2) ? 2000.0f : 1000.0f;
 
     rtaLive.setConfig (rc);
     rtaLive.prepare (sr);
@@ -1792,6 +1823,39 @@ void SpectrumEditor::showSettingsMenu()
     menu.addItem (15005, scUtf8 ("Promedio de slots cargados"), true, referenceAverageEnabled);
     menu.addItem (15007, scUtf8 ("Historial LUFS"), true, lufsHistoryEnabled);
     {
+        juce::PopupMenu bandMenu;
+        bandMenu.addItem (18001, scUtf8 ("Normalizar bandas por ancho (ruido igual en 31, 63 y 127)"), true,
+                          static_cast<bool> (processor.getUiSetting ("bandNorm", true)));
+        bandMenu.addItem (18070, scUtf8 ("Nivel principal en RMS (en vez de pico)"), true,
+                          static_cast<bool> (processor.getUiSetting ("rtaRms", true)));
+        {
+            juce::PopupMenu rmsWinMenu;
+            const int winNow = juce::jlimit (0, 2, static_cast<int> (processor.getUiSetting ("rmsWinIdx", 1)));
+            rmsWinMenu.addItem (18071, scUtf8 ("0,5 s (responde rapido)"), true, winNow == 0);
+            rmsWinMenu.addItem (18072, scUtf8 ("1 s (recomendado)"), true, winNow == 1);
+            rmsWinMenu.addItem (18073, scUtf8 ("2 s (mas estable)"), true, winNow == 2);
+            bandMenu.addSubMenu (scUtf8 ("Ventana RMS"), rmsWinMenu);
+        }
+        juce::PopupMenu snapMenu;
+        const int snapNow = static_cast<int> (processor.getUiSetting ("bubbleSnap", 0));
+        snapMenu.addItem (18010, "Sin snap", true, snapNow == 0);
+        snapMenu.addItem (18011, "1/3 de octava", true, snapNow == 1);
+        snapMenu.addItem (18012, "1/6 de octava", true, snapNow == 2);
+        snapMenu.addItem (18013, "1/12 de octava", true, snapNow == 3);
+        snapMenu.addItem (18014, "Nota musical (temperamento igual, A4 = 440 Hz)", true, snapNow == 4);
+        bandMenu.addSubMenu ("Snap de burbujas", snapMenu);
+        bandMenu.addSeparator();
+        bandMenu.addItem (18020, "Bloquear todas las burbujas", canEditBubblesNow());
+        bandMenu.addItem (18021, "Desbloquear todas las burbujas", canEditBubblesNow());
+        bandMenu.addSeparator();
+        bandMenu.addItem (18030, "Notas del preset...", true);
+        bandMenu.addItem (18040, "Exportar reporte (.md)", true);
+        bandMenu.addItem (18050, "Generar burbujas desde la delta (8 mayores)", canEditBubblesNow());
+        bandMenu.addItem (18060, "Sombra de maximo y minimo (curva de mezcla)", true,
+                          static_cast<bool> (processor.getUiSetting ("bandShade", false)));
+        menu.addSubMenu (scUtf8 ("Bandas, burbujas y reporte"), bandMenu);
+    }
+    {
         juce::PopupMenu upd;
         const juce::String updLabels[] = { scUtf8 ("Cada bloque (10 ms)"),
                                            scUtf8 ("Cada 2 bloques (21 ms)"),
@@ -1830,6 +1894,12 @@ void SpectrumEditor::showSettingsMenu()
                         [safe] (int choice)
     {
         if (!safe || choice <= 0) return;
+
+        if (choice >= 18001 && choice <= 18080)
+        {
+            safe->handleBandMenu (choice);
+            return;
+        }
 
         if (choice == 14001)
         {
@@ -3078,6 +3148,17 @@ void SpectrumEditor::paint (juce::Graphics& g)
         }
         else
         {
+            if (static_cast<bool> (processor.getUiSetting ("bandShade", false)) && shadeValid)
+            {
+                const auto shade = makeShadowPath (bandShadeMax.data(), bandShadeMin.data(), n, centres,
+                                                   viewLo, viewHi, tiltDbPerOct);
+                if (! shade.isEmpty())
+                {
+                    g.setColour (juce::Colour (0xffeea63a).withAlpha (0.16f));
+                    g.fillPath (shade);
+                }
+            }
+
             // Line / Fill / Half Fill / XRay. Fill closes the trace down to the
             // graph floor, so the area under the spectrum is shaded.
             auto drawTrace = [&] (const std::vector<float>& values, juce::Colour colour,
@@ -5158,9 +5239,23 @@ void SpectrumEditor::timerCallback()
                 return float (10.0 * std::log10 (juce::jmax (1.0e-12, p)));
             };
 
+            if (shadeReset || ! shadeValid)
+            {
+                bandShadeMin.fill (-200.0f);
+                bandShadeMax.fill (-200.0f);
+                shadeReset = false;
+                shadeValid = true;
+            }
+
             for (int i = 0; i < n; ++i)
             {
                 bandSmoothed[i] = vals[size_t (i)];
+                if (bandSmoothed[i] > -150.0f)
+                {
+                    bandShadeMax[i] = juce::jmax (bandShadeMax[i], bandSmoothed[i]);
+                    bandShadeMin[i] = bandShadeMin[i] <= -199.0f ? bandSmoothed[i]
+                                                                 : juce::jmin (bandShadeMin[i], bandSmoothed[i]);
+                }
                 bandPower[i] = vals[size_t (i)];
                 bandPeak[i] = i < int (peaks.size()) ? peaks[size_t (i)] : vals[size_t (i)];
 
@@ -5750,6 +5845,7 @@ void SpectrumEditor::addBubble()
 
 void SpectrumEditor::mouseMove (const juce::MouseEvent& e)
 {
+    lastGraphPos = e.position;
     int hover = -1;
     bool onEdge = false;
     int edge = 0;
@@ -5849,6 +5945,11 @@ void SpectrumEditor::mouseDown (const juce::MouseEvent& e)
                                 juce::dontSendNotification);
                 return;
             }
+            if (bubbles[(size_t) hit].locked)
+            {
+                status.setText ("Burbuja bloqueada (tecla L para desbloquear)", juce::dontSendNotification);
+                return;
+            }
             checkpointBubbles();
             bubbles.erase (bubbles.begin() + hit);
             saveBubbles();
@@ -5918,7 +6019,7 @@ void SpectrumEditor::mouseDown (const juce::MouseEvent& e)
     {
         int edge = 0;
         const int edgeHit = bubbleEdgeAt (e.position, edge);
-        if (edgeHit >= 0)
+        if (edgeHit >= 0 && ! bubbles[(size_t) edgeHit].locked)
         {
             resizingBubble = edgeHit;
             resizeEdge = edge;
@@ -5929,6 +6030,8 @@ void SpectrumEditor::mouseDown (const juce::MouseEvent& e)
     }
 
     dragging = bubbleAt (e.position);
+    if (dragging >= 0 && bubbles[(size_t) dragging].locked)
+        dragging = -1;
 
     if (dragging < 0 && graph.contains (e.position))
     {
@@ -6023,7 +6126,7 @@ void SpectrumEditor::mouseDrag (const juce::MouseEvent& e)
 
     auto& b = bubbles[size_t (dragging)];
     float y = juce::jlimit (0.0f, 1.0f, (graph.getBottom() - e.position.y) / graph.getHeight());
-    b.hz = hzForX (e.position.x);
+    b.hz = snapBubbleHz (hzForX (e.position.x));
     b.db = topDb() - rangeDb() + y * rangeDb() - float (displayGain.getValue());
     saveBubbles();
     repaint();
@@ -6147,6 +6250,212 @@ void SpectrumEditor::mouseDoubleClick (const juce::MouseEvent& e)
     repaint();
 }
 
+float SpectrumEditor::snapBubbleHz (float hz) const
+{
+    const int mode = static_cast<int> (processor.getUiSetting ("bubbleSnap", 0));
+    if (mode <= 0 || ! (hz > 0.0f))
+        return hz;
+    if (mode == 4)
+    {
+        const double k = std::round (12.0 * std::log2 (hz / 440.0));
+        return (float) (440.0 * std::pow (2.0, k / 12.0));
+    }
+    // Misma rejilla que el banco: 20 kHz es un centro de banda.
+    const double N = mode == 1 ? 3.0 : mode == 2 ? 6.0 : 12.0;
+    const double k = std::round (std::log2 (hz / 20000.0) * N);
+    return (float) (20000.0 * std::pow (2.0, k / N));
+}
+
+void SpectrumEditor::generateBubblesFromDelta()
+{
+    if (! canEditBubblesNow())
+    {
+        status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"), juce::dontSendNotification);
+        return;
+    }
+    if (! processor.hasLoadedReference())
+    {
+        status.setText ("Carga una referencia para generar burbujas desde la delta", juce::dontSendNotification);
+        return;
+    }
+
+    int count = 0, first = 0;
+    float divisions = 6.0f;
+    getBandLayout (count, first, divisions);
+    count = juce::jmin (count, int (bandSmoothed.size()), int (referenceBandSmoothed.size()));
+    const bool useRtaCentres = shouldUseRta() && ! rtaLive.getBandCentersHz().empty();
+    const float tilt = tiltSlope();
+
+    struct Candidate { float delta, hz, refDb, widthOct; };
+    std::vector<Candidate> cands;
+    for (int i = 0; i < count; ++i)
+    {
+        float low = 0.0f, high = 0.0f, hz = 0.0f;
+        if (useRtaCentres && i < int (rtaLive.getBandCentersHz().size()))
+        {
+            hz = rtaLive.getBandCentersHz()[(size_t) i];
+        }
+        else
+        {
+            getBandEdges (i, count, first, divisions, low, high);
+            hz = std::sqrt (low * high);
+        }
+        const float mixDb = bandSmoothed[(size_t) i];
+        const float refDb = referenceBandSmoothed[(size_t) i];
+        if (! (hz > 0.0f) || mixDb <= -100.0f || refDb <= -100.0f)
+            continue;
+        cands.push_back ({ mixDb - refDb, hz, refDb + tilt * std::log2 (hz / 1000.0f), 1.0f / divisions });
+    }
+
+    std::sort (cands.begin(), cands.end(), [] (const Candidate& a, const Candidate& b)
+               { return std::abs (a.delta) > std::abs (b.delta); });
+
+    checkpointBubbles();
+    int made = 0;
+    for (const auto& c : cands)
+    {
+        if (made >= 8 || std::abs (c.delta) < 2.0f)
+            break;
+        Bubble b;
+        b.genre = genre.getText();
+        b.element = "Delta";
+        b.name = "Delta " + juce::String (int (std::round (c.hz))) + " Hz";
+        b.hz = c.hz;
+        b.db = c.refDb - float (displayGain.getValue());
+        b.widthOct = juce::jlimit (0.05f, 4.0f, c.widthOct);
+        bubbles.push_back (b);
+        ++made;
+    }
+
+    if (made == 0)
+    {
+        status.setText ("Sin diferencias de 2 dB o mas para generar burbujas", juce::dontSendNotification);
+        return;
+    }
+    saveBubbles();
+    status.setText (juce::String (made) + " burbujas generadas desde la delta (nivel de la referencia)",
+                    juce::dontSendNotification);
+    repaint();
+}
+
+void SpectrumEditor::handleBandMenu (int id)
+{
+    if (id == 18070)
+    {
+        const bool on = ! static_cast<bool> (processor.getUiSetting ("rtaRms", true));
+        processor.setUiSetting ("rtaRms", on);
+        rtaConfigSignature = -1;
+        status.setText (on ? "Nivel principal: RMS" : "Nivel principal: pico", juce::dontSendNotification);
+        repaint();
+        return;
+    }
+    if (id >= 18071 && id <= 18073)
+    {
+        processor.setUiSetting ("rmsWinIdx", id - 18071);
+        rtaConfigSignature = -1;
+        status.setText ("Ventana RMS actualizada", juce::dontSendNotification);
+        repaint();
+        return;
+    }
+    if (id == 18001)
+    {
+        const bool on = ! static_cast<bool> (processor.getUiSetting ("bandNorm", true));
+        processor.setUiSetting ("bandNorm", on);
+        status.setText (on ? "Normalizacion por ancho: activa" : "Normalizacion por ancho: desactivada",
+                        juce::dontSendNotification);
+        repaint();
+        return;
+    }
+    if (id >= 18010 && id <= 18014)
+    {
+        processor.setUiSetting ("bubbleSnap", id - 18010);
+        status.setText ("Snap de burbujas actualizado", juce::dontSendNotification);
+        return;
+    }
+    if (id == 18020 || id == 18021)
+    {
+        if (! canEditBubblesNow())
+        {
+            status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"), juce::dontSendNotification);
+            return;
+        }
+        checkpointBubbles();
+        for (auto& b : bubbles)
+            b.locked = (id == 18020);
+        saveBubbles();
+        status.setText (id == 18020 ? "Burbujas bloqueadas" : "Burbujas desbloqueadas", juce::dontSendNotification);
+        repaint();
+        return;
+    }
+    if (id == 18030)
+    {
+        auto* dialog = new juce::AlertWindow ("Notas del preset",
+                                              scUtf8 ("Texto libre dentro del preset. Se conserva al guardar el preset."),
+                                              juce::MessageBoxIconType::NoIcon);
+        dialog->addTextEditor ("notes", processor.preset.getProperty ("notes", juce::String()).toString(), "Notas");
+        dialog->addButton ("Guardar", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        dialog->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        juce::Component::SafePointer<SpectrumEditor> safe (this);
+        juce::Component::SafePointer<juce::AlertWindow> safeDialog (dialog);
+        dialog->enterModalState (true, juce::ModalCallbackFunction::create (
+            [safe, safeDialog] (int result)
+        {
+            if (result != 1 || safe == nullptr || safeDialog == nullptr)
+                return;
+            safe->processor.preset.setProperty ("notes", safeDialog->getTextEditorContents ("notes"), nullptr);
+            safe->status.setText ("Notas guardadas en el preset", juce::dontSendNotification);
+        }), true);
+        return;
+    }
+    if (id == 18050)
+    {
+        generateBubblesFromDelta();
+        return;
+    }
+    if (id == 18060)
+    {
+        const bool on = ! static_cast<bool> (processor.getUiSetting ("bandShade", false));
+        processor.setUiSetting ("bandShade", on);
+        shadeReset = true;
+        status.setText (on ? "Sombra de maximo y minimo: activa" : "Sombra de maximo y minimo: desactivada",
+                        juce::dontSendNotification);
+        repaint();
+        return;
+    }
+    if (id == 18040)
+    {
+        const auto now = juce::Time::getCurrentTime();
+        const int snapMode = static_cast<int> (processor.getUiSetting ("bubbleSnap", 0));
+        const char* snapNames[] = { "sin snap", "1/3 oct", "1/6 oct", "1/12 oct", "nota" };
+        const float dr = processor.vizDrDb.load();
+        juce::String md;
+        md << "# Reporte Ultimate Reference\n\n";
+        md << "Generado: " << now.toString (true, true) << "\n\n";
+        md << "## Medidas en vivo\n\n| Medida | Valor |\n|---|---|\n";
+        md << "| Pico L (dBFS) | " << juce::String (processor.vizPeakL.load(), 2) << " |\n";
+        md << "| Pico R (dBFS) | " << juce::String (processor.vizPeakR.load(), 2) << " |\n";
+        md << "| RMS (dB) | " << juce::String (processor.vizRmsDb.load(), 2) << " |\n";
+        md << "| Correlacion | " << juce::String (processor.vizCorr.load(), 3) << " |\n";
+        md << "| DR (dB) | " << (dr > -99.0f ? juce::String (dr, 1) : juce::String ("--")) << " |\n\n";
+        md << "## Ajustes de bandas\n\n";
+        md << "- Normalizacion por ancho: " << (static_cast<bool> (processor.getUiSetting ("bandNorm", true)) ? "si" : "no") << "\n";
+        md << "- Snap de burbujas: " << snapNames[juce::jlimit (0, 4, snapMode)] << "\n\n";
+        md << "## Burbujas (" << juce::String ((int) bubbles.size()) << ")\n\n";
+        md << "| Nombre | Hz | dB | Ancho (oct) | Bloqueada |\n|---|---|---|---|---|\n";
+        for (const auto& b : bubbles)
+            md << "| " << b.name << " | " << juce::String (b.hz, 1) << " | " << juce::String (b.db, 1)
+               << " | " << juce::String (b.widthOct, 2) << " | " << (b.locked ? "si" : "no") << " |\n";
+        md << "\n## Notas\n\n" << processor.preset.getProperty ("notes", juce::String()).toString() << "\n";
+        const auto file = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+                              .getChildFile ("UltimateReference_reporte_" + now.formatted ("%Y%m%d_%H%M%S") + ".md");
+        if (file.replaceWithText (md))
+            status.setText ("Reporte guardado: " + file.getFullPathName(), juce::dontSendNotification);
+        else
+            status.setText ("No se pudo guardar el reporte", juce::dontSendNotification);
+        return;
+    }
+}
+
 bool SpectrumEditor::keyPressed (const juce::KeyPress& k)
 {
     // Digits 1-9 and 0 isolate one of the ten fixed bands while the editor has
@@ -6200,6 +6509,77 @@ bool SpectrumEditor::keyPressed (const juce::KeyPress& k)
         if (index >= 0 && ! mods.isShiftDown())
         {
             setSoloBand (index, true);
+            return true;
+        }
+    }
+
+    // Burbujas: Ctrl+C copia la de debajo del cursor, Ctrl+V pega en el cursor,
+    // Ctrl+D duplica un tercio de octava mas arriba, y L bloquea o desbloquea.
+    {
+        const int code = k.getKeyCode();
+        const bool cmd = mods.isCommandDown() || mods.isCtrlDown();
+        const bool validHover = juce::isPositiveAndBelow (hoverBubble, int (bubbles.size()));
+        if (cmd && ! mods.isAltDown() && (code == 'c' || code == 'C'))
+        {
+            if (validHover)
+            {
+                bubbleClipboard = { bubbles[(size_t) hoverBubble] };
+                status.setText ("Burbuja copiada", juce::dontSendNotification);
+            }
+            return true;
+        }
+        if (cmd && ! mods.isAltDown() && (code == 'v' || code == 'V'))
+        {
+            if (bubbleClipboard.empty())
+                return true;
+            if (! canEditBubblesNow())
+            {
+                status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"), juce::dontSendNotification);
+                return true;
+            }
+            checkpointBubbles();
+            const bool atCursor = graph.contains (lastGraphPos);
+            for (auto b : bubbleClipboard)
+            {
+                b.hz = atCursor ? snapBubbleHz (hzForX (lastGraphPos.x)) : b.hz * 1.1892f;
+                b.locked = false;
+                bubbles.push_back (b);
+            }
+            saveBubbles();
+            status.setText ("Burbuja pegada", juce::dontSendNotification);
+            repaint();
+            return true;
+        }
+        if (cmd && ! mods.isAltDown() && (code == 'd' || code == 'D') && validHover)
+        {
+            if (! canEditBubblesNow())
+            {
+                status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"), juce::dontSendNotification);
+                return true;
+            }
+            checkpointBubbles();
+            auto copy = bubbles[(size_t) hoverBubble];
+            copy.hz *= 1.1892f;
+            copy.locked = false;
+            bubbles.push_back (copy);
+            saveBubbles();
+            status.setText ("Burbuja duplicada", juce::dontSendNotification);
+            repaint();
+            return true;
+        }
+        if (! cmd && ! mods.isAltDown() && (code == 'l' || code == 'L') && validHover)
+        {
+            if (! canEditBubblesNow())
+            {
+                status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"), juce::dontSendNotification);
+                return true;
+            }
+            checkpointBubbles();
+            bubbles[(size_t) hoverBubble].locked = ! bubbles[(size_t) hoverBubble].locked;
+            saveBubbles();
+            status.setText (bubbles[(size_t) hoverBubble].locked ? "Burbuja bloqueada" : "Burbuja desbloqueada",
+                            juce::dontSendNotification);
+            repaint();
             return true;
         }
     }
@@ -6305,6 +6685,7 @@ void SpectrumEditor::saveBubbles()
         n.setProperty ("widthOct", b.widthOct, nullptr);
         n.setProperty ("colour", int (b.colour), nullptr);
         n.setProperty ("heightDb", b.heightDb, nullptr);
+        n.setProperty ("locked", b.locked, nullptr);
         processor.preset.addChild (n, -1, nullptr);
     }
 }
@@ -6331,7 +6712,7 @@ void SpectrumEditor::loadBubbles()
         bubbles.push_back ({n["genre"].toString(), elementName, name,
                             float (n["hz"]), float (n["db"]), width,
                             juce::uint32 (int (n.getProperty ("colour", 0))),
-                            heightDb});
+                            heightDb, static_cast<bool> (n.getProperty ("locked", false))});
     }
 }
 

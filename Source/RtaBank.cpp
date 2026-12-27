@@ -140,6 +140,8 @@ void RtaBank::reset()
         b.envL = b.envR = 0.0f;
         b.peakS = peakSFromDb (-200.0f, b.gainDb);
         b.holdCount = 0.0f;
+        b.powL = b.powR = 0.0f;
+        for (int s = 0; s < kSections; ++s) { b.rqL[s].reset(); b.rqR[s].reset(); }
     }
     std::fill (peaksDb.begin(), peaksDb.end(), -200.0f);
 }
@@ -188,7 +190,11 @@ void RtaBank::rebuild()
         b.fc = (float) fc;
 
         const double octFrom1k = (idx - N * std::log2 (1000.0)) / N;
-        double gdb = octFrom1k * (double) cfg.tiltSlopeDbPerOct;
+        // Normalizacion por ancho de banda: la energia de ruido en una banda crece con su
+        // ancho (1/N oct). Sin esto 127 bandas leen ~6 dB menos que 31 para el mismo material.
+        // Se refiere a 1/3 de octava: +10*log10(N/3) dB.
+        const double bandwidthDb = cfg.normalizeBandwidth ? 10.0 * std::log10 ((double) N / 3.0) : 0.0;
+        double gdb = octFrom1k * (double) cfg.tiltSlopeDbPerOct + bandwidthDb;
         if (gdb <= -100.0) gdb = -200.0;
         b.gainDb = (float) gdb;
 
@@ -206,6 +212,8 @@ void RtaBank::rebuild()
             b.bqL[s].reset();
             b.bqR[s] = b.bqL[s];
             b.bqR[s].reset();
+            b.rqL[s] = b.bqL[s]; b.rqL[s].reset();
+            b.rqR[s] = b.bqL[s]; b.rqR[s].reset();
         }
 
         b.peakS = peakSFromDb (-200.0f, b.gainDb);
@@ -221,12 +229,37 @@ void RtaBank::rebuild()
 
     holdSamples    = std::max (0.0f, cfg.peakHoldMs) * 0.001f * (float) sr;
     decayPerSample = 60.0f / (float) sr;   // 60 dB/s after hold expires
+
+    // RMS window: the averaged power falls 20 dB in rmsWindowMs (exponential average).
+    coefP = (float) std::pow (0.1, 1.0 / (std::max (1.0f, cfg.rmsWindowMs) * 0.001 * sr) * 2.0);
+    rawRmsDb.assign ((size_t) bands.size(), -200.0f);
 }
 
 void RtaBank::process (const float* left, const float* right, int numSamples)
 {
     if (dirty) rebuild();
     if (bands.empty()) return;
+
+    // RMS path (own filter states): mean power of the band output per channel.
+    if (cfg.rmsMode)
+    {
+        const float cp = coefP, om = 1.0f - coefP;
+        for (auto& bd : bands)
+        {
+            for (int i = 0; i < numSamples; ++i)
+            {
+                float yl = left[i];
+                for (int s = 0; s < bd.numSections; ++s) yl = bd.rqL[s].process (yl);
+                bd.powL = cp * bd.powL + om * yl * yl;
+                if (right != nullptr)
+                {
+                    float yr = right[i];
+                    for (int s = 0; s < bd.numSections; ++s) yr = bd.rqR[s].process (yr);
+                    bd.powR = cp * bd.powR + om * yr * yr;
+                }
+            }
+        }
+    }
 
     const int mode = cfg.channelMode;
 
@@ -606,7 +639,17 @@ void RtaBank::process (const float* left, const float* right, int numSamples)
                         : (mode == 2) ? bd.envR
                                       : 0.5f * (bd.envL + bd.envR);
 
-        levelsDb[b] = 20.0f * std::log10 (lvl + 1e-9f) + bd.gainDb;
+        if (cfg.rmsMode)
+        {
+            const float pw = (mode == 1) ? bd.powL : (mode == 2) ? bd.powR : 0.5f * (bd.powL + bd.powR);
+            // Real band RMS (without the bandwidth normalization offset) and the displayed
+            // curve (with it), plus the sine calibration so a sine reads its peak.
+            const float normOff = cfg.normalizeBandwidth ? 10.0f * std::log10 ((float) cfg.filtersPerOct / 3.0f) : 0.0f;
+            rawRmsDb[b] = 10.0f * std::log10 (pw + 1e-12f) + bd.gainDb - normOff;
+            levelsDb[b] = rawRmsDb[b] + normOff + 3.0103f;
+        }
+        else
+            levelsDb[b] = 20.0f * std::log10 (lvl + 1e-9f) + bd.gainDb;
         peaksDb[b]  = 20.0f * std::log10 (bd.peakS) + bd.gainDb;
     }
 }

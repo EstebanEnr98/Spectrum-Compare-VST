@@ -2228,6 +2228,9 @@ void ReferencePanel::showMatchMenu()
     menu.addItem (5, u8 ("Match todas las pistas -> A"));
     menu.addItem (6, u8 ("Match todas las pistas -> B"));
     menu.addItem (7, u8 ("Match todas las pistas -> mas bajo"));
+    menu.addSeparator();
+    menu.addItem (8, u8 ("Medir con RMS (en vez de LUFS)"), true,
+                  static_cast<bool> (processor.getUiSetting ("matchRms", false)));
 
     auto safe = juce::Component::SafePointer<ReferencePanel> (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&matchButton),
@@ -2235,6 +2238,13 @@ void ReferencePanel::showMatchMenu()
                         {
                             if (safe == nullptr || result == 0)
                                 return;
+
+                            if (result == 8)
+                            {
+                                const bool on = ! static_cast<bool> (safe->processor.getUiSetting ("matchRms", false));
+                                safe->processor.setUiSetting ("matchRms", on);
+                                return;
+                            }
 
                             using Mode = SpectrumProcessor::LoudnessMatchMode;
                             Mode mode = Mode::ToA;
