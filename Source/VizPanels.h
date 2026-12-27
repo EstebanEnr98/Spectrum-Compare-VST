@@ -404,7 +404,7 @@ public:
             phaseDens.assign ((size_t) kN * kN, 0.0f);
             phaseImg = juce::Image (juce::Image::ARGB, kN, kN, true);
         }
-        for (auto& v : phaseDens) v *= 0.90f;
+        for (auto& v : phaseDens) v *= 0.85f;
         for (const auto& p : pts)
         {
             const float sx = (p.y - p.x) * 0.5f, sy = (p.x + p.y) * 0.5f;   // rango -1..+1
@@ -420,11 +420,23 @@ public:
                 for (int x = 0; x < kN; ++x)
                 {
                     const float d = phaseDens[(size_t) y * kN + x];
-                    const float a = juce::jlimit (0.0f, 1.0f, std::sqrt (d / 4.0f));
+                    const float a = juce::jlimit (0.0f, 1.0f, std::sqrt (d / 6.0f));
                     bd.setPixelColour (x, y, a > 0.0f ? base.withAlpha (a * 0.9f) : juce::Colours::transparentBlack);
                 }
         }
-        g.drawImage (phaseImg, sq);
+        // Recorte al rombo: nada se dibuja fuera de la forma del phase scope.
+        {
+            juce::Path diamondClip;
+            diamondClip.startNewSubPath (cx, cy - half);
+            diamondClip.lineTo (cx + half, cy);
+            diamondClip.lineTo (cx, cy + half);
+            diamondClip.lineTo (cx - half, cy);
+            diamondClip.closeSubPath();
+            g.saveState();
+            g.reduceClipRegion (diamondClip);
+            g.drawImage (phaseImg, sq);
+            g.restoreState();
+        }
 
         // Barra de correlacion (-1 .. +1)
         const auto bottomArea = area.removeFromBottom (bottomH).toFloat().withTrimmedLeft (0.0f);
