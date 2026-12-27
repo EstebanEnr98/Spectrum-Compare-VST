@@ -546,7 +546,7 @@ public:
             const juce::Rectangle<float> cell ((float) (area.getX() + col * (cw + 10)), (float) (area.getY() + row * (ch + 10)),
                                                (float) cw, (float) ch);
             const float value = proc.vizVu[(ppm ? 4 : 0) + k].load();
-            drawGauge (g, cell, names[k], value);
+            drawGauge (g, cell, names[k], value, ppm ? "dB" : "VU");
         }
     }
 
@@ -557,7 +557,7 @@ private:
         return juce::degreesToRadians (-60.0f + 120.0f * t);
     }
 
-    static void drawGauge (juce::Graphics& g, juce::Rectangle<float> r, const char* name, float db)
+    static void drawGauge (juce::Graphics& g, juce::Rectangle<float> r, const char* name, float db, const char* unit)
     {
         g.setColour (VizUi::cream());
         g.fillRoundedRectangle (r, 6.0f);
@@ -602,6 +602,14 @@ private:
         g.setColour (juce::Colour (0xff111111));
         g.setFont (22.0f);
         g.drawText (name, juce::Rectangle<float> (r.getCentreX() - 40.0f, py - R * 0.42f, 80.0f, 26.0f),
+                    juce::Justification::centred, false);
+
+        // Valor numerico real (la aguja se queda en el tope de -20 / +3).
+        // Muestra cuanto supera el tope cuando la senal esta por encima de la escala.
+        const juce::String txt = db <= -99.0f ? juce::String ("--")
+                                              : juce::String (db, 1) + " " + juce::String (unit);
+        g.setFont (13.0f);
+        g.drawText (txt, juce::Rectangle<float> (r.getX() + 4.0f, r.getBottom() - 20.0f, r.getWidth() - 8.0f, 16.0f),
                     juce::Justification::centred, false);
     }
 };
