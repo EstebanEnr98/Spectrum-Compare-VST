@@ -462,14 +462,13 @@ public:
 
     // ---- v0.42: visualizaciones (pestanas del editor) ----
     // El editor escribe vizTab/vizPpm; el audio publica los atomicos o, para
-    // phase y espectrograma, llena vizPoints / Spectrogram bajo vizMutex.
+    // phase (muestras por FIFO) y espectrograma (FIFO + hilo de consumo).
     std::atomic<int>   vizTab { 3 };      // 0 meter, 1 phase, 2 vu, 3 spectrum, 4 spectrogram
     std::atomic<bool>  vizPpm { false };  // VU (false) / PPM (true)
     std::atomic<float> vizPeakL { -100.0f }, vizPeakR { -100.0f };
     std::atomic<float> vizRmsDb { -100.0f }, vizCorr { 0.0f };
     std::atomic<float> vizVu[8] { { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f },
                                   { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f } };
-    std::mutex vizMutex;
     // Espectrograma (v0.44): el audio solo copia muestras a esta FIFO, sin lock.
     // El hilo de UI (drainSpectrogram) las procesa y dibuja. Asi no se pierde audio.
     static constexpr int specFifoSize = 1 << 17;
@@ -488,7 +487,6 @@ public:
     Spectrogram::Config   specCfg {};                 // solo hilo de UI
     bool                  specHaveCfg = false;        // solo hilo de UI
     void pushSpectrogramInput (const float* l, const float* r, int n);
-    std::vector<PhaseScope::Point> vizPoints;
     // v0.43: DR14 (bloques de 3 s por canal; RMS del 20 % mas fuerte; pico = 2do pico).
     // Solo lo toca el hilo de audio.
     std::atomic<float> vizDrDb { -100.0f };

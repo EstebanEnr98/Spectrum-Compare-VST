@@ -385,32 +385,31 @@ public:
         const auto sq = plotArea.withSizeKeepingCentre (side, side).toFloat();
         const float cx = sq.getCentreX(), cy = sq.getCentreY(), half = (float) side * 0.5f;
 
+        // Lissajous y Polar: rombo (mid vertical, side horizontal). XY: cuadrado (L, R).
+        const bool xyMode = proc.uiChoice (ParamIDs::phaseScopeDisplayMode) == 2;
+        juce::Path shape;
+        if (xyMode)
+            shape.addRectangle (sq);
+        else
+        {
+            shape.startNewSubPath (cx, cy - half);
+            shape.lineTo (cx + half, cy);
+            shape.lineTo (cx, cy + half);
+            shape.lineTo (cx - half, cy);
+            shape.closeSubPath();
+        }
+
         g.setColour (gridCol());
-        g.drawRect (sq, 1.0f);
-        juce::Path d;
-        d.startNewSubPath (cx, cy - half);
-        d.lineTo (cx + half, cy);
-        d.lineTo (cx, cy + half);
-        d.lineTo (cx - half, cy);
-        d.closeSubPath();
-        g.strokePath (d, juce::PathStrokeType (1.0f));
+        g.strokePath (shape, juce::PathStrokeType (1.0f));
         g.setColour (gridSoft());
         g.drawLine (cx, sq.getY(), cx, sq.getBottom(), 1.0f);
         g.drawLine (sq.getX(), cy, sq.getRight(), cy, 1.0f);
 
-        // Recorte al rombo: nada se dibuja fuera de la forma del phase scope.
-        {
-            juce::Path diamondClip;
-            diamondClip.startNewSubPath (cx, cy - half);
-            diamondClip.lineTo (cx + half, cy);
-            diamondClip.lineTo (cx, cy + half);
-            diamondClip.lineTo (cx - half, cy);
-            diamondClip.closeSubPath();
-            g.saveState();
-            g.reduceClipRegion (diamondClip);
-            g.drawImage (phaseImg, sq);
-            g.restoreState();
-        }
+        // Recorte a la forma: nada se dibuja fuera del phase scope.
+        g.saveState();
+        g.reduceClipRegion (shape);
+        g.drawImage (phaseImg, sq);
+        g.restoreState();
 
         // Barra de correlacion (-1 .. +1)
         const auto bottomArea = area.removeFromBottom (bottomH).toFloat().withTrimmedLeft (0.0f);
@@ -461,12 +460,15 @@ private:
         }
         for (auto& v : phaseDens) v *= keep;
 
-        // Lissajous: horizontal = side (L-R)/2, vertical = mid (L+R)/2.
+        // Lissajous / Polar: horizontal = side (L-R)/2, vertical = mid (L+R)/2.
+        // XY: horizontal = L, vertical = R.
+        const bool xyMode = proc.uiChoice (ParamIDs::phaseScopeDisplayMode) == 2;
         const int n = proc.popPhaseSamples (phL.data(), phR.data(), (int) phL.size());
         for (int i = 0; i < n; ++i)
         {
-            const float sx = (phL[(size_t) i] - phR[(size_t) i]) * 0.5f;
-            const float sy = (phL[(size_t) i] + phR[(size_t) i]) * 0.5f;
+            const float l = phL[(size_t) i], r = phR[(size_t) i];
+            const float sx = xyMode ? l : (l - r) * 0.5f;
+            const float sy = xyMode ? r : (l + r) * 0.5f;
             const int ix = juce::jlimit (0, kN - 1, (int) ((sx + 1.0f) * 0.5f * (kN - 1) + 0.5f));
             const int iy = juce::jlimit (0, kN - 1, (int) ((1.0f - sy) * 0.5f * (kN - 1) + 0.5f));
             phaseDens[(size_t) iy * (size_t) kN + (size_t) ix] += 1.0f;
@@ -606,7 +608,7 @@ private:
 
 // ---------------------------------------------------------------------------
 // SPECTROGRAM: historial de espectros (columnas = tiempo, eje Y log 20 Hz-20 kHz).
-// Lee las columnas del Spectrogram del procesador bajo vizMutex y genera una
+// Lee las columnas del Spectrogram del procesador bajo su lock y genera una
 // imagen a ~10 Hz.
 class SpectrogramPanel : public VizPanelBase
 {

@@ -12,9 +12,6 @@ void PhaseScope::prepare (double sampleRate)
     ringR2.assign ((size_t) len, 0.0);
     ringLR.assign ((size_t) len, 0.0);
 
-    points.assign (2048, Point{});
-    pointAlpha.assign (2048, 0.0f);
-    head = pointCount = 0;
     reset();
 }
 
@@ -29,12 +26,11 @@ void PhaseScope::reset()
     idx = 0;
     filled = 0;
     corr = 0.0f;
-    head = pointCount = 0;
 }
 
 void PhaseScope::process (const float* left, const float* right, int numSamples)
 {
-    if (len == 0 || points.empty()) return;
+    if (len == 0) return;
 
     for (int i = 0; i < numSamples; ++i)
     {
