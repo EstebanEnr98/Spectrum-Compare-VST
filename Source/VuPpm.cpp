@@ -6,8 +6,9 @@ void VuPpm::prepare (double sampleRate)
 {
     sr = sampleRate > 0.0 ? sampleRate : 48000.0;
 
-    // VU: 300 ms integration -> one-pole with time constant 0.3 s.
-    vuCoef = (float) std::exp (-1.0 / (0.300 * sr));
+    // VU (IEC 60268-17): subida al 99 % en 300 ms. Para un filtro de un polo,
+    // 99 % se alcanza en ln(100) constantes de tiempo -> tau = 0.300 / ln(100).
+    vuCoef = (float) std::exp (-1.0 / ((0.300 / std::log (100.0)) * sr));
 
     // PPM: ~10 ms attack, ~1.5 s release (IEC/DIN-style quasi peak).
     ppmAttack  = (float) std::exp (-1.0 / (0.010 * sr));

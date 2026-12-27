@@ -26,7 +26,9 @@ public:
 
 private:
     double sr = 48000.0;
-    float  vuCal = -18.0f, ppmCal = -18.0f;
+    // 0 VU = senoidal de -18 dBFS RMS. Para ella, la media rectificada vale
+    // 2*sqrt(2)/pi * RMS = -0.915 dB respecto al RMS: calibracion exacta -18.912 dBFS.
+    float  vuCal = -18.912f, ppmCal = -18.0f;
     bool   usePpm = false;
 
     // Envolventes: L, R, M, S.
