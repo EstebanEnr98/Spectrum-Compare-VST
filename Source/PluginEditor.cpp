@@ -2447,7 +2447,7 @@ void SpectrumEditor::resized()
         if (graphMenuExpanded)
             panelArea.removeFromBottom (kGraphPanelHeight);
 
-        graph = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (96).withTrimmedTop (76).withTrimmedBottom (38);
+        graph = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (76).withTrimmedBottom (38);
         graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
         // The delta lane geometry is shared by the curve and zone-bar views.
         if (deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2))
@@ -2521,7 +2521,7 @@ void SpectrumEditor::resized()
 
     auto bottom = all.removeFromBottom (255);
     referenceSlots.setBounds (all.removeFromBottom (32).reduced (25, 2));
-    graph = all.toFloat().withTrimmedLeft (54).withTrimmedRight (96).withTrimmedTop (76).withTrimmedBottom (39);
+    graph = all.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (76).withTrimmedBottom (39);
     graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
     if (deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2))
     {

@@ -585,6 +585,9 @@ public:
     float barL = -120, barR = -120, heldL = -120, heldR = -120;
     // Estilo visual: 0 = segmentado (por defecto), 1 = cristal, 2 = pulido.
     int style = 0;
+    // Valores mostrados (dB) con suavizado propio por canal y estado del pico rojo.
+    float dispL = -120.0f, dispR = -120.0f;
+    bool capL = false, capR = false;
     bool frozen = false;
 
     void updateValues()
@@ -611,10 +614,22 @@ public:
         const float lvR = juce::Decibels::gainToDecibels (showTruePeak ? tp : sampleR, -200.0f);
         meterL.advance (unsupported ? -200.0f : lvL, dt);
         meterR.advance (unsupported ? -200.0f : lvR, dt);
-        barL  = unsupported ? -120.0f : meterL.bar;
-        barR  = unsupported ? -120.0f : meterR.bar;
-        heldL = unsupported ? -120.0f : meterL.held;
-        heldR = unsupported ? -120.0f : meterR.held;
+        // Suavizado por canal: subida rapida, bajada lenta, para que los segmentos no parpadeen.
+        auto follow = [dt] (float& disp, float target)
+        {
+            const float tau = target > disp ? 0.04f : 0.30f;
+            disp += (target - disp) * (1.0f - std::exp (-float (dt) / tau));
+        };
+        follow (dispL, unsupported ? -120.0f : juce::jmax (-120.0f, lvL));
+        follow (dispR, unsupported ? -120.0f : juce::jmax (-120.0f, lvR));
+        barL = dispL;
+        barR = dispR;
+
+        // Punta roja con histeresis: se enciende al pasar 0 dBFS y se apaga solo al bajar bien.
+        if (meterL.held > 0.05f) capL = true; else if (meterL.held < -0.3f) capL = false;
+        if (meterR.held > 0.05f) capR = true; else if (meterR.held < -0.3f) capR = false;
+        heldL = (capL && ! unsupported) ? 1.0f : -120.0f;
+        heldR = (capR && ! unsupported) ? 1.0f : -120.0f;
         levelDb = showRms ? juce::Decibels::gainToDecibels (processor.meterRms.load(), -120.0f)
                           : (showShortTerm ? processor.meterLufsShort.load() : processor.meterLufs.load());
         repaint();
@@ -687,14 +702,22 @@ public:
                 const float yt  = yb - 4.0f;                    // parte superior
                 const float mid = yb - 2.0f;
                 const float db  = dbAtY (mid);
+                // Cobertura fraccionaria: el segmento que cruza el nivel se apaga en degradado.
+                const float cov = juce::jlimit (0.0f, 1.0f, (yb - yLevel) / 6.0f);
                 if (heldDb > 0.0f && yt <= top + 4.0f)
+                {
                     g.setColour (overRed);
-                else if (mid >= yLevel)
-                    g.setColour (db >= -12.0f ? segBlue.interpolatedWith (segBlueLow, juce::jlimit (0.0f, 1.0f, -db / 12.0f))
-                                              : segCyan);
-                else
-                    g.setColour (segOff);
+                    g.fillRect (x, yt, bw, 4.0f);
+                    continue;
+                }
+                g.setColour (segOff);
                 g.fillRect (x, yt, bw, 4.0f);
+                if (cov > 0.0f)
+                {
+                    g.setColour ((db >= -12.0f ? segBlue.interpolatedWith (segBlueLow, juce::jlimit (0.0f, 1.0f, -db / 12.0f))
+                                               : segCyan).withAlpha (cov));
+                    g.fillRect (x, yt, bw, 4.0f);
+                }
             }
         };
 
@@ -771,6 +794,8 @@ private:
         processor.resetMeterPeaks.store (true);
         meterL.reset();
         meterR.reset();
+        dispL = dispR = -120.0f;
+        capL = capR = false;
     }
 
     SpectrumProcessor& processor;
