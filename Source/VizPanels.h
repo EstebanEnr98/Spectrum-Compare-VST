@@ -357,11 +357,21 @@ public:
 class PhasePanel : public VizPanelBase
 {
 public:
-    explicit PhasePanel (SpectrumProcessor& p) : VizPanelBase (p, "Phase Scope", 30) {}
+    explicit PhasePanel (SpectrumProcessor& p) : VizPanelBase (p, "Phase Scope", 30)
+    {
+        phL.assign (SpectrumProcessor::phaseFifoSize, 0.0f);
+        phR.assign (SpectrumProcessor::phaseFifoSize, 0.0f);
+    }
 
-    static constexpr int kGrid = 256;   // resolucion de la densidad (kGrid x kGrid)
-
-    void timerCallback() override { if (isVisible()) repaint(); }
+    // Densidad en rejilla NxN. Resolucion (ajuste): Very low 128, Medium 256, Very high 384.
+    // Cada muestra L/R se cuenta UNA sola vez, asi que la nube muestra todas las
+    // muestras del audio (sin submuestreo ni repetir puntos entre repintados).
+    void timerCallback() override
+    {
+        if (! isVisible()) { proc.popPhaseSamples (phL.data(), phR.data(), (int) phL.size()); return; }
+        updateDensity();
+        repaint();
+    }
 
     void paint (juce::Graphics& g) override
     {
@@ -388,42 +398,6 @@ public:
         g.drawLine (cx, sq.getY(), cx, sq.getBottom(), 1.0f);
         g.drawLine (sq.getX(), cy, sq.getRight(), cy, 1.0f);
 
-        // Puntos copiados bajo lock (try_lock: si el audio esta escribiendo, se
-        // reutiliza el frame anterior sin bloquear).
-        std::vector<PhaseScope::Point> pts;
-        {
-            std::unique_lock<std::mutex> lk (proc.vizMutex, std::try_to_lock);
-            if (lk.owns_lock()) pts = proc.vizPoints;
-        }
-        // Los puntos llegan como (x = R, y = L): se rotan a mid (vertical) / side (horizontal).
-        // Se acumulan en una rejilla de densidad con persistencia y se pinta la
-        // densidad (no puntos sueltos), para que la nube sea densa como en la referencia.
-        constexpr int kN = kGrid;
-        if (phaseDens.size() != (size_t) kN * kN)
-        {
-            phaseDens.assign ((size_t) kN * kN, 0.0f);
-            phaseImg = juce::Image (juce::Image::ARGB, kN, kN, true);
-        }
-        for (auto& v : phaseDens) v *= 0.85f;
-        for (const auto& p : pts)
-        {
-            const float sx = (p.y - p.x) * 0.5f, sy = (p.x + p.y) * 0.5f;   // rango -1..+1
-            const int ix = juce::jlimit (0, kN - 1, (int) ((sx + 1.0f) * 0.5f * (kN - 1)));
-            const int iy = juce::jlimit (0, kN - 1, (int) ((1.0f - sy) * 0.5f * (kN - 1)));
-            float& d = phaseDens[(size_t) iy * kN + ix];
-            d = juce::jmin (d + 1.0f, 60.0f);
-        }
-        {
-            juce::Image::BitmapData bd (phaseImg, juce::Image::BitmapData::writeOnly);
-            const juce::Colour base = VizUi::blue();
-            for (int y = 0; y < kN; ++y)
-                for (int x = 0; x < kN; ++x)
-                {
-                    const float d = phaseDens[(size_t) y * kN + x];
-                    const float a = juce::jlimit (0.0f, 1.0f, std::sqrt (d / 6.0f));
-                    bd.setPixelColour (x, y, a > 0.0f ? base.withAlpha (a * 0.9f) : juce::Colours::transparentBlack);
-                }
-        }
         // Recorte al rombo: nada se dibuja fuera de la forma del phase scope.
         {
             juce::Path diamondClip;
@@ -469,8 +443,56 @@ public:
     }
 
 private:
+    void updateDensity()
+    {
+        const int resIdx  = proc.uiChoice (ParamIDs::phaseScopeResolution);    // 0 very low, 1 medium, 2 very high
+        const int persIdx = proc.uiChoice (ParamIDs::phaseScopePersistance);   // 0 none .. 4 persistent
+        const bool normalize = proc.uiFlag (ParamIDs::phaseScopeNormalization);
+
+        const int kN = resIdx == 0 ? 128 : (resIdx == 1 ? 256 : 384);
+        // Fraccion que queda de la densidad en cada repintado (30 Hz).
+        const float keep = persIdx <= 0 ? 0.0f : persIdx == 1 ? 0.70f : persIdx == 2 ? 0.85f
+                         : persIdx == 3 ? 0.95f : 0.985f;
+
+        if (phaseDens.size() != (size_t) kN * (size_t) kN)
+        {
+            phaseDens.assign ((size_t) kN * (size_t) kN, 0.0f);
+            phaseImg = juce::Image (juce::Image::ARGB, kN, kN, true);
+        }
+        for (auto& v : phaseDens) v *= keep;
+
+        // Lissajous: horizontal = side (L-R)/2, vertical = mid (L+R)/2.
+        const int n = proc.popPhaseSamples (phL.data(), phR.data(), (int) phL.size());
+        for (int i = 0; i < n; ++i)
+        {
+            const float sx = (phL[(size_t) i] - phR[(size_t) i]) * 0.5f;
+            const float sy = (phL[(size_t) i] + phR[(size_t) i]) * 0.5f;
+            const int ix = juce::jlimit (0, kN - 1, (int) ((sx + 1.0f) * 0.5f * (kN - 1) + 0.5f));
+            const int iy = juce::jlimit (0, kN - 1, (int) ((1.0f - sy) * 0.5f * (kN - 1) + 0.5f));
+            phaseDens[(size_t) iy * (size_t) kN + (size_t) ix] += 1.0f;
+        }
+
+        float maxD = 0.0f;
+        if (normalize)
+            for (float v : phaseDens) maxD = juce::jmax (maxD, v);
+
+        juce::Image::BitmapData bd (phaseImg, juce::Image::BitmapData::writeOnly);
+        const juce::Colour base = VizUi::blue();
+        for (int y = 0; y < kN; ++y)
+            for (int x = 0; x < kN; ++x)
+            {
+                const float d = phaseDens[(size_t) y * (size_t) kN + (size_t) x];
+                float a = 0.0f;
+                if (d > 0.0f)
+                    a = normalize ? (maxD > 0.0f ? std::sqrt (d / maxD) : 0.0f)
+                                  : juce::jlimit (0.0f, 1.0f, 0.25f * d);
+                bd.setPixelColour (x, y, a > 0.0f ? base.withAlpha (a * 0.9f) : juce::Colours::transparentBlack);
+            }
+    }
+
     std::vector<float> phaseDens;
     juce::Image phaseImg;
+    std::vector<float> phL, phR;   // buffers para sacar muestras de la FIFO
 };
 
 // ---------------------------------------------------------------------------
@@ -679,7 +701,9 @@ private:
         if (! img.isValid() || img.getWidth() != w || img.getHeight() != h)
             img = juce::Image (juce::Image::ARGB, w, h, true);
 
-        auto& sp = proc.getSpectrogram();   // solo hilo de UI (v0.44)
+        // Lock del espectrograma: el hilo de consumo escribe bajo el mismo lock.
+        std::lock_guard<std::mutex> lock (proc.getSpectrogramLock());
+        auto& sp = proc.getSpectrogram();
 
         const int cols = sp.getNumColumns(), bins = sp.getNumBins();
         const double sr = sp.getSampleRate(), fft = (double) sp.getFftSize();
@@ -694,21 +718,44 @@ private:
             return;
         }
 
-        std::vector<int> rowBin ((size_t) h);
+        // Eje Y (log, 20 Hz - 20 kHz): cada fila interpola linealmente entre los
+        // dos bins que la rodean, en vez de tomar uno solo (en graves varias
+        // filas caian en el mismo bin y se veian bloques).
+        std::vector<int>   rowLo ((size_t) h), rowHi ((size_t) h);
+        std::vector<float> rowFr ((size_t) h);
         for (int y = 0; y < h; ++y)
         {
             const double f = 20.0 * std::pow (1000.0, 1.0 - (y + 0.5) / (double) h);
-            rowBin[(size_t) y] = juce::jlimit (0, bins - 1, (int) (f * fft / sr + 0.5));
+            const double pos = f * fft / sr;
+            const int lo = juce::jlimit (0, bins - 1, (int) std::floor (pos));
+            rowLo[(size_t) y] = lo;
+            rowHi[(size_t) y] = juce::jmin (bins - 1, lo + 1);
+            rowFr[(size_t) y] = (float) juce::jlimit (0.0, 1.0, pos - lo);
         }
 
+        // Eje X (tiempo): cada pixel cubre el rango de columnas que le toca.
+        // Se toma el MAXIMO en dB de todas ellas, asi ninguna columna queda
+        // fuera del dibujo (antes se tomaba una de cada varias y se perdian).
+        std::vector<float> acc ((size_t) h);
         for (int x = 0; x < w; ++x)
         {
-            const int col = juce::jmin (cols - 1, x * cols / w);
-            for (int y = 0; y < h; ++y)
+            const int c0 = (int) ((long long) x * cols / w);
+            const int c1 = juce::jlimit (c0 + 1, cols, (int) ((long long) (x + 1) * cols / w));
+            std::fill (acc.begin(), acc.end(), -200.0f);
+            for (int c = c0; c < c1; ++c)
             {
-                const float db = sp.getPixel (col, rowBin[(size_t) y]);
-                bd.setPixelColour (x, y, jet ((db + 90.0f) / 90.0f));
+                const auto& col = sp.getColumn (c);
+                if ((int) col.size() < bins) continue;
+                for (int y = 0; y < h; ++y)
+                {
+                    const size_t y0 = (size_t) y;
+                    const float a = col[(size_t) rowLo[y0]], b = col[(size_t) rowHi[y0]];
+                    const float v = a + (b - a) * rowFr[y0];
+                    if (v > acc[y0]) acc[y0] = v;
+                }
             }
+            for (int y = 0; y < h; ++y)
+                bd.setPixelColour (x, y, jet ((acc[(size_t) y] + 90.0f) / 90.0f));
         }
     }
 };

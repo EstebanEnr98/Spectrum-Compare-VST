@@ -35,6 +35,8 @@ public:
             ? double (std::max (1, cfg.fftSize / std::max (1, cfg.overlap))) / cfg.sampleRate : 0.0;
     }
     float getPixel (int col, int bin) const;
+    // Columna completa (dB por bin); col 0 = la mas antigua. Vacia si no existe.
+    const std::vector<float>& getColumn (int col) const;
 
 private:
     FftAnalyzer analyzer;

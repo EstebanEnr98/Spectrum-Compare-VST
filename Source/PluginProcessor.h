@@ -445,6 +445,13 @@ public:
     FftAnalyzer& getAnalyzer() { return analyzer; }
     RtaBank& getRta() { return rta; }
     Spectrogram& getSpectrogram() { return spectrogram; }
+    // Lock del espectrograma: lo usan el hilo de consumo y el dibujo.
+    std::mutex& getSpectrogramLock() { return specLock; }
+    // Lecturas de ajustes para la UI (hilo de UI).
+    int  uiChoice (const char* id) const { return choice (id); }
+    bool uiFlag   (const char* id) const { return flag (id); }
+    // Phase scope: la UI saca todas las muestras L/R enviadas por el audio.
+    int  popPhaseSamples (float* outL, float* outR, int maxN);
     // Hilo de UI: aplica la configuracion del espectrograma y procesa la FIFO.
     void drainSpectrogram();
     Loudness& getLoudness() { return loudness; }
@@ -468,6 +475,13 @@ public:
     static constexpr int specFifoSize = 1 << 17;
     juce::AbstractFifo specFifo { specFifoSize };
     std::array<float, specFifoSize> specFifoL {}, specFifoR {};
+    std::mutex specLock;                              // protege 'spectrogram'
+    struct SpecDrainThread;                           // consume la FIFO sin depender de la UI
+    std::unique_ptr<SpecDrainThread> specThread;
+    static constexpr int phaseFifoSize = 1 << 15;     // ~0.68 s a 48 kHz
+    juce::AbstractFifo phaseFifo { phaseFifoSize };
+    std::array<float, phaseFifoSize> phaseFifoL {}, phaseFifoR {};
+    void pushPhaseInput (const float* l, const float* r, int n);
     std::vector<float> specScratchL, specScratchR;   // solo hilo de UI
     std::atomic<unsigned> specOverflow { 0 };         // muestras que no cupieron en la FIFO
     std::atomic<bool>     specClearPending { false };

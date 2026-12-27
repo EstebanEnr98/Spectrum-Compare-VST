@@ -36,8 +36,6 @@ void PhaseScope::process (const float* left, const float* right, int numSamples)
 {
     if (len == 0 || points.empty()) return;
 
-    const int step = std::max (1, decim);
-
     for (int i = 0; i < numSamples; ++i)
     {
         const double l = left  ? (double) left[i]  : 0.0;
@@ -61,20 +59,9 @@ void PhaseScope::process (const float* left, const float* right, int numSamples)
         ringLR[(size_t) idx] = lr;
         idx = (idx + 1) % len;
         if (filled < len) ++filled;
-
-        // Lissajous cloud: R on X, L on Y, decimated by the resolution setting.
-        if ((i % step) == 0)
-        {
-            points[(size_t) head] = Point { (float) r, (float) l };
-            pointAlpha[(size_t) head] = 1.0f;
-            head = (head + 1) % (int) points.size();
-            if (pointCount < (int) points.size()) ++pointCount;
-        }
     }
 
-    // Trail fade.
-    if (trailDecay < 1.0f)
-        for (auto& a : pointAlpha) a *= trailDecay;
-
+    // La nube del phase scope la dibuja el panel con las muestras completas
+    // (FIFO de PluginProcessor), asi que aqui solo queda la correlacion.
     corr = pearsonFromSums ((double) filled, sumL, sumR, sumLL, sumRR, sumLR);
 }

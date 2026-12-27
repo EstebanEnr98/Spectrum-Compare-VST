@@ -4979,9 +4979,6 @@ void SpectrumEditor::timerCallback()
     if (getPeer() != nullptr && ! isVisible())
         return;
 
-    // v0.44: el espectrograma se procesa aqui (hilo de UI) para no perder audio.
-    processor.drainSpectrogram();
-
     // Denormal-free analysis (filterbank, FFT, envelopes) for this tick.
     const DspFtzScope ftzScope;
     initBinState();

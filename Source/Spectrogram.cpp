@@ -66,3 +66,14 @@ float Spectrogram::getPixel (int col, int bin) const
     if (bin < 0 || bin >= (int) c.size()) return -200.0f;
     return c[(size_t) bin];
 }
+
+const std::vector<float>& Spectrogram::getColumn (int col) const
+{
+    static const std::vector<float> empty;
+    if (count <= 0 || columns.empty() || col < 0 || col >= count) return empty;
+
+    const int size = (int) columns.size();
+    int idx = (head - count + col) % size;
+    if (idx < 0) idx += size;
+    return columns[(size_t) idx];
+}

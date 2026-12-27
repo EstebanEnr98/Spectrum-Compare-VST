@@ -112,16 +112,39 @@ namespace
 }
 
 //==============================================================================
+// Hilo de consumo del espectrograma: vacia la FIFO cada ~8 ms aunque el
+// editor este oculto o minimizado (antes solo corria con el timer de la UI, y
+// al ocultarse la ventana la FIFO se llenaba y se descartaban muestras).
+struct SpectrumProcessor::SpecDrainThread : juce::Thread
+{
+    explicit SpecDrainThread (SpectrumProcessor& o) : juce::Thread ("Spectrogram drain"), owner (o) {}
+
+    void run() override
+    {
+        while (! threadShouldExit())
+        {
+            owner.drainSpectrogram();
+            wait (8);
+        }
+    }
+
+    SpectrumProcessor& owner;
+};
+
 SpectrumProcessor::SpectrumProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "PARAMETERS", createParameterLayout())
 {
+    specThread = std::make_unique<SpecDrainThread> (*this);
+    specThread->startThread (juce::Thread::Priority::normal);
 }
 
 SpectrumProcessor::~SpectrumProcessor()
 {
+    if (specThread)
+        specThread->stopThread (2000);
     if (loudnessState)
         ebur128_destroy (&loudnessState);
     if (refLoudnessState)
@@ -368,35 +391,26 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // try_lock: si la UI esta copiando, este bloque se salta sin bloquear audio.
     if (l != nullptr)
     {
-        const int viewTab = vizTab.load (std::memory_order_relaxed);
-        if (viewTab == 0)
-        {
-            peakMeter.process (l, r, numSamples);
-            dr.process (l, r, numSamples);
-            const auto pm = peakMeter.getResult();
-            vizPeakL.store (pm.peakL, std::memory_order_relaxed);
-            vizPeakR.store (pm.peakR, std::memory_order_relaxed);
-            vizRmsDb.store (dr.getResult().rmsLdb, std::memory_order_relaxed);
-        }
-        else if (viewTab == 1)
-        {
-            phaseScope.process (l, r, numSamples);
-            vizCorr.store (phaseScope.getCorrelation(), std::memory_order_relaxed);
-            if (vizMutex.try_lock())
-            {
-                vizPoints.assign (phaseScope.getPoints().begin(), phaseScope.getPoints().end());
-                vizMutex.unlock();
-            }
-        }
-        else if (viewTab == 2)
-        {
-            vuPpm.setMode (vizPpm.load (std::memory_order_relaxed));
-            vuPpm.process (l, r, numSamples);
-            const auto v = vuPpm.getResult();
-            const float vals[8] = { v.vuL, v.vuR, v.vuM, v.vuS, v.ppmL, v.ppmR, v.ppmM, v.ppmS };
-            for (int k = 0; k < 8; ++k)
-                vizVu[k].store (vals[k], std::memory_order_relaxed);
-        }
+        // Todos los medidores corren siempre: antes solo lo hacia el de la
+        // pestana visible, y al cambiar de pestana VU/DR/phase arrancaban con
+        // estado viejo (o con huecos en el DR).
+        peakMeter.process (l, r, numSamples);
+        dr.process (l, r, numSamples);
+        const auto pm = peakMeter.getResult();
+        vizPeakL.store (pm.peakL, std::memory_order_relaxed);
+        vizPeakR.store (pm.peakR, std::memory_order_relaxed);
+        vizRmsDb.store (dr.getResult().rmsLdb, std::memory_order_relaxed);
+
+        phaseScope.process (l, r, numSamples);
+        vizCorr.store (phaseScope.getCorrelation(), std::memory_order_relaxed);
+        pushPhaseInput (l, r != nullptr ? r : l, numSamples);
+
+        vuPpm.setMode (vizPpm.load (std::memory_order_relaxed));
+        vuPpm.process (l, r, numSamples);
+        const auto v = vuPpm.getResult();
+        const float vals[8] = { v.vuL, v.vuR, v.vuM, v.vuS, v.ppmL, v.ppmR, v.ppmM, v.ppmS };
+        for (int k = 0; k < 8; ++k)
+            vizVu[k].store (vals[k], std::memory_order_relaxed);
     }
 
     // Espectrograma: copia sin lock aunque su pestaña no sea visible.
@@ -3454,21 +3468,69 @@ void SpectrumProcessor::pushSpectrogramInput (const float* l, const float* r, in
     specFifo.finishedWrite (k);
 }
 
+void SpectrumProcessor::pushPhaseInput (const float* l, const float* r, int n)
+{
+    if (n <= 0)
+        return;
+
+    int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
+    phaseFifo.prepareToWrite (n, s1, n1, s2, n2);
+    const int k = n1 + n2;
+    for (int i = 0; i < n1; ++i)
+    {
+        phaseFifoL[(size_t) (s1 + i)] = l[i];
+        phaseFifoR[(size_t) (s1 + i)] = r[i];
+    }
+    for (int i = 0; i < n2; ++i)
+    {
+        phaseFifoL[(size_t) (s2 + i)] = l[n1 + i];
+        phaseFifoR[(size_t) (s2 + i)] = r[n1 + i];
+    }
+    phaseFifo.finishedWrite (k);
+}
+
+int SpectrumProcessor::popPhaseSamples (float* outL, float* outR, int maxN)
+{
+    const int n = juce::jmin (phaseFifo.getNumReady(), maxN);
+    if (n <= 0)
+        return 0;
+
+    int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
+    phaseFifo.prepareToRead (n, s1, n1, s2, n2);
+    for (int i = 0; i < n1; ++i)
+    {
+        outL[i] = phaseFifoL[(size_t) (s1 + i)];
+        outR[i] = phaseFifoR[(size_t) (s1 + i)];
+    }
+    for (int i = 0; i < n2; ++i)
+    {
+        outL[n1 + i] = phaseFifoL[(size_t) (s2 + i)];
+        outR[n1 + i] = phaseFifoR[(size_t) (s2 + i)];
+    }
+    phaseFifo.finishedRead (n1 + n2);
+    return n1 + n2;
+}
+
 void SpectrumProcessor::drainSpectrogram()
 {
     const double sr = sampleRate.load();
     if (sr <= 0.0)
         return;
 
+    // Un solo consumidor (hilo specThread); el lock protege 'spectrogram' frente al dibujo.
+    std::lock_guard<std::mutex> lock (specLock);
+
     int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
 
     if (specClearPending.exchange (false))
     {
-        // Vacia lo acumulado (solo el consumidor toca la FIFO) y borra la historia.
+        // Vacia lo acumulado y borra la historia. El contador de muestras
+        // perdidas empieza de cero en cada reproduccion.
         const int pending = specFifo.getNumReady();
         specFifo.prepareToRead (pending, s1, n1, s2, n2);
         specFifo.finishedRead (n1 + n2);
         spectrogram.clear();
+        specOverflow.store (0, std::memory_order_relaxed);
     }
 
     // Configuracion del espectrograma: sus propios ajustes (no los del Analyzer).
