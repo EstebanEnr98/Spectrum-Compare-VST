@@ -704,7 +704,7 @@ public:
                 const float db  = dbAtY (mid);
                 // Cobertura fraccionaria: el segmento que cruza el nivel se apaga en degradado.
                 const float cov = juce::jlimit (0.0f, 1.0f, (yb - yLevel) / 6.0f);
-                if (heldDb > 0.0f && yt <= top + 4.0f)
+                if (heldDb > 0.0f && i == steps - 1)   // punta = segmento mas alto, sea cual sea la altura
                 {
                     g.setColour (overRed);
                     g.fillRect (x, yt, bw, 4.0f);
