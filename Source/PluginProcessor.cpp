@@ -410,9 +410,11 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     float pk = 0, pkL = 0, pkR = 0;
     float mixBMin = 0.0f, mixBMax = 0.0f;
     double sq = 0, mid = 0, side = 0;
+    double pL = 0, pR = 0, pLL = 0, pRR = 0, pLR = 0;   // Pearson sums (mix)
     // v0.21 Match %: acumuladores del lado de la referencia (solo
     // muestras de ref audibles; no tocan la salida).
     double refSq = 0, refMidE = 0, refSideE = 0, refPk = 0;
+    double rL = 0, rR = 0, rLL = 0, rRR = 0, rLR = 0;   // Pearson sums (ref)
     int refN = 0;
     int refScratchFrames = 0;   // v0.23 fix: frames de ref para ebur128 vivo
 
@@ -717,6 +719,8 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         sq += (double (lv) * lv + double (rv) * rv) * 0.5;
         mid += (lv + rv) * (lv + rv);
         side += (lv - rv) * (lv - rv);
+        pL += lv; pR += rv; pLL += double (lv) * lv; pRR += double (rv) * rv;
+        pLR += double (lv) * rv;
         float rl = 0, rr = 0;
 
         if (ref)
@@ -833,6 +837,8 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 refSq += (double (rl) * rl + double (rr) * rr) * 0.5;
                 refMidE += double (rl + rr) * (rl + rr);
                 refSideE += double (rl - rr) * (rl - rr);
+                rL += rl; rR += rr; rLL += double (rl) * rl; rRR += double (rr) * rr;
+                rLR += double (rl) * rr;
                 ++refN;
                 // v0.22 Masterscope: ventana mono de la referencia.
                 scopeRefData[size_t ((scopeBase + (unsigned) i) & kScopeMask)]
@@ -1017,8 +1023,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         }
     }
     // v0.23: correlacion mix (fase): (Emid-Eside)/(Emid+Eside) = -1..+1.
-    inCorr.store (juce::jlimit (-1.0f, 1.0f,
-                                float ((mid - side) / (mid + side + 1e-20))),
+    inCorr.store (pearsonFromSums (numSamples, pL, pR, pLL, pRR, pLR),
                   std::memory_order_relaxed);
     // v0.22 Masterscope: la ventana avanza un bloque por processBlock.
     scopePos.store ((scopeBase + (unsigned) numSamples) & kScopeMask,
@@ -1069,8 +1074,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             }
         }
         // v0.23: correlacion de la referencia (mismo signo/escala que inCorr).
-        refCorr.store (juce::jlimit (-1.0f, 1.0f,
-                                     float ((refMidE - refSideE) / (refMidE + refSideE + 1e-20))),
+        refCorr.store (pearsonFromSums (refN, rL, rR, rLL, rRR, rLR),
                        std::memory_order_relaxed);
         refPeakDb.store (juce::Decibels::gainToDecibels (float (refPk), -120.0f));
         refRmsDb.store (juce::Decibels::gainToDecibels (float (std::sqrt (refSq / double (refN))),
@@ -1384,7 +1388,7 @@ SpectrumProcessor::createReferenceFromFile (const juce::File& file, juce::String
     {
         const int n = r->audio.getNumSamples();
         const int ch = r->audio.getNumChannels();
-        double sumL2 = 0.0, sumR2 = 0.0, sumLR = 0.0;
+        double sumL2 = 0.0, sumR2 = 0.0, sumLR = 0.0, sumL = 0.0, sumR = 0.0;
         double sumMid2 = 0.0, sumSide2 = 0.0;
         float peak = 0.0f;
 
@@ -1395,6 +1399,8 @@ SpectrumProcessor::createReferenceFromFile (const juce::File& file, juce::String
             sumL2 += double (l) * l;
             sumR2 += double (rr) * rr;
             sumLR += double (l) * rr;
+            sumL += l;
+            sumR += rr;
             const double mid = 0.5 * (double (l) + rr);
             const double side = 0.5 * (double (l) - rr);
             sumMid2 += mid * mid;
@@ -1410,8 +1416,9 @@ SpectrumProcessor::createReferenceFromFile (const juce::File& file, juce::String
 
         const double midSide = sumMid2 + sumSide2;
         r->stereoWidth = midSide > 0.0 ? float (std::sqrt (sumSide2 / midSide)) : 0.0f;
-        const double denom = std::sqrt (sumL2 * sumR2);
-        r->correlation = denom > 0.0 ? float (sumLR / denom) : 1.0f;
+        r->correlation = sumL2 * sumR2 > 0.0
+            ? pearsonFromSums (double (n), sumL, sumR, sumL2, sumR2, sumLR)
+            : 1.0f;
     }
 
     r->regionStartSec = 0.0;
