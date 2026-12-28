@@ -205,7 +205,7 @@ namespace
             return label + " (" + group + ")";
 
         if (auto* choice = dynamic_cast<const juce::AudioParameterChoice*> (param))
-            return label + " (" + group + "): elige una opcion: " + choice->getAllValueStrings().join (", ");
+            return label + " (" + group + "): elige una opcion: " + choice->getAllValueStrings().joinIntoString (", ");
 
         if (dynamic_cast<const juce::AudioParameterBool*> (param) != nullptr)
             return label + " (" + group + "): activa o desactiva esta funcion.";
