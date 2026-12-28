@@ -19,7 +19,7 @@ void VuPpm::prepare (double sampleRate)
 
 void VuPpm::reset()
 {
-    for (int k = 0; k < 4; ++k) { vuEnv[k] = 0.0f; ppmEnv[k] = 0.0f; }
+    for (int k = 0; k < 4; ++k) { vuPowEnv[k] = 0.0; ppmEnv[k] = 0.0f; }
     result = Result{};
 }
 
@@ -28,26 +28,33 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
     const float vuOffset  = vuCal;    // dBFS que marca 0 VU
     const float ppmOffset = ppmCal;   // dBFS que marca PPM 4
 
+    const double vuC = double (vuCoef);
+
     for (int i = 0; i < numSamples; ++i)
     {
         const float l = left  ? left[i]  : 0.0f;
         const float r = right ? right[i] : l;
-        const float x[4] = { std::fabs (l), std::fabs (r),
-                             std::fabs (0.5f * (l + r)), std::fabs (0.5f * (l - r)) };
+        const float s[4] = { l, r, 0.5f * (l + r), 0.5f * (l - r) };
 
         for (int k = 0; k < 4; ++k)
         {
-            vuEnv[k] = vuCoef * vuEnv[k] + (1.0f - vuCoef) * x[k];
-            const float a = (x[k] > ppmEnv[k]) ? ppmAttack : ppmRelease;
-            ppmEnv[k] = a * ppmEnv[k] + (1.0f - a) * x[k];
+            // VU v0.46: un polo sobre la potencia (x^2); la lectura es
+            // 10*log10(potencia) - calibracion (equivale a 20log10(RMS)).
+            const double p = double (s[k]) * double (s[k]);
+            vuPowEnv[k] = vuC * vuPowEnv[k] + (1.0 - vuC) * p;
+
+            const float a = std::fabs (s[k]);
+            const float c = (a > ppmEnv[k]) ? ppmAttack : ppmRelease;
+            ppmEnv[k] = c * ppmEnv[k] + (1.0f - c) * a;
         }
     }
 
-    auto toDb = [] (float v) { return 20.0f * std::log10 (std::max (1e-6f, v)); };
-    result.vuL = toDb (vuEnv[0]) - vuOffset;
-    result.vuR = toDb (vuEnv[1]) - vuOffset;
-    result.vuM = toDb (vuEnv[2]) - vuOffset;
-    result.vuS = toDb (vuEnv[3]) - vuOffset;
+    auto toDb  = [] (float v)  { return 20.0f * std::log10 (std::max (1e-6f, v)); };
+    auto powDb = [] (double v) { return float (10.0 * std::log10 (std::max (1e-12, v))); };
+    result.vuL = powDb (vuPowEnv[0]) - vuOffset;
+    result.vuR = powDb (vuPowEnv[1]) - vuOffset;
+    result.vuM = powDb (vuPowEnv[2]) - vuOffset;
+    result.vuS = powDb (vuPowEnv[3]) - vuOffset;
     result.ppmL = toDb (ppmEnv[0]) - ppmOffset;
     result.ppmR = toDb (ppmEnv[1]) - ppmOffset;
     result.ppmM = toDb (ppmEnv[2]) - ppmOffset;

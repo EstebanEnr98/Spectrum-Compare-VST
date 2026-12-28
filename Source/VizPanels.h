@@ -507,7 +507,36 @@ class VuPanel : public VizPanelBase
 public:
     explicit VuPanel (SpectrumProcessor& p) : VizPanelBase (p, "VU Meter", 30) {}
 
-    void timerCallback() override { if (isVisible()) repaint(); }
+    void timerCallback() override
+    {
+        if (! isVisible())
+            return;
+
+        // v0.46: aguja hold naranja = maximo retenido de la aguja principal
+        // (1.2 s retenido y luego caida de 10 dB/s hacia el valor actual).
+        const double dt = 1.0 / 30.0; // VizPanelBase corre a 30 Hz
+
+        for (int k = 0; k < 4; ++k)
+        {
+            const float v = valueAt (k);
+
+            if (! holdInit[k] || v > holdVal[k])
+            {
+                holdVal[k] = v;
+                holdAgeSec[k] = 0.0;
+                holdInit[k] = true;
+            }
+            else
+            {
+                holdAgeSec[k] += dt;
+
+                if (holdAgeSec[k] > 1.2)
+                    holdVal[k] = juce::jmax (v, holdVal[k] - float (10.0 * dt));
+            }
+        }
+
+        repaint();
+    }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
@@ -522,6 +551,10 @@ public:
             {
                 proc.vizVuMode.store (mode, std::memory_order_relaxed);
                 proc.vizPpm.store (mode == 1, std::memory_order_relaxed);
+
+                for (int k = 0; k < 4; ++k)
+                    holdInit[k] = false;
+
                 repaint();
             }
         }
@@ -547,6 +580,14 @@ public:
             g.drawText (chipNames[c], chips[c], juce::Justification::centred, false);
         }
 
+        // Leyenda de la aguja hold (naranja)
+        g.setColour (juce::Colour (0xffffa61e));
+        g.drawLine (174.0f, 17.0f, 188.0f, 17.0f, 1.6f);
+        g.setColour (VizUi::dim());
+        g.setFont (10.0f);
+        g.drawText ("hold", juce::Rectangle<float> (191.0f, 8.0f, 42.0f, 18.0f),
+                    juce::Justification::centredLeft, false);
+
         g.setColour (VizUi::dim());
         g.drawText ("Reference -18 dBFS", juce::Rectangle<float> ((float) getWidth() - 170.0f, 8.0f, 160.0f, 18.0f),
                     juce::Justification::right, false);
@@ -559,74 +600,134 @@ public:
             const int col = k % 2, row = k / 2;
             const juce::Rectangle<float> cell ((float) (area.getX() + col * (cw + 10)), (float) (area.getY() + row * (ch + 10)),
                                                (float) cw, (float) ch);
-            const float value = mode == 2 ? proc.vizVuRms[k].load (std::memory_order_relaxed)
-                                          : proc.vizVu[(mode == 1 ? 4 : 0) + k].load();
-            drawGauge (g, cell, names[k], value, mode == 0 ? "VU" : "dB");
+            const float value = valueAt (k);
+            drawGauge (g, cell, names[k], value, mode == 0 ? "VU" : "dB",
+                       holdInit[k] ? holdVal[k] : value, holdInit[k]);
         }
     }
 
 private:
+    float valueAt (int k) const
+    {
+        const int mode = proc.vizVuMode.load (std::memory_order_relaxed);
+        return mode == 2 ? proc.vizVuRms[k].load (std::memory_order_relaxed)
+                         : proc.vizVu[(mode == 1 ? 4 : 0) + k].load();
+    }
+
     static float angleFor (float db)
     {
         const float t = juce::jlimit (0.0f, 1.0f, (db + 20.0f) / 23.0f);
         return juce::degreesToRadians (-60.0f + 120.0f * t);
     }
 
-    static void drawGauge (juce::Graphics& g, juce::Rectangle<float> r, const char* name, float db, const char* unit)
+    // v0.46: gauge oscuro estilo VUMT (cara negra, numeros blancos fuera del
+    // arco, banda roja gruesa 0..+3, escala % interior, aguja principal
+    // conica blanca y aguja hold naranja fina).
+    static void drawGauge (juce::Graphics& g, juce::Rectangle<float> r, const char* name, float db, const char* unit,
+                           float holdDb, bool showHold)
     {
-        g.setColour (VizUi::cream());
+        const juce::Colour face (0xff171410);
+        const juce::Colour ink  (0xffe9e1cf);
+        const juce::Colour red  (0xffd92b20);
+        const juce::Colour holdCol (0xffffa61e);
+
+        g.setColour (face);
         g.fillRoundedRectangle (r, 6.0f);
+        g.setColour (juce::Colour (0xff4a4234));
+        g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, 1.0f);
 
         const float h = r.getHeight();
-        const float px = r.getCentreX(), py = r.getBottom() - h * 0.12f;
-        const float R = h * 0.72f;
+        const float px = r.getCentreX(), py = r.getBottom() - h * 0.14f;
+        const float R = h * 0.70f;
 
-        // Escala negra y tramo rojo (0 .. +3)
+        // Arco principal blanco y banda roja gruesa (0 .. +3)
         juce::Path arc;
         arc.addCentredArc (px, py, R, R, 0.0f, angleFor (-20.0f), angleFor (3.0f), true);
-        g.setColour (juce::Colour (0xff111111));
+        g.setColour (ink);
         g.strokePath (arc, juce::PathStrokeType (1.6f));
-        juce::Path red;
-        red.addCentredArc (px, py, R, R, 0.0f, angleFor (0.0f), angleFor (3.0f), true);
-        g.setColour (juce::Colour (0xffd43a3a));
-        g.strokePath (red, juce::PathStrokeType (3.0f));
+        juce::Path redArc;
+        redArc.addCentredArc (px, py, R, R, 0.0f, angleFor (0.0f), angleFor (3.0f), true);
+        g.setColour (red);
+        g.strokePath (redArc, juce::PathStrokeType (5.0f));
 
-        // Marcas y numeros
+        // Marcas y numeros: blancos y grandes fuera del arco (rojos desde 0)
         const float marks[] = { -20.0f, -10.0f, -7.0f, -5.0f, -3.0f, -2.0f, -1.0f, 0.0f, 1.0f, 2.0f, 3.0f };
-        g.setFont (11.0f);
+        g.setFont (juce::Font (12.0f).boldened());
         for (float m : marks)
         {
             const float a = angleFor (m);
             const float s = std::sin (a), c = std::cos (a);
-            g.setColour (m >= 0.0f ? juce::Colour (0xffd43a3a) : juce::Colour (0xff111111));
-            g.drawLine (px + (R - 6.0f) * s, py - (R - 6.0f) * c, px + R * s, py - R * c, 1.2f);
-            const float lr = R + 12.0f;
+            g.setColour (m >= 0.0f ? red : ink);
+            g.drawLine (px + (R - 6.0f) * s, py - (R - 6.0f) * c, px + (R + 2.0f) * s, py - (R + 2.0f) * c, 1.4f);
+            const float lr = R + 13.0f;
             g.drawText (juce::String ((int) m),
-                        juce::Rectangle<float> (px + lr * s - 14.0f, py - lr * c - 7.0f, 28.0f, 14.0f),
+                        juce::Rectangle<float> (px + lr * s - 16.0f, py - lr * c - 8.0f, 32.0f, 15.0f),
                         juce::Justification::centred, false);
         }
 
-        // Aguja
+        // Escala de modulacion % interior (punto + numero chico, como en VUMT)
+        g.setFont (9.0f);
+        const int pcts[] = { 0, 20, 40, 60, 80, 100 };
+        for (int pct : pcts)
+        {
+            const float pdb = pct == 0 ? -20.0f : float (20.0 * std::log10 (double (pct) / 100.0));
+            const float a = angleFor (pdb);
+            const float s = std::sin (a), c = std::cos (a);
+            g.setColour (pct == 100 ? red : ink);
+            g.fillEllipse (px + (R - 15.0f) * s - 1.8f, py - (R - 15.0f) * c - 1.8f, 3.6f, 3.6f);
+            g.setColour (juce::Colour (0xff9a917e));
+            g.drawText (juce::String (pct),
+                        juce::Rectangle<float> (px + (R - 28.0f) * s - 12.0f, py - (R - 28.0f) * c - 6.0f, 24.0f, 12.0f),
+                        juce::Justification::centred, false);
+        }
+
+        // Aguja hold (naranja, fina): se dibuja debajo de la principal
+        if (showHold)
+        {
+            const float hv = juce::jlimit (-20.0f, 3.0f, holdDb <= -99.0f ? -20.0f : holdDb);
+            const float ha = angleFor (hv);
+            g.setColour (holdCol);
+            g.drawLine (px, py, px + R * 1.02f * std::sin (ha), py - R * 1.02f * std::cos (ha), 1.6f);
+        }
+
+        // Aguja principal: conica (base ancha -> punta que pasa el arco) + contrapeso
         const float v = juce::jlimit (-20.0f, 3.0f, db <= -99.0f ? -20.0f : db);
         const float a = angleFor (v);
-        g.setColour (juce::Colour (0xff111111));
-        g.drawLine (px, py, px + R * 0.98f * std::sin (a), py - R * 0.98f * std::cos (a), 1.5f);
-        g.fillEllipse (px - 3.0f, py - 3.0f, 6.0f, 6.0f);
+        const float dx = std::sin (a), dy = -std::cos (a);  // direccion de la aguja
+        const float qx = std::cos (a), qy = std::sin (a);   // perpendicular
+        juce::Path needle;
+        needle.startNewSubPath (px + qx * 2.8f, py + qy * 2.8f);
+        needle.lineTo (px + dx * R * 1.07f, py + dy * R * 1.07f);
+        needle.lineTo (px - qx * 2.8f, py - qy * 2.8f);
+        needle.lineTo (px - dx * R * 0.17f - qx * 1.6f, py - dy * R * 0.17f - qy * 1.6f);
+        needle.lineTo (px - dx * R * 0.17f + qx * 1.6f, py - dy * R * 0.17f + qy * 1.6f);
+        needle.closeSubPath();
+        g.setColour (ink);
+        g.fillPath (needle);
+        g.fillEllipse (px - 4.5f, py - 4.5f, 9.0f, 9.0f);
+        g.setColour (face);
+        g.fillEllipse (px - 2.0f, py - 2.0f, 4.0f, 4.0f);
 
         // Nombre del canal
-        g.setColour (juce::Colour (0xff111111));
-        g.setFont (22.0f);
-        g.drawText (name, juce::Rectangle<float> (r.getCentreX() - 40.0f, py - R * 0.42f, 80.0f, 26.0f),
+        g.setColour (ink);
+        g.setFont (20.0f);
+        g.drawText (name, juce::Rectangle<float> (r.getCentreX() - 40.0f, py - R * 0.40f, 80.0f, 24.0f),
                     juce::Justification::centred, false);
 
         // Valor numerico real (la aguja se queda en el tope de -20 / +3).
         // Muestra cuanto supera el tope cuando la senal esta por encima de la escala.
         const juce::String txt = db <= -99.0f ? juce::String ("--")
                                               : juce::String (db, 1) + " " + juce::String (unit);
-        g.setFont (13.0f);
-        g.drawText (txt, juce::Rectangle<float> (r.getX() + 4.0f, r.getBottom() - 20.0f, r.getWidth() - 8.0f, 16.0f),
+        g.setColour (ink);
+        g.setFont (juce::Font (15.0f).boldened());
+        g.drawText (txt, juce::Rectangle<float> (r.getX() + 4.0f, r.getBottom() - 22.0f, r.getWidth() - 8.0f, 17.0f),
                     juce::Justification::centred, false);
     }
+
+    // Estado de la aguja hold (solo hilo de UI, en timerCallback)
+    float  holdVal[4] = { -100.0f, -100.0f, -100.0f, -100.0f };
+    double holdAgeSec[4] = { 0.0, 0.0, 0.0, 0.0 };
+    bool   holdInit[4] = { false, false, false, false };
 };
 
 // ---------------------------------------------------------------------------
