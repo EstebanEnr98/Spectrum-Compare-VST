@@ -81,6 +81,10 @@ namespace ParamIDs
     inline constexpr const char* vuMeterMode           = "vuMeterMode";
     inline constexpr const char* vuMeterVUCalibration  = "vuMeterVUCalibration";
     inline constexpr const char* vuMeterPPMCalibration = "vuMeterPPMCalibration";
+    // v0.45: modo RMS de ventana movil del panel VU (ventana, suavizado y referencia).
+    inline constexpr const char* vuMeterRmsWindowMs    = "vuMeterRmsWindowMs";
+    inline constexpr const char* vuMeterRmsSmoothingMs = "vuMeterRmsSmoothingMs";
+    inline constexpr const char* vuMeterRmsCalibration = "vuMeterRmsCalibration";
 
     // ---- reference track -------------------------------------------------
     inline constexpr const char* referenceEnabled     = "referenceEnabled";

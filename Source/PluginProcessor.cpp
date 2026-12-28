@@ -160,6 +160,7 @@ void SpectrumProcessor::releaseResources()
     dr.reset();
     phaseScope.reset();
     vuPpm.reset();
+    movingRms.reset();
     peakMeter.reset();
     rta.reset();
 }
@@ -321,6 +322,14 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     dr.prepare (currentSampleRate);
     phaseScope.prepare (currentSampleRate);
     vuPpm.prepare (currentSampleRate);
+    // v0.45: RMS movil. Unica asignacion de memoria aqui (prepareToPlay);
+    // el hilo de audio solo procesa y reaplica cambios de ventana/suavizado.
+    movingRms.prepare (currentSampleRate,
+                       param (ParamIDs::vuMeterRmsWindowMs),
+                       param (ParamIDs::vuMeterRmsSmoothingMs),
+                       1000.0f);
+    lastRmsWindowMs = param (ParamIDs::vuMeterRmsWindowMs);
+    lastRmsSmoothingMs = param (ParamIDs::vuMeterRmsSmoothingMs);
     peakMeter.prepare (currentSampleRate);
     rta.prepare (currentSampleRate);
 
@@ -405,12 +414,42 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         vizCorr.store (phaseScope.getCorrelation(), std::memory_order_relaxed);
         pushPhaseInput (l, r != nullptr ? r : l, numSamples);
 
-        vuPpm.setMode (vizPpm.load (std::memory_order_relaxed));
+        vuPpm.setMode (vizVuMode.load (std::memory_order_relaxed) == 1);
         vuPpm.process (l, r, numSamples);
         const auto v = vuPpm.getResult();
         const float vals[8] = { v.vuL, v.vuR, v.vuM, v.vuS, v.ppmL, v.ppmR, v.ppmM, v.ppmS };
         for (int k = 0; k < 8; ++k)
             vizVu[k].store (vals[k], std::memory_order_relaxed);
+
+        // v0.45: RMS de ventana movil sobre L/R/M/S independientes.
+        // Punto de medicion: la MISMA entrada pre-DSP que VU/PPM (este bloque
+        // lee los punteros crudos antes del loop de mezcla). No es post-DSP:
+        // asi los tres modos del panel son comparables entre si.
+        const float rmsWinMs = param (ParamIDs::vuMeterRmsWindowMs);
+        if (rmsWinMs != lastRmsWindowMs)
+        {
+            movingRms.setWindowMs (rmsWinMs);
+            lastRmsWindowMs = rmsWinMs;
+        }
+        const float rmsSmMs = param (ParamIDs::vuMeterRmsSmoothingMs);
+        if (rmsSmMs != lastRmsSmoothingMs)
+        {
+            movingRms.setSmoothingMs (rmsSmMs);
+            lastRmsSmoothingMs = rmsSmMs;
+        }
+        movingRms.process (l, r, numSamples);
+        {
+            float rmsLin[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            movingRms.getRms (rmsLin);
+            const float rmsRefDb = param (ParamIDs::vuMeterRmsCalibration); // dBFS RMS que lee 0
+            for (int k = 0; k < 4; ++k)
+            {
+                const float db = rmsLin[k] > 1.0e-12f
+                                   ? float (20.0 * std::log10 (double (rmsLin[k]))) - rmsRefDb
+                                   : -100.0f;
+                vizVuRms[k].store (std::max (-100.0f, db), std::memory_order_relaxed);
+            }
+        }
     }
 
     // Espectrograma: copia sin lock aunque su pestaña no sea visible.

@@ -114,6 +114,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     params.push_back (choiceSync  (ParamIDs::vuMeterMode,          { "VU", "PPM" }, 0));
     params.push_back (floatSync   (ParamIDs::vuMeterVUCalibration,  -30.0f, 0.0f, -18.0f, 0.1f));
     params.push_back (floatSync   (ParamIDs::vuMeterPPMCalibration, -30.0f, 0.0f, -18.0f, 0.1f));
+    // v0.45: RMS movil. Defaults propios: ventana 300 ms, suavizado apagado (0 ms),
+    // referencia -18 dBFS (0 en la escala cuando el RMS vale -18 dBFS RMS).
+    params.push_back (floatSync   (ParamIDs::vuMeterRmsWindowMs,    10.0f, 1000.0f, 300.0f, 1.0f));
+    params.push_back (floatSync   (ParamIDs::vuMeterRmsSmoothingMs, 0.0f, 500.0f, 0.0f, 1.0f));
+    params.push_back (floatSync   (ParamIDs::vuMeterRmsCalibration, -30.0f, 0.0f, -18.0f, 0.1f));
 
     // ---- Reference Track -------------------------------------------------
     params.push_back (booleanSync (ParamIDs::referenceEnabled,     false));

@@ -32,6 +32,9 @@ namespace
             return juce::String (v, v < 100.0 ? 1 : 0) + " Hz";
         }
 
+        if (id == ParamIDs::vuMeterRmsWindowMs || id == ParamIDs::vuMeterRmsSmoothingMs)
+            return juce::String (juce::roundToInt (v)) + " ms";
+
         if (id.containsIgnoreCase ("Mag") || id.containsIgnoreCase ("Calibration"))
             return juce::String (v, 1) + " dB";
 
@@ -185,10 +188,13 @@ namespace
             { ParamIDs::phaseScopeResolution, "Resolucion del phase scope: cuantos puntos dibuja por cuadro." },
             { ParamIDs::phaseScopePersistance, "Persistencia del phase scope: cuanto tiempo quedan visibles las trazas anteriores." },
             { ParamIDs::phaseScopeNormalization, "Normaliza la amplitud del phase scope para aprovechar todo el rombo de pantalla." },
-            { ParamIDs::vuMetersEnabled, "Activa los medidores analogicos VU/PPM." },
-            { ParamIDs::vuMeterMode, "Modo del medidor VU/PPM (VU, PPM o modo quita-picos), segun las opciones." },
+            { ParamIDs::vuMetersEnabled, "Activa los medidores analogicos VU/PPM/RMS del panel VU." },
+            { ParamIDs::vuMeterMode, "Modo del medidor VU/PPM (VU o PPM). El modo RMS se elige con el tercer chip del panel VU." },
             { ParamIDs::vuMeterVUCalibration, "Calibracion del 0 VU en dBFS RMS sinusoidal (por defecto, 0 VU equivale a -18 dBFS)." },
             { ParamIDs::vuMeterPPMCalibration, "Calibracion del PPM en dBFS de pico: que nivel de pico marca el cero de la escala." },
+            { ParamIDs::vuMeterRmsWindowMs, "Ventana movil del RMS (ms): promedia los cuadrados de las ultimas N muestras por canal (L/R/M/S independientes, en la entrada). 300 ms por defecto." },
+            { ParamIDs::vuMeterRmsSmoothingMs, "Suavizado de un polo sobre la potencia RMS instantanea (constante de tiempo, ms). 0 ms = apagado: la aguja sigue solo la ventana." },
+            { ParamIDs::vuMeterRmsCalibration, "Referencia del RMS en dBFS RMS: ese nivel lee 0 en la escala del panel (por defecto -18 dBFS). La lectura es 20*log10(RMS) menos esta referencia." },
             { ParamIDs::spectrogramEnabled, "Activa la vista de espectrograma (frecuencia contra tiempo)." },
             { ParamIDs::spectrogramFFTSize, "Tamano de FFT del espectrograma: mayor = mejor resolucion en frecuencia y columnas mas anchas en tiempo." },
             { ParamIDs::spectrogramFFTOverlap, "Solapamiento de FFT del espectrograma: mas solapamiento = columnas mas finas en tiempo, a costa de mas CPU." },

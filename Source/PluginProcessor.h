@@ -41,6 +41,7 @@ private:
 #include "DynamicRange.h"
 #include "PhaseScope.h"
 #include "VuPpm.h"
+#include "MovingRms.h"
 #include "PeakMeter.h"
 #include "Biquad.h"
 
@@ -464,11 +465,16 @@ public:
     // El editor escribe vizTab/vizPpm; el audio publica los atomicos o, para
     // phase (muestras por FIFO) y espectrograma (FIFO + hilo de consumo).
     std::atomic<int>   vizTab { 3 };      // 0 meter, 1 phase, 2 vu, 3 spectrum, 4 spectrogram
-    std::atomic<bool>  vizPpm { false };  // VU (false) / PPM (true)
+    std::atomic<bool>  vizPpm { false };  // VU (false) / PPM (true); espejo de vizVuMode==1
+    std::atomic<int>   vizVuMode { 0 };   // v0.45: 0 VU, 1 PPM, 2 RMS movil (chips del panel VU)
     std::atomic<float> vizPeakL { -100.0f }, vizPeakR { -100.0f };
     std::atomic<float> vizRmsDb { -100.0f }, vizCorr { 0.0f };
     std::atomic<float> vizVu[8] { { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f },
                                   { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f } };
+    // v0.45: RMS de ventana movil L/R/M/S en unidades de la escala del panel
+    // (dBFS RMS menos la referencia RMS: con -18 dBFS de referencia, un RMS de
+    // -18 dBFS lee 0). -100 = silencio/piso, igual que vizVu.
+    std::atomic<float> vizVuRms[4] { { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f } };
     // Espectrograma (v0.44): el audio solo copia muestras a esta FIFO, sin lock.
     // El hilo de UI (drainSpectrogram) las procesa y dibuja. Asi no se pierde audio.
     static constexpr int specFifoSize = 1 << 17;
@@ -508,6 +514,9 @@ private:
     DynamicRange  dr;
     PhaseScope    phaseScope;
     VuPpm         vuPpm;
+    MovingRmsEstimator movingRms;   // v0.45: ventana movil (solo hilo de audio tras prepare)
+    float lastRmsWindowMs = -1.0f;  // cache para no recalcular la ventana por bloque
+    float lastRmsSmoothingMs = -1.0f;
     PeakMeter     peakMeter;
     RtaBank       rta;
 

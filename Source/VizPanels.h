@@ -498,7 +498,10 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// VU METER: cuatro gauges (L, R, M, S). Clic en VU / PPM (arriba a la izquierda).
+// VU METER: cuatro gauges (L, R, M, S). Chips VU / PPM / RMS (arriba a la izquierda).
+// v0.45: RMS = ventana movil de cuadrados (L/R/M/S independientes), medido en
+// la misma entrada pre-DSP que VU/PPM; en la escala lee dBFS RMS sobre la
+// referencia de calibracion RMS (default -18 dBFS -> 0).
 class VuPanel : public VizPanelBase
 {
 public:
@@ -508,10 +511,19 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        if (e.y < 34 && e.x < 116)
+        if (e.y < 34)
         {
-            proc.vizPpm.store (! proc.vizPpm.load());
-            repaint();
+            int mode = -1;
+            if (e.x >= 8 && e.x < 58)        mode = 0; // VU
+            else if (e.x >= 62 && e.x < 112)  mode = 1; // PPM
+            else if (e.x >= 116 && e.x < 166) mode = 2; // RMS
+
+            if (mode >= 0)
+            {
+                proc.vizVuMode.store (mode, std::memory_order_relaxed);
+                proc.vizPpm.store (mode == 1, std::memory_order_relaxed);
+                repaint();
+            }
         }
     }
 
@@ -519,19 +531,21 @@ public:
     {
         g.fillAll (bg());
         paintTitle (g);
-        const bool ppm = proc.vizPpm.load();
+        const int mode = proc.vizVuMode.load (std::memory_order_relaxed); // 0 VU, 1 PPM, 2 RMS
 
-        // Selector VU / PPM
-        const juce::Rectangle<float> chipVU (8.0f, 6.0f, 50.0f, 22.0f), chipPPM (62.0f, 6.0f, 50.0f, 22.0f);
+        // Selector VU / PPM / RMS
+        const juce::Rectangle<float> chips[3] = { juce::Rectangle<float> (8.0f, 6.0f, 50.0f, 22.0f),
+                                                  juce::Rectangle<float> (62.0f, 6.0f, 50.0f, 22.0f),
+                                                  juce::Rectangle<float> (116.0f, 6.0f, 50.0f, 22.0f) };
+        const char* chipNames[3] = { "VU", "PPM", "RMS" };
         g.setFont (12.0f);
-        g.setColour (!ppm ? juce::Colour (0xff4b3b1f) : juce::Colour (0xff222222));
-        g.fillRoundedRectangle (chipVU, 4.0f);
-        g.setColour (ppm ? juce::Colour (0xff4b3b1f) : juce::Colour (0xff222222));
-        g.fillRoundedRectangle (chipPPM, 4.0f);
-        g.setColour (!ppm ? VizUi::accent() : VizUi::dim());
-        g.drawText ("VU", chipVU, juce::Justification::centred, false);
-        g.setColour (ppm ? VizUi::accent() : VizUi::dim());
-        g.drawText ("PPM", chipPPM, juce::Justification::centred, false);
+        for (int c = 0; c < 3; ++c)
+        {
+            g.setColour (mode == c ? juce::Colour (0xff4b3b1f) : juce::Colour (0xff222222));
+            g.fillRoundedRectangle (chips[c], 4.0f);
+            g.setColour (mode == c ? VizUi::accent() : VizUi::dim());
+            g.drawText (chipNames[c], chips[c], juce::Justification::centred, false);
+        }
 
         g.setColour (VizUi::dim());
         g.drawText ("Reference -18 dBFS", juce::Rectangle<float> ((float) getWidth() - 170.0f, 8.0f, 160.0f, 18.0f),
@@ -545,8 +559,9 @@ public:
             const int col = k % 2, row = k / 2;
             const juce::Rectangle<float> cell ((float) (area.getX() + col * (cw + 10)), (float) (area.getY() + row * (ch + 10)),
                                                (float) cw, (float) ch);
-            const float value = proc.vizVu[(ppm ? 4 : 0) + k].load();
-            drawGauge (g, cell, names[k], value, ppm ? "dB" : "VU");
+            const float value = mode == 2 ? proc.vizVuRms[k].load (std::memory_order_relaxed)
+                                          : proc.vizVu[(mode == 1 ? 4 : 0) + k].load();
+            drawGauge (g, cell, names[k], value, mode == 0 ? "VU" : "dB");
         }
     }
 
