@@ -36,7 +36,7 @@ public:
         float  tiltSlopeDbPerOct = 0.0f;   // 0, 3, 4.5, 6, 9
         float  peakHoldMs      = 0.0f;
         int    channelMode     = 0;        // 0 L+R, 1 L, 2 R
-        bool   normalizeBandwidth = true; // +10*log10(N/3) dB per band (bandwidth normalization)
+        bool   normalizeBandwidth = false; // +10*log10(N/3) dB per band (bandwidth normalization)
         bool   rmsMode = false;           // true: levelsDb = RMS of the filtered band (+3.01 dB sine calibration)
         float  rmsWindowMs = 1000.0f;     // exponential RMS averaging, 20 dB per window like the detector law
     };
