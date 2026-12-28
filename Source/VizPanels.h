@@ -505,7 +505,9 @@ private:
 class VuPanel : public VizPanelBase
 {
 public:
-    explicit VuPanel (SpectrumProcessor& p) : VizPanelBase (p, "VU Meter", 30) {}
+    // v0.54: 60 Hz (antes 30 Hz: la aguja dibujada podia ir ~33 ms atrasada
+    // frente a la referencia, lo que en ataques rapidos se lee como 1-3 dB)
+    explicit VuPanel (SpectrumProcessor& p) : VizPanelBase (p, "VU Meter", 60) {}
 
     void timerCallback() override
     {

@@ -96,9 +96,24 @@ private:
     // la potencia, tau = 0.300/ln(100) = 65.143 ms (99 % de potencia a
     // los 300 ms; en tension el 99 % llega a los ~251 ms y el valor a
     // +/-0.05 dB a los 300 ms). Ver analisis completo en el encabezado.
-    static constexpr double vuTauSec = 0.300 / 4.605170185988092; // ln(100)
+    // v0.54: EL EXPERIMENTO v0.53 FALLO EN CADENA (captura del usuario:
+    // retenido -2.1/-1.8 vs -0.2/-0.1 de VUMT, instantaneo ~3.3 dB abajo
+    // en ambos canales). Se restaura la dinamica asimetrica rapida de
+    // v0.50 (la que mejor coincidio en cadena: brecha 3.3 -> 1.8 dB al
+    // acelerar el ataque v0.48->v0.49), ahora combinada con el hold en
+    // hilo de audio de 5 s (en v0.50 el hold retenia solo 1.2 s y se
+    // capturaba a 30 Hz en la UI). Ley exacta del detector de la
+    // referencia: pendiente de identificacion con senales de prueba
+    // calibradas (carpeta vu-tests/); no se afirma que estas constantes
+    // sean las del plugin de referencia.
+    double needlePos[4] { 0.0, 0.0, 0.0, 0.0 };
+    double needleVel[4] { 0.0, 0.0, 0.0, 0.0 };
+    static constexpr double vuOmegaAtk = 23.87610399507741;  // 2*pi*3.8 rad/s (v0.50)
+    static constexpr double vuZetaAtk  = 0.35;
+    static constexpr double vuOmegaRel = 13.823007675149641; // 2*pi*2.2 rad/s
+    static constexpr double vuZetaRel  = 0.60;
 
-    float vuCoef = 0.0f;     // polo del detector de potencia (tau 65.14 ms)
+    float vuCoef = 0.0f;     // polo del detector de potencia (v0.54: tau ~10 ms)
     float ppmAttack = 0.0f, ppmRelease = 0.0f;
 
     Result result;

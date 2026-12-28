@@ -6,10 +6,10 @@ void VuPpm::prepare (double sampleRate)
 {
     sr = sampleRate > 0.0 ? sampleRate : 48000.0;
 
-    // v0.53: integrador de potencia de primer orden, tau = 300/ln(100)
-    // = 65.14 ms (99 % de potencia a los 300 ms: RISE/FALLBACK de VUMT 2).
-    // Sin resorte en serie: ver el analisis en VuPpm.h.
-    vuCoef = (float) std::exp (-1.0 / (vuTauSec * sr));
+    // v0.54: detector de potencia rapido (tau ~10 ms, solo promedia x^2
+    // para entregar tension RMS instantanea) + resorte asimetrico rapido
+    // (ataque 3.8 Hz/zeta .35, caida 2.2 Hz/zeta .60). Ver VuPpm.h.
+    vuCoef = (float) std::exp (-1.0 / (0.010 * sr));
 
     // PPM: ~10 ms attack, ~1.5 s release (IEC/DIN-style quasi peak).
     ppmAttack  = (float) std::exp (-1.0 / (0.010 * sr));
@@ -24,6 +24,8 @@ void VuPpm::reset()
     {
         vuPowEnv[k] = 0.0;
         ppmEnv[k] = 0.0f;
+        needlePos[k] = 0.0;
+        needleVel[k] = 0.0;
     }
     result = Result{};
 }
@@ -47,15 +49,30 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
 
         for (int k = 0; k < 4; ++k)
         {
-            // VU v0.53: un unico polo sobre la potencia (x^2), tau 65.14 ms.
-            // La tension del detector ES la aguja (sin resorte en serie).
+            // VU v0.54: polo rapido sobre la potencia + resorte asimetrico.
             const double p = double (s[k]) * double (s[k]);
             vuPowEnv[k] = vuC * vuPowEnv[k] + (1.0 - vuC) * p;
 
-            const double amp = std::sqrt (std::max (0.0, vuPowEnv[k]));
+            {
+                const double target = std::sqrt (std::max (0.0, vuPowEnv[k]));
+                const double dt = 1.0 / sr;
+                const bool attacking = target > needlePos[k];
+                const double om = attacking ? vuOmegaAtk : vuOmegaRel;
+                const double zt = attacking ? vuZetaAtk : vuZetaRel;
+                const double acc = om * om * (target - needlePos[k])
+                                   - 2.0 * zt * om * needleVel[k];
+                needleVel[k] += acc * dt;
+                needlePos[k] += needleVel[k] * dt;
 
-            if (amp > vuPeakLin[k])
-                vuPeakLin[k] = amp;
+                if (needlePos[k] < 0.0)
+                {
+                    needlePos[k] = 0.0;
+                    needleVel[k] = std::max (0.0, needleVel[k]);
+                }
+
+                if (needlePos[k] > vuPeakLin[k])
+                    vuPeakLin[k] = needlePos[k];
+            }
 
             const float a = std::fabs (s[k]);
             const float c = (a > ppmEnv[k]) ? ppmAttack : ppmRelease;
@@ -67,10 +84,10 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
     }
 
     auto toDb = [] (float v) { return 20.0f * std::log10 (std::max (1e-6f, v)); };
-    result.vuL = toDb (float (std::sqrt (std::max (0.0, vuPowEnv[0])))) - vuOffset;
-    result.vuR = toDb (float (std::sqrt (std::max (0.0, vuPowEnv[1])))) - vuOffset;
-    result.vuM = toDb (float (std::sqrt (std::max (0.0, vuPowEnv[2])))) - vuOffset;
-    result.vuS = toDb (float (std::sqrt (std::max (0.0, vuPowEnv[3])))) - vuOffset;
+    result.vuL = toDb (float (needlePos[0])) - vuOffset;
+    result.vuR = toDb (float (needlePos[1])) - vuOffset;
+    result.vuM = toDb (float (needlePos[2])) - vuOffset;
+    result.vuS = toDb (float (needlePos[3])) - vuOffset;
     result.ppmL = toDb (ppmEnv[0]) - ppmOffset;
     result.ppmR = toDb (ppmEnv[1]) - ppmOffset;
     result.ppmM = toDb (ppmEnv[2]) - ppmOffset;
