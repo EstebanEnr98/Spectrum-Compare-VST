@@ -512,8 +512,9 @@ public:
         if (! isVisible())
             return;
 
-        // v0.46: aguja hold naranja = maximo retenido de la aguja principal
-        // (1.2 s retenido y luego caida de 10 dB/s hacia el valor actual).
+        // v0.46: aguja hold naranja = maximo retenido de la aguja principal.
+        // v0.52: retencion de 5.0 s como el HOLD NEEDLE TIME de VUMT, luego
+        // caida de 10 dB/s hacia el valor actual.
         const double dt = 1.0 / 30.0; // VizPanelBase corre a 30 Hz
 
         for (int k = 0; k < 4; ++k)
@@ -530,7 +531,7 @@ public:
             {
                 holdAgeSec[k] += dt;
 
-                if (holdAgeSec[k] > 1.2)
+                if (holdAgeSec[k] > 5.0)
                     holdVal[k] = juce::jmax (v, holdVal[k] - float (10.0 * dt));
             }
         }
