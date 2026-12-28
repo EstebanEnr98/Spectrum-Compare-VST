@@ -126,7 +126,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     // VU ballistics por redundantes con Meter Type / VU mode.
     params.push_back (choiceSync  (ParamIDs::vuMeterDetector,      { "RMS (potencia)", "Rectificado", "Pico (envolvente)", "P-norm" }, 3));
     params.push_back (floatSync   (ParamIDs::vuMeterPeakReleaseMs,  5.0f, 500.0f, 15.0f, 1.0f));
-    params.push_back (floatSync   (ParamIDs::vuMeterDetectorP,       1.0f,   10.0f,  5.0f, 0.1f)); // v0.60
+    params.push_back (floatSync   (ParamIDs::vuMeterDetectorP,       1.0f,   10.0f,  4.7f, 0.1f)); // v0.60
     // v0.57: umbrales LED de visualizacion (defaults = captura Standard VU).
     params.push_back (floatSync   (ParamIDs::vuMeterLedPeakDb,      -60.0f, 0.0f, -6.0f, 0.1f));
     params.push_back (floatSync   (ParamIDs::vuMeterLedClipDb,      -60.0f, 0.0f,  0.0f, 0.1f));

@@ -86,7 +86,7 @@ public:
     // v0.60: exponente del detector P-norm (1 = rectificado, 2 = RMS,
     // tender a inf = pico). Identificado en cadena con vu-test-2 (ruido
     // sostenido a -18 dBFS RMS): VUMT lee +2.1 VU; RMS da 0.0 y Pico +6:
-    // p=5 reproduce +2.1. La calibracion se ajusta para que el seno lea
+    // p~4.7 reproduce el retenido +2.1. La calibracion se ajusta para que el seno lea
     // 0 VU: factor 1/(sqrt2 * E|sin|^p^(1/p)).
     void setDetectorP (float p) noexcept
     {
