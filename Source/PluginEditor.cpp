@@ -2134,7 +2134,7 @@ void SpectrumEditor::updateMenuHelpTip()
     tip->setSize (tipWidth, tipHeight);
 
     const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (
-        juce::Rectangle<int> (mousePos.toInt(), 1, 1));
+        juce::Rectangle<int> (int (mousePos.x), int (mousePos.y), 1, 1));
     const juce::Rectangle<int> area = display != nullptr
         ? display->userArea
         : juce::Rectangle<int> (int (mousePos.x) - 100, int (mousePos.y) - 100, 1000, 1000);
@@ -2274,8 +2274,8 @@ void SpectrumEditor::showSettingsMenu()
     {
         if (!safe) return;
 
-        settingsMenuHelpActive = false;
-        hideMenuHelpTip();
+        safe->settingsMenuHelpActive = false;
+        safe->hideMenuHelpTip();
 
         if (choice <= 0) return;
 
