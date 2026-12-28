@@ -128,6 +128,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     params.push_back (floatSync   (ParamIDs::vuMeterLedPeakDb,      -60.0f, 0.0f, -6.0f, 0.1f));
     params.push_back (floatSync   (ParamIDs::vuMeterLedClipDb,      -60.0f, 0.0f,  0.0f, 0.1f));
     params.push_back (floatSync   (ParamIDs::vuMeterClipHoldS,        0.0f, 30.0f, 5.0f, 0.1f));
+    // v0.58: Meter Settings completo. Defaults = captura Standard VU
+    // (VU / VUMT 2 / 300 ms / 300 ms / 1.0 % / holds 5.0 s sin inf).
+    params.push_back (choiceSync  (ParamIDs::vuMeterType,           { "VU", "DIN", "BBC", "EBU", "Nordic", "RMS" }, 0));
+    params.push_back (choiceSync  (ParamIDs::vuMeterVuMode,         { "VUMT 2", "VUMT 1", "Ideal" }, 0));
+    params.push_back (floatSync   (ParamIDs::vuMeterRiseMs,           50.0f, 2000.0f, 300.0f, 1.0f));
+    params.push_back (floatSync   (ParamIDs::vuMeterFallbackMs,       50.0f, 2000.0f, 300.0f, 1.0f));
+    params.push_back (floatSync   (ParamIDs::vuMeterOvershootPct,      0.0f,   20.0f,   1.0f, 0.1f));
+    params.push_back (floatSync   (ParamIDs::vuMeterHoldNeedleS,       0.0f,   30.0f,   5.0f, 0.1f));
+    params.push_back (booleanSync (ParamIDs::vuMeterHoldNeedleInf,    false));
+    params.push_back (floatSync   (ParamIDs::vuMeterDisplayHoldS,      0.0f,   30.0f,   5.0f, 0.1f));
+    params.push_back (booleanSync (ParamIDs::vuMeterDisplayHoldInf,   false));
+    params.push_back (booleanSync (ParamIDs::vuMeterClipHoldInf,      false));
 
     // ---- Reference Track -------------------------------------------------
     params.push_back (booleanSync (ParamIDs::referenceEnabled,     false));

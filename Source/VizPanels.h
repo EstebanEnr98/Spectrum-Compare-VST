@@ -521,11 +521,21 @@ public:
                                      proc.vizPeakR.load (std::memory_order_relaxed));
         peakLedOn = pk >= proc.uiFloat (ParamIDs::vuMeterLedPeakDb);
 
+        // v0.58: clip-hold inf = latch hasta clic en el LED (o apagar la opcion)
+        const bool clipInf = proc.uiFlag (ParamIDs::vuMeterClipHoldInf);
+        if (! clipInf)
+            clipLatched = false;
+
         if (pk >= proc.uiFloat (ParamIDs::vuMeterLedClipDb))
+        {
             clipUntilMs = juce::Time::getCurrentTime().toMilliseconds()
                         + (juce::int64) (proc.uiFloat (ParamIDs::vuMeterClipHoldS) * 1000.0f);
 
-        clipLedOn = juce::Time::getCurrentTime().toMilliseconds() < clipUntilMs;
+            if (clipInf)
+                clipLatched = true;
+        }
+
+        clipLedOn = clipLatched || juce::Time::getCurrentTime().toMilliseconds() < clipUntilMs;
 
         if (isVisible())
             repaint();
@@ -535,6 +545,17 @@ public:
     {
         if (e.y < 34)
         {
+            // v0.58: clic en el LED CLIP = soltar el latch de clip-hold inf
+            {
+                const float clipCx = (float) getWidth() - 262.0f + 56.0f;
+                if (e.x >= clipCx - 8.0f && e.x < clipCx + 46.0f)
+                {
+                    clipLatched = false;
+                    repaint();
+                    return;
+                }
+            }
+
             // v0.51: LINK (L<->R y M<->S juntos) como el de VUMT
             if (e.x >= 172 && e.x < 222)
             {
@@ -552,7 +573,17 @@ public:
             if (mode >= 0)
             {
                 proc.vizVuMode.store (mode, std::memory_order_relaxed);
-                proc.vizPpm.store (mode == 1, std::memory_order_relaxed);
+
+                // v0.58: los chips tambien fijan Meter Type (Ajustes -> VU)
+                const int curType = proc.uiChoice (ParamIDs::vuMeterType);
+                if (mode == 0)
+                    proc.uiSetChoice (ParamIDs::vuMeterType, 0); // VU
+                else if (mode == 2)
+                    proc.uiSetChoice (ParamIDs::vuMeterType, 5); // RMS
+                else if (mode == 1 && curType == 5)
+                    proc.uiSetChoice (ParamIDs::vuMeterType, 0); // PPM generico
+
+                proc.vizPpm.store (effectiveMode() == 1, std::memory_order_relaxed);
                 proc.vizHoldReset.store (true, std::memory_order_relaxed); // v0.53
 
                 repaint();
@@ -613,7 +644,7 @@ public:
     {
         g.fillAll (bg());
         paintTitle (g);
-        const int mode = proc.vizVuMode.load (std::memory_order_relaxed); // 0 VU, 1 PPM, 2 RMS
+        const int mode = effectiveMode(); // 0 VU, 1 PPM, 2 RMS (segun Meter Type)
 
         // Selector VU / PPM / RMS
         const juce::Rectangle<float> chips[3] = { juce::Rectangle<float> (8.0f, 6.0f, 50.0f, 22.0f),
@@ -686,15 +717,26 @@ public:
         {
             const float value = valueAt (k);
             const float hv = heldAt (k); // v0.53: hold del hilo de audio
+            const float dv = heldDispAt (k); // v0.58: numero retenido (display hold propio)
             drawGauge (g, gaugeCell (k), names[k], value, mode == 0 ? "VU" : "dB",
-                       hv > -99.0f ? hv : value, hv > -99.0f, getTrim (k));
+                       hv > -99.0f ? hv : value, hv > -99.0f, dv > -99.0f ? dv : value, getTrim (k));
         }
     }
 
 private:
+    // v0.58: modo efectivo segun Meter Type (Ajustes): RMS -> 2,
+    // DIN/BBC/EBU/Nordic -> 1 (PPM), VU -> los chips del panel.
+    int effectiveMode() const
+    {
+        const int type = proc.uiChoice (ParamIDs::vuMeterType);
+        if (type == 5) return 2;
+        if (type >= 1 && type <= 4) return 1;
+        return proc.vizVuMode.load (std::memory_order_relaxed);
+    }
+
     float valueAt (int k) const
     {
-        const int mode = proc.vizVuMode.load (std::memory_order_relaxed);
+        const int mode = effectiveMode();
         return mode == 2 ? proc.vizVuRms[k].load (std::memory_order_relaxed)
                          : proc.vizVu[(mode == 1 ? 4 : 0) + k].load();
     }
@@ -702,9 +744,17 @@ private:
     // v0.53: hold calculado en audio (VU/PPM/RMS segun modo)
     float heldAt (int k) const
     {
-        const int mode = proc.vizVuMode.load (std::memory_order_relaxed);
+        const int mode = effectiveMode();
         return mode == 2 ? proc.vizVuRmsHeld[k].load (std::memory_order_relaxed)
                          : proc.vizVuHeld[(mode == 1 ? 4 : 0) + k].load (std::memory_order_relaxed);
+    }
+
+    // v0.58: valor retenido del display (retencion propia de Meter Settings)
+    float heldDispAt (int k) const
+    {
+        const int mode = effectiveMode();
+        return mode == 2 ? proc.vizVuRmsDispHeld[k].load (std::memory_order_relaxed)
+                         : proc.vizVuDispHeld[(mode == 1 ? 4 : 0) + k].load (std::memory_order_relaxed);
     }
 
     // v0.51: layout compartido pintura/mouse de los 4 gauges
@@ -771,7 +821,7 @@ private:
     // arco, banda roja gruesa 0..+3, escala % interior, aguja principal
     // conica blanca y aguja hold naranja fina).
     static void drawGauge (juce::Graphics& g, juce::Rectangle<float> r, const char* name, float db, const char* unit,
-                           float holdDb, bool showHold, float trimDb)
+                           float holdDb, bool showHold, float dispDb, float trimDb)
     {
         const juce::Colour face (0xff171410);
         const juce::Colour ink  (0xffe9e1cf);
@@ -945,7 +995,7 @@ private:
 
         if (showHold)
         {
-            const juce::String htxt = holdDb <= -99.0f ? juce::String ("--") : juce::String (holdDb, 1);
+            const juce::String htxt = dispDb <= -99.0f ? juce::String ("--") : juce::String (dispDb, 1);
             g.setColour (holdCol);
             g.setFont (juce::Font (13.0f).boldened());
             g.drawText (htxt, juce::Rectangle<float> (r.getX() + 8.0f, r.getBottom() - 23.0f, 72.0f, 17.0f),
@@ -961,6 +1011,7 @@ private:
     // v0.57: estado de los LEDs Peak/Clip (hilo de UI, solo visualizacion)
     bool        peakLedOn = false;
     bool        clipLedOn = false;
+    bool        clipLatched = false; // v0.58: latch de clip-hold inf
     juce::int64 clipUntilMs = 0;
 };
 
@@ -1117,6 +1168,26 @@ private:
                 }
             }
             for (int y = 0; y < h; ++y)
+                bd.setPixelColour (x, y, jet ((acc[(size_t) y] + 90.0f) / 90.0f));
+        }
+    }
+};
+= 0; y < h; ++y)
+                bd.setPixelColour (x, y, jet ((acc[(size_t) y] + 90.0f) / 90.0f));
+        }
+    }
+};
+0]], b = col[(size_t) rowHi[y0]];
+                    const float v = a + (b - a) * rowFr[y0];
+                    if (v > acc[y0]) acc[y0] = v;
+                }
+            }
+            for (int y = 0; y < h; ++y)
+                bd.setPixelColour (x, y, jet ((acc[(size_t) y] + 90.0f) / 90.0f));
+        }
+    }
+};
+= 0; y < h; ++y)
                 bd.setPixelColour (x, y, jet ((acc[(size_t) y] + 90.0f) / 90.0f));
         }
     }

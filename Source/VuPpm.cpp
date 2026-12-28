@@ -11,11 +11,16 @@ void VuPpm::prepare (double sampleRate)
     // fabrica VUMT 2 (99 % a los 300 ms, overshoot 1.00 %). Ver VuPpm.h.
     vuCoef = (float) std::exp (-1.0 / (0.010 * sr));
     ballCoef = (float) std::exp (-1.0 / ((0.300 / 4.605170185988092) * sr)); // v0.56 integrador
+    // v0.58: coeficientes del modo Ideal (RISE/FALLBACK propios, 99 %/1 %
+    // de DEFLEXION = tension: -ln(1-0.99^2) en ataque, -ln(0.01^2) en caida).
+    ballCoefAtk = (float) std::exp (-1.0 / (((double) idealRiseMs / 1000.0 / 3.9170) * sr));
+    ballCoefRel = (float) std::exp (-1.0 / (((double) idealFallMs / 1000.0 / 9.2103) * sr));
     setPeakReleaseMs (peakReleaseMs); // v0.56: coeficiente con el SR actual
 
     // PPM: ~10 ms attack, ~1.5 s release (IEC/DIN-style quasi peak).
-    ppmAttack  = (float) std::exp (-1.0 / (0.010 * sr));
-    ppmRelease = (float) std::exp (-1.0 / (1.500 * sr));
+    // v0.58: desde el preset por tipo cargado (default = el de siempre).
+    ppmAttack  = (float) std::exp (-1.0 / (((double) ppmAtkMs / 1000.0) * sr));
+    ppmRelease = (float) std::exp (-1.0 / (((double) ppmRelMs / 1000.0) * sr));
 
     reset();
 }
@@ -78,10 +83,14 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
             // v0.56: balistica elegible (0 Spec 300/1% [fabrica] | 1 Integrador
             // 1er orden tau65.14ms sobre target^2 | 2 Asimetrico rapido v0.50 |
             // 3 Resorte wn16.136/zeta.8263 formula 4/(zeta*t)).
-            if (ballisticsMode == 1)
+            if (ballisticsMode == 1 || (ballisticsMode == 0 && idealMode))
             {
-                const double bc = double (ballCoef);
-                ballEnv[k] = bc * ballEnv[k] + (1.0 - bc) * target * target;
+                const double t2 = target * target;
+                // v0.58: en modo Ideal el polo depende del sentido (RISE/FALLBACK).
+                const double bc = (ballisticsMode == 0)
+                                      ? double (t2 > ballEnv[k] ? ballCoefAtk : ballCoefRel)
+                                      : double (ballCoef);
+                ballEnv[k] = bc * ballEnv[k] + (1.0 - bc) * t2;
                 needlePos[k] = std::sqrt (std::max (0.0, ballEnv[k]));
             }
             else
@@ -100,7 +109,14 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
                 }
 
                 const double dt = 1.0 / sr;
-                const bool attacking = target > needlePos[k];
+                // v0.58: conmutacion por el sentido de la VELOCIDAD, no por
+                // el error de posicion. Si manda el error, al cruzar el
+                // objetivo pasa a gobernar el resorte de caida y la aguja
+                // coastea muy por encima del OVERSHOOT pedido cuando
+                // FALLBACK >> RISE (verificado offline: 9.8 % vs 3 % pedido).
+                // Con velocidad, el pico de ataque conserva su % y la
+                // caida desde el reposo sigue gobernada por FALLBACK.
+                const bool attacking = needleVel[k] > 0.0;
                 const double om = attacking ? omA : omR;
                 const double zt = attacking ? ztA : ztR;
                 const double acc = om * om * (target - needlePos[k])
@@ -140,8 +156,94 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
     result.vuPeakR = toDb (float (vuPeakLin[1])) - vuOffset;
     result.vuPeakM = toDb (float (vuPeakLin[2])) - vuOffset;
     result.vuPeakS = toDb (float (vuPeakLin[3])) - vuOffset;
-    result.ppmPeakL = toDb (ppmPeakLin[0]) - ppmOffset;
-    result.ppmPeakR = toDb (ppmPeakLin[1]) - ppmOffset;
-    result.ppmPeakM = toDb (ppmPeakLin[2]) - ppmOffset;
-    result.ppmPeakS = toDb (ppmPeakLin[3]) - ppmOffset;
+    result.ppmPeakL = toDb (ppmPeakLin[0]) - ppmOffset + ppmTypeOffset;
+    result.ppmPeakR = toDb (ppmPeakLin[1]) - ppmOffset + ppmTypeOffset;
+    result.ppmPeakM = toDb (ppmPeakLin[2]) - ppmOffset + ppmTypeOffset;
+    result.ppmPeakS = toDb (ppmPeakLin[3]) - ppmOffset + ppmTypeOffset;
+}
+
+// v0.58: resuelve (wn, zeta) del resorte spec desde RISE/FALLBACK/OVERSHOOT
+// simulando el escalon a 4 kHz y bisecando wn hasta que el primer cruce del
+// 99 % (ataque) / la caida al 1 % (release) caigan en el tiempo pedido.
+// zeta sale de la formula de sobreoscilacion de tension de un 2o orden
+// (os = exp(-pi*zeta/sqrt(1-zeta^2))). VU-mode 0 simula la cascada completa
+// (detector de potencia tau 10 ms + resorte, como la solucion de fabrica
+// v0.55); VU-mode 1 simula el resorte puro. Se lo llama solo cuando cambian
+// los ajustes (el procesador cachea), asi que el costo es ocasional.
+void VuPpm::setSpecBallistics (double riseMs, double fallMs, double overshootPct, int vuMode)
+{
+    riseMs = std::clamp (riseMs, 10.0, 5000.0);
+    fallMs = std::clamp (fallMs, 10.0, 5000.0);
+
+    if (vuMode == 2) // Ideal: integrador de primer orden, sin overshoot.
+    {
+        // Tiempos medidos en DEFLEXION (tension): el polo de potencia debe
+        // llegar al 0.99^2 a RISE y al 0.01^2 a FALLBACK.
+        idealMode = true;
+        idealRiseMs = float (riseMs);
+        idealFallMs = float (fallMs);
+        ballCoefAtk = (float) std::exp (-1.0 / ((riseMs / 1000.0 / 3.9170) * sr));
+        ballCoefRel = (float) std::exp (-1.0 / ((fallMs / 1000.0 / 9.2103) * sr));
+        return;
+    }
+
+    idealMode = false;
+
+    constexpr double kPi = 3.141592653589793;
+    double zeta = 1.0; // overshoot 0 % = criticamente amortiguado
+    if (overshootPct > 0.001)
+    {
+        const double os = std::clamp (overshootPct / 100.0, 0.0005, 0.95);
+        const double l = -std::log (os);
+        zeta = std::clamp (l / std::sqrt (kPi * kPi + l * l), 0.05, 1.0);
+    }
+
+    const bool cascade = (vuMode == 0);
+    const double dt = 0.00025; // 0.25 ms
+
+    auto simTimeMs = [&] (double om, bool attack) -> double
+    {
+        double powEnv = attack ? 0.0 : 1.0;
+        double y = attack ? 0.0 : 1.0;
+        double v = 0.0;
+        const double detA = 1.0 - std::exp (-dt / 0.010);
+        const double tMax = 6000.0;
+        for (double t = 0.0; t < tMax; t += dt * 1000.0)
+        {
+            double target;
+            if (cascade)
+            {
+                powEnv += ((attack ? 1.0 : 0.0) - powEnv) * detA;
+                target = std::sqrt (std::max (0.0, powEnv));
+            }
+            else
+            {
+                target = attack ? 1.0 : 0.0;
+            }
+
+            const double acc = om * om * (target - y) - 2.0 * zeta * om * v;
+            v += acc * dt;
+            y += v * dt;
+            if (y < 0.0) { y = 0.0; v = std::max (0.0, v); }
+            if (attack ? (y >= 0.99) : (y <= 0.01))
+                return t;
+        }
+        return tMax;
+    };
+
+    auto solveOmega = [&] (double wantMs, bool attack) -> double
+    {
+        double lo = 0.2, hi = 400.0; // simTime decrece al subir wn
+        for (int i = 0; i < 30; ++i)
+        {
+            const double mid = std::sqrt (lo * hi);
+            if (simTimeMs (mid, attack) > wantMs) lo = mid; else hi = mid;
+        }
+        return std::sqrt (lo * hi);
+    };
+
+    vuOmegaAtk = solveOmega (riseMs, true);
+    vuZetaAtk = zeta;
+    vuOmegaRel = solveOmega (fallMs, false);
+    vuZetaRel = zeta;
 }

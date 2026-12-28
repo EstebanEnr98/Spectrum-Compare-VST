@@ -452,6 +452,17 @@ public:
     int  uiChoice (const char* id) const { return choice (id); }
     bool uiFlag   (const char* id) const { return flag (id); }
     float uiFloat (const char* id) const { return param (id); } // v0.53: header con calibracion real
+    // v0.58: escribir un choice desde la UI (panel VU: chips -> Meter Type).
+    void uiSetChoice (const char* id, int idx)
+    {
+        if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id)))
+        {
+            const int steps = juce::jmax (1, p->getNumSteps() - 1);
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (float (idx) / float (steps));
+            p->endChangeGesture();
+        }
+    }
     // Phase scope: la UI saca todas las muestras L/R enviadas por el audio.
     int  popPhaseSamples (float* outL, float* outR, int maxN);
     // Hilo de UI: aplica la configuracion del espectrograma y procesa la FIFO.
@@ -486,6 +497,12 @@ public:
     std::atomic<float> vizVuHeld[8] { { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f },
                                       { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f } };
     std::atomic<float> vizVuRmsHeld[4] { { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f } };
+    // v0.58: valor retenido del DISPLAY (numero inferior izquierdo), con su
+    // propia retencion (Meter Values Display Hold), separado del hold de
+    // aguja de arriba. Mismos indices: 0-3 VU, 4-7 PPM (+RMS aparte).
+    std::atomic<float> vizVuDispHeld[8] { { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f },
+                                          { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f } };
+    std::atomic<float> vizVuRmsDispHeld[4] { { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f } };
     std::atomic<bool>  vizHoldReset { false }; // UI: reiniciar holds en el proximo bloque
     // Espectrograma (v0.44): el audio solo copia muestras a esta FIFO, sin lock.
     // El hilo de UI (drainSpectrogram) las procesa y dibuja. Asi no se pierde audio.
@@ -533,6 +550,16 @@ private:
     double vuHoldAge[12] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
     bool   vuHoldInit[12] = { false, false, false, false, false, false,
                               false, false, false, false, false, false };
+    // v0.58: estado del hold de display (retencion propia, valores crudos).
+    float  vuDispDb[12]  = { -100.0f, -100.0f, -100.0f, -100.0f, -100.0f, -100.0f,
+                             -100.0f, -100.0f, -100.0f, -100.0f, -100.0f, -100.0f };
+    double vuDispAge[12] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    bool   vuDispInit[12] = { false, false, false, false, false, false,
+                              false, false, false, false, false, false };
+    // v0.58: cache de ajustes de Meter Settings ya aplicados al VuPpm
+    // (el solver de balistica corre solo cuando cambian).
+    float specCacheRise = -1.0f, specCacheFall = -1.0f, specCacheOs = -1.0f;
+    int   specCacheVuMode = -1, specCacheType = -1;
     MovingRmsEstimator movingRms;   // v0.45: ventana movil (solo hilo de audio tras prepare)
     float lastRmsWindowMs = -1.0f;  // cache para no recalcular la ventana por bloque
     float lastRmsSmoothingMs = -1.0f;
@@ -684,6 +711,13 @@ private:
     float param (const char* id) const;
     int   choice (const char* id) const;
     bool  flag (const char* id) const;
+
+    void syncConfigs (double sampleRate);
+    void syncAnalyzerConfig (double sampleRate, bool forceRebuild = false);
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpectrumProcessor)
+};
+   bool  flag (const char* id) const;
 
     void syncConfigs (double sampleRate);
     void syncAnalyzerConfig (double sampleRate, bool forceRebuild = false);

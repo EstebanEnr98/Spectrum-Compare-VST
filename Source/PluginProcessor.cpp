@@ -422,6 +422,43 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         vuPpm.setDetectorMode (choice (ParamIDs::vuMeterDetector));
         vuPpm.setBallisticsMode (choice (ParamIDs::vuMeterBallistics));
         vuPpm.setPeakReleaseMs (param (ParamIDs::vuMeterPeakReleaseMs));
+        // v0.58: Meter Settings — tipo de medidor (preset PPM) y balistica
+        // resuelta desde RISE/FALLBACK/OVERSHOOT segun VU-mode. Solo se
+        // recalcula cuando cambia algun ajuste (cache).
+        {
+            const int specType = choice (ParamIDs::vuMeterType);
+            if (specType != specCacheType)
+            {
+                specCacheType = specType;
+                // Presets PPM aproximados por tipo (taus de envolvente ms +
+                // offset de escala para que el seno de calibracion descanse
+                // en 0 sobre la escala visible). La escala visible no cambia
+                // entre tipos; ver la ayuda en SettingsPanel.
+                switch (specType)
+                {
+                    case 1:  vuPpm.setPpmPreset (2.2f,  65.0f, -15.0f); break; // DIN
+                    case 2:  vuPpm.setPpmPreset (2.2f, 260.0f, -15.0f); break; // BBC
+                    case 3:  vuPpm.setPpmPreset (2.2f, 130.0f, -15.0f); break; // EBU
+                    case 4:  vuPpm.setPpmPreset (2.2f, 195.0f, -15.0f); break; // Nordic
+                    default: vuPpm.setPpmPreset (10.0f, 1500.0f, 0.0f); break; // VU/RMS: PPM generico
+                }
+            }
+
+            const int   specVuMode = choice (ParamIDs::vuMeterVuMode);
+            const float specRise   = param (ParamIDs::vuMeterRiseMs);
+            const float specFall   = param (ParamIDs::vuMeterFallbackMs);
+            const float specOs     = param (ParamIDs::vuMeterOvershootPct);
+
+            if (specVuMode != specCacheVuMode || specRise != specCacheRise
+                || specFall != specCacheFall || specOs != specCacheOs)
+            {
+                specCacheVuMode = specVuMode;
+                specCacheRise = specRise;
+                specCacheFall = specFall;
+                specCacheOs = specOs;
+                vuPpm.setSpecBallistics (specRise, specFall, specOs, specVuMode);
+            }
+        }
         vuPpm.setMode (vizVuMode.load (std::memory_order_relaxed) == 1);
         vuPpm.process (l, r, numSamples);
         const auto v = vuPpm.getResult();
@@ -436,28 +473,38 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         // v0.53: hold de aguja en el hilo de audio. Captura el pico
         // intra-bloque (antes: muestreo UI a 30 Hz, perdia picos), retiene
         // 5.0 s y luego cae hacia el valor actual con tau=65.14 ms en dB.
+        // v0.58: dos retenciones separadas de Meter Settings — la de la
+        // AGUJA hold (Hold Needle) y la del valor de DISPLAY retenido —
+        // cada una con su opcion inf (retencion infinita hasta reset).
         const double dtB = double (numSamples) / std::max (1.0, getCurrentSampleRate());
+        const double needleRet = flag (ParamIDs::vuMeterHoldNeedleInf)
+                                     ? 1.0e9 : double (param (ParamIDs::vuMeterHoldNeedleS));
+        const double dispRet   = flag (ParamIDs::vuMeterDisplayHoldInf)
+                                     ? 1.0e9 : double (param (ParamIDs::vuMeterDisplayHoldS));
 
         if (vizHoldReset.exchange (false, std::memory_order_relaxed))
             for (int k = 0; k < 12; ++k)
-                vuHoldInit[k] = false;
-
-        auto updHold = [this, dtB] (int idx, float curDbRaw)
-        {
-            if (! vuHoldInit[idx] || curDbRaw > vuHoldDb[idx])
             {
-                vuHoldDb[idx] = curDbRaw;
-                vuHoldAge[idx] = 0.0;
-                vuHoldInit[idx] = true;
+                vuHoldInit[k] = false;
+                vuDispInit[k] = false;
+            }
+
+        auto updHoldVals = [dtB] (bool& init, float& heldDb, double& age, float curDb, double retention)
+        {
+            if (! init || curDb > heldDb)
+            {
+                heldDb = curDb;
+                age = 0.0;
+                init = true;
             }
             else
             {
-                vuHoldAge[idx] += dtB;
+                age += dtB;
 
-                if (vuHoldAge[idx] > 5.0)
+                if (age > retention)
                 {
                     const double f = 1.0 - std::exp (-dtB / 0.065143);
-                    vuHoldDb[idx] = float (vuHoldDb[idx] + f * (double (curDbRaw) - double (vuHoldDb[idx])));
+                    heldDb = float (heldDb + f * (double (curDb) - double (heldDb)));
                 }
             }
         };
@@ -469,10 +516,13 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
         for (int k = 0; k < 8; ++k)
         {
-            updHold (k, peakRaw[k]);
+            updHoldVals (vuHoldInit[k], vuHoldDb[k], vuHoldAge[k], peakRaw[k], needleRet);
+            updHoldVals (vuDispInit[k], vuDispDb[k], vuDispAge[k], peakRaw[k], dispRet);
             const float tr = vizVuTrim[k % 4].load (std::memory_order_relaxed);
             vizVuHeld[k].store (vuHoldDb[k] <= -99.0f ? vuHoldDb[k] : vuHoldDb[k] + tr,
                                 std::memory_order_relaxed);
+            vizVuDispHeld[k].store (vuDispDb[k] <= -99.0f ? vuDispDb[k] : vuDispDb[k] + tr,
+                                    std::memory_order_relaxed);
         }
 
         // v0.45: RMS de ventana movil sobre L/R/M/S independientes.
@@ -503,7 +553,8 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                                : -100.0f;
                 db = std::max (-100.0f, db);
 
-                updHold (8 + k, db); // v0.53: hold RMS tambien en hilo de audio (sin trim)
+                updHoldVals (vuHoldInit[8 + k], vuHoldDb[8 + k], vuHoldAge[8 + k], db, needleRet);
+                updHoldVals (vuDispInit[8 + k], vuDispDb[8 + k], vuDispAge[8 + k], db, dispRet);
 
                 const float tr = vizVuTrim[k].load (std::memory_order_relaxed);
 
@@ -511,6 +562,9 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 vizVuRmsHeld[k].store (vuHoldDb[8 + k] <= -99.0f ? vuHoldDb[8 + k]
                                                                  : vuHoldDb[8 + k] + tr,
                                        std::memory_order_relaxed);
+                vizVuRmsDispHeld[k].store (vuDispDb[8 + k] <= -99.0f ? vuDispDb[8 + k]
+                                                                     : vuDispDb[8 + k] + tr,
+                                           std::memory_order_relaxed);
 
                 if (db > -99.0f)
                     db += tr; // v0.51
@@ -1479,14 +1533,7 @@ SpectrumProcessor::createReferenceFromFile (const juce::File& file, juce::String
 
             for (int s = s0; s < juce::jmin (s1, n); ++s)
             {
-                float x = r->audio.getSample (0, s);
-                if (channels > 1)
-                    x = 0.5f * (x + r->audio.getSample (1, s));
-                mn = juce::jmin (mn, x);
-                mx = juce::jmax (mx, x);
-                sumSquares += double (x) * x;
-                ++measured;
-            }
+                float x = r->audio.getS       }
 
             r->waveMin[size_t (p)] = mn;
             r->waveMax[size_t (p)] = mx;
@@ -3705,6 +3752,14 @@ void SpectrumProcessor::drainSpectrogram()
     specDone.fetch_add ((unsigned long long) (n1 + n2), std::memory_order_relaxed);
 
     // Trozos de exactamente 'hop' muestras: cada trozo produce una columna.
+    const int hop = std::max (1, c.fftSize / c.overlap);
+    for (int pos = 0; pos < idx; pos += hop)
+    {
+        const int len = std::min (hop, idx - pos);
+        spectrogram.process (specScratchL.data() + pos, specScratchR.data() + pos, len);
+    }
+}
+uce una columna.
     const int hop = std::max (1, c.fftSize / c.overlap);
     for (int pos = 0; pos < idx; pos += hop)
     {

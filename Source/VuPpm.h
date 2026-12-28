@@ -92,6 +92,23 @@ public:
         peakReleaseMs = ms;
         peakCoef = (float) std::exp (-1.0 / ((double (ms) / 1000.0) * sr));
     }
+    // v0.58: resuelve el resorte desde los ajustes de Meter Settings.
+    // VU-mode 0 (VUMT 2): cascada detector RMS tau10ms + resorte — RISE =
+    // primer cruce del 99 %, FALLBACK = caida al 1 %, OVERSHOOT = pico de
+    // tension %. VU-mode 1 (VUMT 1): resorte puro (sin detector en la
+    // simulacion). VU-mode 2 (Ideal): integrador de primer orden, sin
+    // overshoot, 99 % a RISE en ataque y a FALLBACK en caida.
+    // Aproximaciones documentadas: la formula interna exacta de VUMT no
+    // es publica (ver la ayuda en SettingsPanel).
+    void setSpecBallistics (double riseMs, double fallMs, double overshootPct, int vuMode);
+    // v0.58: preset PPM por tipo (constantes de la envolvente + offset de
+    // escala en dB). El procesador lo alimenta segun Meter Type.
+    void setPpmPreset (float atkMs, float relMs, float offsetDb) noexcept
+    {
+        ppmAtkMs = atkMs; ppmRelMs = relMs; ppmTypeOffset = offsetDb;
+        ppmAttack  = (float) std::exp (-1.0 / (((double) atkMs / 1000.0) * sr));
+        ppmRelease = (float) std::exp (-1.0 / (((double) relMs / 1000.0) * sr));
+    }
 
     Result getResult() const noexcept { return result; }
 
@@ -134,10 +151,14 @@ private:
     // tenia overshoot de escalon +2.98 dB: no correspondia a OVERSHOOT 1.0
     // y no se entrego.) Holds de fabrica 5.0 s en aguja y en display
     // (procesador, v0.52/v0.53).
-    static constexpr double vuOmegaAtk = 14.2837126756;
-    static constexpr double vuZetaAtk  = 0.8255675541;
-    static constexpr double vuOmegaRel = 14.2837126756;
-    static constexpr double vuZetaRel  = 0.8255675541;
+    // v0.58: estos cuatro valores los resuelve setSpecBallistics() desde
+    // RISE/FALLBACK/OVERSHOOT (Meter Settings). Los defaults son la
+    // solucion de fabrica v0.55 (300/300/1.0 en cascada) hasta el primer
+    // calculo del procesador.
+    double vuOmegaAtk = 14.2837126756;
+    double vuZetaAtk  = 0.8255675541;
+    double vuOmegaRel = 14.2837126756;
+    double vuZetaRel  = 0.8255675541;
 
     float vuCoef = 0.0f;     // polo del detector de potencia (v0.54: tau ~10 ms)
 
@@ -149,6 +170,13 @@ private:
     float peakEnv[4] { 0.0f, 0.0f, 0.0f, 0.0f };
     double ballEnv[4] { 0.0, 0.0, 0.0, 0.0 }; // potencia para modo integrador
     float ballCoef = 0.0f;     // polo tau65.14ms sobre target^2
+    // v0.58: VU-mode Ideal (integrador con RISE/FALLBACK propios) y preset
+    // PPM por tipo de medidor (DIN/BBC/EBU/Nordic).
+    float ballCoefAtk = 0.0f, ballCoefRel = 0.0f;
+    bool  idealMode = false;
+    float idealRiseMs = 300.0f, idealFallMs = 300.0f;
+    float ppmAtkMs = 10.0f, ppmRelMs = 1500.0f;
+    float ppmTypeOffset = 0.0f;
     float ppmAttack = 0.0f, ppmRelease = 0.0f;
 
     Result result;

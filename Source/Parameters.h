@@ -97,6 +97,19 @@ namespace ParamIDs
     inline constexpr const char* vuMeterLedPeakDb      = "vuMeterLedPeakDb";
     inline constexpr const char* vuMeterLedClipDb      = "vuMeterLedClipDb";
     inline constexpr const char* vuMeterClipHoldS      = "vuMeterClipHoldS";
+    // v0.58: Meter Settings completo (como la captura de VUMT): tipo de
+    // medidor, VU-mode, RISE/FALLBACK/OVERSHOOT y holds de aguja/display
+    // con opcion inf. Defaults = captura Standard VU.
+    inline constexpr const char* vuMeterType           = "vuMeterType";
+    inline constexpr const char* vuMeterVuMode         = "vuMeterVuMode";
+    inline constexpr const char* vuMeterRiseMs         = "vuMeterRiseMs";
+    inline constexpr const char* vuMeterFallbackMs     = "vuMeterFallbackMs";
+    inline constexpr const char* vuMeterOvershootPct   = "vuMeterOvershootPct";
+    inline constexpr const char* vuMeterHoldNeedleS    = "vuMeterHoldNeedleS";
+    inline constexpr const char* vuMeterHoldNeedleInf  = "vuMeterHoldNeedleInf";
+    inline constexpr const char* vuMeterDisplayHoldS   = "vuMeterDisplayHoldS";
+    inline constexpr const char* vuMeterDisplayHoldInf = "vuMeterDisplayHoldInf";
+    inline constexpr const char* vuMeterClipHoldInf    = "vuMeterClipHoldInf";
 
     // ---- reference track -------------------------------------------------
     inline constexpr const char* referenceEnabled     = "referenceEnabled";
