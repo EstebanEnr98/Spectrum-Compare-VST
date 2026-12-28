@@ -640,7 +640,7 @@ private:
         const float px = r.getCentreX(), py = r.getBottom() - h * 0.15f;
         // v0.48: la escala llena el gauge (radio limitado por alto, ancho y
         // por el espacio de los numeros superiores) en vez de flotar chica.
-        const float R = juce::jmin (h * 0.74f, juce::jmin (r.getWidth() * 0.50f, 0.85f * h - 24.0f));
+        const float R = juce::jmin (h * 0.74f, juce::jmin (r.getWidth() * 0.50f, 0.85f * h - 30.0f));
 
         // Arco principal blanco y banda roja gruesa (0 .. +3)
         juce::Path arc;
@@ -648,48 +648,55 @@ private:
         g.setColour (ink);
         g.strokePath (arc, juce::PathStrokeType (1.6f));
         juce::Path redArc;
-        redArc.addCentredArc (px, py, R - 4.0f, R - 4.0f, 0.0f, angleFor (0.0f), angleFor (3.0f), true);
+        redArc.addCentredArc (px, py, R - 6.5f, R - 6.5f, 0.0f, angleFor (0.0f), angleFor (3.0f), true);
         g.setColour (red);
-        g.strokePath (redArc, juce::PathStrokeType (4.5f));
+        g.strokePath (redArc, juce::PathStrokeType (9.0f));
 
         // Marcas y numeros: blancos y grandes fuera del arco (rojos desde 0).
         // Mayores hacia afuera (como VUMT), menores cortas hacia adentro cada 1 dB.
         const float marks[] = { -20.0f, -10.0f, -7.0f, -5.0f, -3.0f, -2.0f, -1.0f, 0.0f, 1.0f, 2.0f, 3.0f };
-        g.setColour (juce::Colour (0xff8f8672));
-        for (int dbi = -19; dbi <= 2; ++dbi)
-        {
-            bool major = false;
-            for (float m : marks)
-                if (int (m) == dbi)
-                    major = true;
-
-            if (major)
-                continue;
-
-            const float a = angleFor (float (dbi));
-            const float s = std::sin (a), c = std::cos (a);
-            g.drawLine (px + (R - 5.0f) * s, py - (R - 5.0f) * c, px + R * s, py - R * c, 1.1f);
-        }
-
-        // v0.48: medias en la zona alta (-2.5 .. +2.5 cada 0.5 dB), como VUMT
-        for (int half = -5; half <= 5; ++half)
-        {
-            if (half % 2 == 0)
-                continue; // entero: ya salio como menor o mayor
-
-            const float a = angleFor (float (half) * 0.5f);
-            const float s = std::sin (a), c = std::cos (a);
-            g.drawLine (px + (R - 3.5f) * s, py - (R - 3.5f) * c, px + R * s, py - R * c, 1.1f);
-        }
-
-        // Ticks mayores hacia afuera. Los NUMEROS se dibujan al final, sobre
-        // las agujas, para que ninguna aguja los tape nunca (v0.48).
-        for (float m : marks)
+        // v0.49: menores HACIA AFUERA, uno entre cada par de mayores (como
+        // VUMT: adentro del arco no hay ticks, solo la escala %). Nada de
+        // peine cada 1 dB del lado de adentro.
+        const float minors[] = { -15.0f, -8.5f, -6.0f, -4.0f, -2.5f, -1.5f, -0.5f };
+        g.setColour (ink);
+        for (float m : minors)
         {
             const float a = angleFor (m);
             const float s = std::sin (a), c = std::cos (a);
-            g.setColour (m >= 0.0f ? red : ink);
-            g.drawLine (px + (R - 1.0f) * s, py - (R - 1.0f) * c, px + (R + 6.0f) * s, py - (R + 6.0f) * c, 1.6f);
+            g.drawLine (px + (R - 1.0f) * s, py - (R - 1.0f) * c, px + (R + 5.0f) * s, py - (R + 5.0f) * c, 1.3f);
+        }
+
+        // Tickcitos oscuros sobre la banda roja (+0.5/+1.5/+2.5) y en +1/+2
+        const juce::Colour darkOnRed (0xff5e0f0a);
+        const float redMinors[] = { 0.5f, 1.5f, 2.5f };
+        g.setColour (darkOnRed);
+        for (float m : redMinors)
+        {
+            const float a = angleFor (m);
+            const float s = std::sin (a), c = std::cos (a);
+            g.drawLine (px + (R - 10.5f) * s, py - (R - 10.5f) * c, px + (R - 2.5f) * s, py - (R - 2.5f) * c, 1.4f);
+        }
+        const float redMajors[] = { 1.0f, 2.0f };
+        for (float m : redMajors)
+        {
+            const float a = angleFor (m);
+            const float s = std::sin (a), c = std::cos (a);
+            g.drawLine (px + (R - 10.5f) * s, py - (R - 10.5f) * c, px + (R + 1.0f) * s, py - (R + 1.0f) * c, 1.6f);
+        }
+
+        // Ticks mayores hacia afuera (los de +1/+2 ya salieron sobre la
+        // banda). Los NUMEROS se dibujan al final, sobre las agujas, para
+        // que ninguna aguja los tape nunca (v0.48).
+        for (float m : marks)
+        {
+            if (m == 1.0f || m == 2.0f)
+                continue;
+
+            const float a = angleFor (m);
+            const float s = std::sin (a), c = std::cos (a);
+            g.setColour (m >= 3.0f ? red : ink);
+            g.drawLine (px + (R - 1.0f) * s, py - (R - 1.0f) * c, px + (R + 7.0f) * s, py - (R + 7.0f) * c, 1.7f);
         }
 
         // Tope inferior doble en -20 (clasico de VU analogico)
@@ -700,8 +707,9 @@ private:
             g.drawLine (px + (R - 1.0f) * s, py - (R - 1.0f) * c, px + (R + 6.0f) * s, py - (R + 6.0f) * c, 1.6f);
         }
 
-        // Escala de modulacion % interior (punto + numero chico, como en VUMT)
-        g.setFont (9.0f);
+        // Escala de modulacion % interior: punto junto al arco (debajo de la
+        // banda roja) y numero grande debajo del punto, como en VUMT.
+        g.setFont (10.5f);
         const int pcts[] = { 0, 20, 40, 60, 80, 100 };
         for (int pct : pcts)
         {
@@ -709,10 +717,10 @@ private:
             const float a = angleFor (pdb);
             const float s = std::sin (a), c = std::cos (a);
             g.setColour (pct == 100 ? red : ink);
-            g.fillEllipse (px + (R - 12.0f) * s - 1.8f, py - (R - 12.0f) * c - 1.8f, 3.6f, 3.6f);
-            g.setColour (juce::Colour (0xff9a917e));
+            g.fillEllipse (px + (R - 16.0f) * s - 2.2f, py - (R - 16.0f) * c - 2.2f, 4.4f, 4.4f);
+            g.setColour (juce::Colour (0xffb8ad94));
             g.drawText (juce::String (pct),
-                        juce::Rectangle<float> (px + (R - 24.0f) * s - 12.0f, py - (R - 24.0f) * c - 6.0f, 24.0f, 12.0f),
+                        juce::Rectangle<float> (px + (R - 28.0f) * s - 13.0f, py - (R - 28.0f) * c - 6.5f, 26.0f, 13.0f),
                         juce::Justification::centred, false);
         }
 
@@ -732,27 +740,32 @@ private:
         const float qx = std::cos (a), qy = std::sin (a);   // perpendicular
         juce::Path needle;
         needle.startNewSubPath (px + qx * 3.4f, py + qy * 3.4f);
-        needle.lineTo (px + dx * R * 1.0f, py + dy * R * 1.0f);
+        needle.lineTo (px + dx * R * 0.82f + qx * 1.7f, py + dy * R * 0.82f + qy * 1.7f);
+        needle.lineTo (px + dx * R * 1.04f + qx * 0.7f, py + dy * R * 1.04f + qy * 0.7f);
+        needle.lineTo (px + dx * R * 1.04f - qx * 0.7f, py + dy * R * 1.04f - qy * 0.7f);
+        needle.lineTo (px + dx * R * 0.82f - qx * 1.7f, py + dy * R * 0.82f - qy * 1.7f);
         needle.lineTo (px - qx * 3.4f, py - qy * 3.4f);
         needle.lineTo (px - dx * R * 0.17f - qx * 1.6f, py - dy * R * 0.17f - qy * 1.6f);
         needle.lineTo (px - dx * R * 0.17f + qx * 1.6f, py - dy * R * 0.17f + qy * 1.6f);
         needle.closeSubPath();
         g.setColour (ink);
         g.fillPath (needle);
+        // Bolita sobre la aguja a la altura del arco (como en VUMT)
+        g.fillEllipse (px + dx * R - 4.4f, py + dy * R - 4.4f, 8.8f, 8.8f);
         g.fillEllipse (px - 4.5f, py - 4.5f, 9.0f, 9.0f);
         g.setColour (face);
         g.fillEllipse (px - 2.0f, py - 2.0f, 4.0f, 4.0f);
 
         // Numeros de escala ARRIBA de todo (las agujas nunca los tapan)
-        g.setFont (juce::Font (13.0f).boldened());
+        g.setFont (juce::Font (15.0f).boldened());
         for (float m : marks)
         {
             const float a = angleFor (m);
             const float s = std::sin (a), c = std::cos (a);
-            const float lr = R + 15.0f;
+            const float lr = R + 18.0f;
             g.setColour (m >= 0.0f ? red : ink);
             g.drawText (juce::String ((int) m),
-                        juce::Rectangle<float> (px + lr * s - 16.0f, py - lr * c - 8.0f, 32.0f, 16.0f),
+                        juce::Rectangle<float> (px + lr * s - 17.0f, py - lr * c - 8.5f, 34.0f, 17.0f),
                         juce::Justification::centred, false);
         }
 

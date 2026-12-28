@@ -19,6 +19,12 @@
 // queda en el resorte. Con detector lento + resorte (v0.47) habia doble
 // suavizado y los picos de musica quedaban ~1.4 dB por debajo de la
 // aguja de referencia en cadena; el regimen permanente no cambia.
+// v0.49: resorte ASIMETRICO (ataque 3.4 Hz/zeta .38, caida 2.0 Hz/zeta
+// .65), criterio propio ajustado por comparacion en cadena contra el
+// medidor de referencia (maximos ~2.5 dB por encima del simetrico en
+// transitorios; simulado offline con senal tipo musica). El regimen
+// permanente y la calibracion no cambian. No se afirma que sean las
+// constantes del plugin de referencia (no publicas).
 class VuPpm
 {
 public:
@@ -52,11 +58,14 @@ private:
     double vuPowEnv[4] { 0.0, 0.0, 0.0, 0.0 };
     float  ppmEnv[4] { 0.0f, 0.0f, 0.0f, 0.0f };
 
-    // v0.47: aguja analogica (resorte de segundo orden en tension).
+    // v0.47/v0.49: aguja analogica (resorte de segundo orden en tension),
+    // asimetrica: ataque rapido/doble-pico, caida lenta.
     double needlePos[4] { 0.0, 0.0, 0.0, 0.0 };
     double needleVel[4] { 0.0, 0.0, 0.0, 0.0 };
-    double vuOmega = 13.823007675149641; // 2*pi*2.2 rad/s
-    static constexpr double vuZeta = 0.65;
+    static constexpr double vuOmegaAtk = 21.362825445310627; // 2*pi*3.4 rad/s
+    static constexpr double vuZetaAtk  = 0.38;
+    static constexpr double vuOmegaRel = 12.566370614359172; // 2*pi*2.0 rad/s
+    static constexpr double vuZetaRel  = 0.65;
 
     float vuCoef = 0.0f;     // polo del detector de potencia (v0.48: tau ~10 ms)
     float ppmAttack = 0.0f, ppmRelease = 0.0f;

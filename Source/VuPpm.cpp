@@ -51,14 +51,18 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
             const double p = double (s[k]) * double (s[k]);
             vuPowEnv[k] = vuC * vuPowEnv[k] + (1.0 - vuC) * p;
 
-            // v0.47: aguja analogica de segundo orden (resorte subamortiguado
-            // sobre la tension del detector sqrt(potencia)). Euler explicito:
-            // wn*dt << 1 a cualquier SR de audio, estable.
+            // v0.47/v0.49: aguja analogica de segundo orden (resorte
+            // subamortiguado sobre la tension del detector sqrt(potencia)),
+            // asimetrica ataque/caida. Euler explicito: wn*dt << 1 a
+            // cualquier SR de audio, estable.
             {
                 const double target = std::sqrt (std::max (0.0, vuPowEnv[k]));
                 const double dt = 1.0 / sr;
-                const double acc = vuOmega * vuOmega * (target - needlePos[k])
-                                   - 2.0 * vuZeta * vuOmega * needleVel[k];
+                const bool attacking = target > needlePos[k];
+                const double om = attacking ? vuOmegaAtk : vuOmegaRel;
+                const double zt = attacking ? vuZetaAtk : vuZetaRel;
+                const double acc = om * om * (target - needlePos[k])
+                                   - 2.0 * zt * om * needleVel[k];
                 needleVel[k] += acc * dt;
                 needlePos[k] += needleVel[k] * dt;
 
