@@ -1172,23 +1172,3 @@ private:
         }
     }
 };
-= 0; y < h; ++y)
-                bd.setPixelColour (x, y, jet ((acc[(size_t) y] + 90.0f) / 90.0f));
-        }
-    }
-};
-0]], b = col[(size_t) rowHi[y0]];
-                    const float v = a + (b - a) * rowFr[y0];
-                    if (v > acc[y0]) acc[y0] = v;
-                }
-            }
-            for (int y = 0; y < h; ++y)
-                bd.setPixelColour (x, y, jet ((acc[(size_t) y] + 90.0f) / 90.0f));
-        }
-    }
-};
-= 0; y < h; ++y)
-                bd.setPixelColour (x, y, jet ((acc[(size_t) y] + 90.0f) / 90.0f));
-        }
-    }
-};

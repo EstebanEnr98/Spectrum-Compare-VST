@@ -717,10 +717,3 @@ private:
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpectrumProcessor)
 };
-   bool  flag (const char* id) const;
-
-    void syncConfigs (double sampleRate);
-    void syncAnalyzerConfig (double sampleRate, bool forceRebuild = false);
-
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpectrumProcessor)
-};

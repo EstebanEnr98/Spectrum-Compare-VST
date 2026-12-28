@@ -1533,7 +1533,14 @@ SpectrumProcessor::createReferenceFromFile (const juce::File& file, juce::String
 
             for (int s = s0; s < juce::jmin (s1, n); ++s)
             {
-                float x = r->audio.getS       }
+                float x = r->audio.getSample (0, s);
+                if (channels > 1)
+                    x = 0.5f * (x + r->audio.getSample (1, s));
+                mn = juce::jmin (mn, x);
+                mx = juce::jmax (mx, x);
+                sumSquares += double (x) * x;
+                ++measured;
+            }
 
             r->waveMin[size_t (p)] = mn;
             r->waveMax[size_t (p)] = mx;
@@ -3752,14 +3759,6 @@ void SpectrumProcessor::drainSpectrogram()
     specDone.fetch_add ((unsigned long long) (n1 + n2), std::memory_order_relaxed);
 
     // Trozos de exactamente 'hop' muestras: cada trozo produce una columna.
-    const int hop = std::max (1, c.fftSize / c.overlap);
-    for (int pos = 0; pos < idx; pos += hop)
-    {
-        const int len = std::min (hop, idx - pos);
-        spectrogram.process (specScratchL.data() + pos, specScratchR.data() + pos, len);
-    }
-}
-uce una columna.
     const int hop = std::max (1, c.fftSize / c.overlap);
     for (int pos = 0; pos < idx; pos += hop)
     {
