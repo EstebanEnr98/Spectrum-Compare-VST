@@ -83,6 +83,18 @@ public:
     // Detector: 0 RMS(potencia tau10ms) | 1 Rectificado (media abs., factor
     // seno pi/(2*sqrt2)) | 2 Pico (envolvente ataque instantaneo, release ms).
     void setDetectorMode (int m) noexcept { detectorMode = m; }
+    // v0.60: exponente del detector P-norm (1 = rectificado, 2 = RMS,
+    // tender a inf = pico). Identificado en cadena con vu-test-2 (ruido
+    // sostenido a -18 dBFS RMS): VUMT lee +2.1 VU; RMS da 0.0 y Pico +6:
+    // p=5 reproduce +2.1. La calibracion se ajusta para que el seno lea
+    // 0 VU: factor 1/(sqrt2 * E|sin|^p^(1/p)).
+    void setDetectorP (float p) noexcept
+    {
+        pNormP = p < 1.0f ? 1.0f : (p > 12.0f ? 12.0f : p);
+        const double mp = std::tgamma (0.5 * (double (pNormP) + 1.0))
+                        / (std::sqrt (3.141592653589793) * std::tgamma (0.5 * (double (pNormP) + 2.0)));
+        pNormCal = float (1.0 / (std::sqrt (2.0) * std::pow (mp, 1.0 / double (pNormP))));
+    }
     void setPeakReleaseMs (float ms) noexcept
     {
         peakReleaseMs = ms;
@@ -159,7 +171,10 @@ private:
     float vuCoef = 0.0f;     // polo del detector de potencia (v0.54: tau ~10 ms)
 
     // v0.56: estado de las opciones detector/balistica ensayables.
-    int   detectorMode = 0;    // 0 RMS, 1 Rectificado, 2 Pico
+    int   detectorMode = 0;    // 0 RMS, 1 Rectificado, 2 Pico, 3 P-norm (v0.60, default)
+    double powEnvP[4] { 0.0, 0.0, 0.0, 0.0 }; // v0.60: media de |x|^p (ventana tau10ms)
+    float pNormP = 5.0f;
+    float pNormCal = 0.87768f; // factor seno para p=5 (setDetectorP lo recalcula)
     float peakReleaseMs = 65.0f;
     float peakCoef = 0.0f;     // release de la envolvente de pico
     float peakEnv[4] { 0.0f, 0.0f, 0.0f, 0.0f };

@@ -420,6 +420,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         vuPpm.setPPMCalibration (param (ParamIDs::vuMeterPPMCalibration));
         // v0.59: detector elegible (default Pico 15 ms, ver Parameters.cpp).
         vuPpm.setDetectorMode (choice (ParamIDs::vuMeterDetector));
+        vuPpm.setDetectorP (param (ParamIDs::vuMeterDetectorP)); // v0.60
         vuPpm.setPeakReleaseMs (param (ParamIDs::vuMeterPeakReleaseMs));
         // v0.58: Meter Settings — tipo de medidor (preset PPM) y balistica
         // resuelta desde RISE/FALLBACK/OVERSHOOT segun VU-mode. Solo se

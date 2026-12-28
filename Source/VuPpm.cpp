@@ -29,6 +29,7 @@ void VuPpm::reset()
     for (int k = 0; k < 4; ++k)
     {
         vuPowEnv[k] = 0.0;
+        powEnvP[k] = 0.0; // v0.60
         ppmEnv[k] = 0.0f;
         needlePos[k] = 0.0;
         needleVel[k] = 0.0;
@@ -71,6 +72,14 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
                 peakEnv[k] = (a > peakEnv[k]) ? a
                                               : peakCoef * peakEnv[k] + (1.0f - peakCoef) * a;
                 target = double (peakEnv[k]) * 0.7071067811865476; // 1/sqrt2 (cal seno)
+            }
+            else if (detectorMode == 3)
+            {
+                // v0.60: P-norm — media de |x|^p con ventana tau10ms, raiz
+                // p-esima y calibracion de seno (ver setDetectorP).
+                const double ap = std::pow (double (std::fabs (s[k])), double (pNormP));
+                powEnvP[k] = vuC * powEnvP[k] + (1.0 - vuC) * ap;
+                target = std::pow (std::max (0.0, powEnvP[k]), 1.0 / double (pNormP)) * double (pNormCal);
             }
             else
             {
