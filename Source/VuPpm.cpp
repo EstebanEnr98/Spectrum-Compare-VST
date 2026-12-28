@@ -15,6 +15,10 @@ void VuPpm::prepare (double sampleRate)
     ballCoefAtk = (float) std::exp (-1.0 / (((double) idealRiseMs / 1000.0 / 3.9170) * sr));
     ballCoefRel = (float) std::exp (-1.0 / (((double) idealFallMs / 1000.0 / 9.2103) * sr));
     setPeakReleaseMs (peakReleaseMs); // v0.56: coeficiente con el SR actual
+    // v0.62: ventana del detector medido y coeficientes de salida (SR actual)
+    detWinN = std::max (1, (int) std::round (detWinMs / 1000.0 * sr));
+    winRing.assign ((size_t) 4 * (size_t) detWinN, 0.0);
+    updateOutCoefs();
 
     // PPM: ~10 ms attack, ~1.5 s release (IEC/DIN-style quasi peak).
     // v0.58: desde el preset por tipo cargado (default = el de siempre).
@@ -35,7 +39,13 @@ void VuPpm::reset()
         needleVel[k] = 0.0;
         peakEnv[k] = 0.0f;
         ballEnv[k] = 0.0;
+        winSum[k] = 0.0;      // v0.62
+        outState1[k] = 0.0;   // v0.62
+        outState2[k] = 0.0;   // v0.62
+        needleOut[k] = 0.0;   // v0.62
     }
+    winIdx = 0; // v0.62
+    std::fill (winRing.begin(), winRing.end(), 0.0); // v0.62
     result = Result{};
 }
 
@@ -77,9 +87,25 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
             {
                 // v0.60: P-norm — media de |x|^p con ventana tau10ms, raiz
                 // p-esima y calibracion de seno (ver setDetectorP).
+                // v0.62: en modo medido la ventana es rectangular de 5 ms
+                // (media movil de |x|^p): su cola en tension tras una
+                // rafaga cae rapido, como la aguja de referencia (con la
+                // exponencial tau10ms la rafaga de 20 ms leia ~4 dB alto).
                 const double ap = std::pow (double (std::fabs (s[k])), double (pNormP));
-                powEnvP[k] = vuC * powEnvP[k] + (1.0 - vuC) * ap;
-                target = std::pow (std::max (0.0, powEnvP[k]), 1.0 / double (pNormP)) * double (pNormCal);
+                double meanP;
+                if (measuredMode && detWinN > 0 && winRing.size() == (size_t) 4 * (size_t) detWinN)
+                {
+                    double* ring = winRing.data() + (size_t) k * (size_t) detWinN;
+                    winSum[k] += ap - ring[winIdx];
+                    ring[winIdx] = ap;
+                    meanP = winSum[k] / double (detWinN);
+                }
+                else
+                {
+                    powEnvP[k] = vuC * powEnvP[k] + (1.0 - vuC) * ap;
+                    meanP = powEnvP[k];
+                }
+                target = std::pow (std::max (0.0, meanP), 1.0 / double (pNormP)) * double (pNormCal);
             }
             else
             {
@@ -126,8 +152,27 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
                 }
             }
 
-            if (needlePos[k] > vuPeakLin[k])
-                vuPeakLin[k] = needlePos[k];
+            // v0.62: polos de salida del modo medido (tras el resorte);
+            // en el resto de los modos pasan de largo. El sentido
+            // ataque/caida del primer polo se decide contra la salida
+            // del DETECTOR (target > estado), tal como se identifico
+            // el ajuste en cadena (fit11: conmuta mejor las rafagas).
+            double bal = needlePos[k];
+            if (outPolesOn)
+            {
+                const double c1 = target > outState1[k] ? double (outCoef1Atk) : double (outCoef1Rel);
+                outState1[k] = c1 * outState1[k] + (1.0 - c1) * bal;
+                bal = outState1[k];
+                if (outPole2Ms > 0.5f)
+                {
+                    outState2[k] = double (outCoef2) * outState2[k] + (1.0 - double (outCoef2)) * bal;
+                    bal = outState2[k];
+                }
+            }
+            needleOut[k] = bal;
+
+            if (bal > vuPeakLin[k])
+                vuPeakLin[k] = bal;
 
             const float a = std::fabs (s[k]);
             const float c = (a > ppmEnv[k]) ? ppmAttack : ppmRelease;
@@ -136,13 +181,16 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
             if (ppmEnv[k] > ppmPeakLin[k])
                 ppmPeakLin[k] = ppmEnv[k];
         }
+
+        if (measuredMode && detWinN > 0) // v0.62: el anillo avanza una vez por muestra
+            winIdx = (winIdx + 1 >= detWinN) ? 0 : winIdx + 1;
     }
 
     auto toDb = [] (float v) { return 20.0f * std::log10 (std::max (1e-6f, v)); };
-    result.vuL = toDb (float (needlePos[0])) - vuOffset;
-    result.vuR = toDb (float (needlePos[1])) - vuOffset;
-    result.vuM = toDb (float (needlePos[2])) - vuOffset;
-    result.vuS = toDb (float (needlePos[3])) - vuOffset;
+    result.vuL = toDb (float (needleOut[0])) - vuOffset; // v0.62: tras los polos de salida
+    result.vuR = toDb (float (needleOut[1])) - vuOffset;
+    result.vuM = toDb (float (needleOut[2])) - vuOffset;
+    result.vuS = toDb (float (needleOut[3])) - vuOffset;
     result.ppmL = toDb (ppmEnv[0]) - ppmOffset;
     result.ppmR = toDb (ppmEnv[1]) - ppmOffset;
     result.ppmM = toDb (ppmEnv[2]) - ppmOffset;
@@ -183,6 +231,31 @@ void VuPpm::setSpecBallistics (double riseMs, double fallMs, double overshootPct
     }
 
     idealMode = false;
+
+    // v0.62: modo medido — constantes fijas identificadas en cadena
+    // (vu-tests/); ver la nota en VuPpm.h. No pasa por el solver.
+    measuredMode = (vuMode == 3);
+    outPolesOn = measuredMode;
+    if (measuredMode)
+    {
+        vuOmegaAtk = 35.591; vuZetaAtk = 0.499;
+        vuOmegaRel = 44.789; vuZetaRel = 0.207;
+        outPole1AtkMs = 36.51f; outPole1RelMs = 58.29f; outPole2Ms = 19.084f;
+        detWinMs = 5.0;
+        detWinN = std::max (1, (int) std::round (detWinMs / 1000.0 * sr));
+        winRing.assign ((size_t) 4 * (size_t) detWinN, 0.0);
+        for (int k = 0; k < 4; ++k)
+        {
+            winSum[k] = 0.0;
+            outState1[k] = 0.0;
+            outState2[k] = 0.0;
+        }
+        winIdx = 0;
+        updateOutCoefs();
+        return;
+    }
+    outPole1AtkMs = outPole1RelMs = outPole2Ms = 0.0f;
+    updateOutCoefs();
 
     constexpr double kPi = 3.141592653589793;
     double zeta = 1.0; // overshoot 0 % = criticamente amortiguado
@@ -241,4 +314,12 @@ void VuPpm::setSpecBallistics (double riseMs, double fallMs, double overshootPct
     vuZetaAtk = zeta;
     vuOmegaRel = solveOmega (fallMs, false);
     vuZetaRel = zeta;
+}
+
+// v0.62: coeficientes de los polos de salida segun el SR actual.
+void VuPpm::updateOutCoefs() noexcept
+{
+    outCoef1Atk = outPole1AtkMs > 0.5f ? (float) std::exp (-1.0 / (((double) outPole1AtkMs / 1000.0) * sr)) : 0.0f;
+    outCoef1Rel = outPole1RelMs > 0.5f ? (float) std::exp (-1.0 / (((double) outPole1RelMs / 1000.0) * sr)) : 0.0f;
+    outCoef2    = outPole2Ms    > 0.5f ? (float) std::exp (-1.0 / (((double) outPole2Ms    / 1000.0) * sr)) : 0.0f;
 }

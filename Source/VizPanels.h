@@ -983,23 +983,24 @@ private:
                         juce::Justification::centred, false);
         }
 
-        // Lecturas digitales en las esquinas inferiores (como VUMT): maximo
-        // retenido a la izquierda en naranja, valor actual a la derecha en
-        // blanco. Nada centrado: la aguja/pivote no tapa ningun numero.
+        // v0.62: lecturas digitales (como VUMT): valor actual a la
+        // IZQUIERDA (rojo si supera 0.000 VU) y maximo retenido a la
+        // derecha en naranja. Nada centrado: la aguja/pivote no tapa
+        // ningun numero.
         const juce::String txt = db <= -99.0f ? juce::String ("--")
                                               : juce::String (db, 1) + " " + juce::String (unit);
-        g.setColour (ink);
+        g.setColour (db > 0.0f ? red : ink);
         g.setFont (juce::Font (15.0f).boldened());
-        g.drawText (txt, juce::Rectangle<float> (r.getRight() - 106.0f, r.getBottom() - 23.0f, 98.0f, 17.0f),
-                    juce::Justification::centredRight, false);
+        g.drawText (txt, juce::Rectangle<float> (r.getX() + 8.0f, r.getBottom() - 23.0f, 98.0f, 17.0f),
+                    juce::Justification::centredLeft, false);
 
         if (showHold)
         {
             const juce::String htxt = dispDb <= -99.0f ? juce::String ("--") : juce::String (dispDb, 1);
             g.setColour (holdCol);
             g.setFont (juce::Font (13.0f).boldened());
-            g.drawText (htxt, juce::Rectangle<float> (r.getX() + 8.0f, r.getBottom() - 23.0f, 72.0f, 17.0f),
-                        juce::Justification::centredLeft, false);
+            g.drawText (htxt, juce::Rectangle<float> (r.getRight() - 80.0f, r.getBottom() - 23.0f, 72.0f, 17.0f),
+                        juce::Justification::centredRight, false);
         }
     }
 

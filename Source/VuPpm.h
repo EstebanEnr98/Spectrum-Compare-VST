@@ -1,5 +1,6 @@
 #pragma once
 #include <cmath>
+#include <vector>   // v0.62: anillo del detector de ventana (modo medido)
 
 // VU (300 ms integration) and PPM (fast attack / slow decay) meters.
 // L y R se miden sobre la señal de cada canal; M y S se miden sobre las
@@ -106,6 +107,16 @@ public:
     // tension %. VU-mode 1 (VUMT 1): resorte puro (sin detector en la
     // simulacion). VU-mode 2 (Ideal): integrador de primer orden, sin
     // overshoot, 99 % a RISE en ataque y a FALLBACK en caida.
+    // v0.62: VU-mode 3 (VUMT 2 medido, default de fabrica): constantes
+    // fijas identificadas en cadena contra VUMT con vu-tests/ (seno,
+    // ruido y rafagas de seno de 100/20 ms): detector P-norm con ventana
+    // rectangular de 5 ms en |x|^p + resorte asimetrico rapido (wn~36/45,
+    // zeta~0.50/0.21) + dos polos de salida (36/58 ms asimetrico y
+    // 19 ms). Reproduce lo medido: ruido retenido +2.17 (VUMT +2.1),
+    // rafaga 100 ms -1.18 (VUMT -1.0), rafaga 20 ms -14.04 (VUMT -14.0),
+    // escalon t99 ~286 ms y caida ~319 ms. RISE/FALLBACK/OVERSHOOT no
+    // aplican en este modo. No es la formula interna de VUMT (no
+    // publica): es una identificacion aproximada sobre esas senales.
     // Aproximaciones documentadas: la formula interna exacta de VUMT no
     // es publica (ver la ayuda en SettingsPanel).
     void setSpecBallistics (double riseMs, double fallMs, double overshootPct, int vuMode);
@@ -179,6 +190,21 @@ private:
     float peakCoef = 0.0f;     // release de la envolvente de pico
     float peakEnv[4] { 0.0f, 0.0f, 0.0f, 0.0f };
     double ballEnv[4] { 0.0, 0.0, 0.0, 0.0 }; // potencia para modo integrador
+    // v0.62: modo medido (VU-mode 3): detector P-norm de ventana
+    // rectangular (anillo de |x|^p) + polos de salida tras el resorte.
+    bool   measuredMode = false;
+    bool   outPolesOn = false;
+    double detWinMs = 5.0;
+    int    detWinN = 0;
+    std::vector<double> winRing;  // 4 canales x detWinN muestras de |x|^p
+    double winSum[4] { 0.0, 0.0, 0.0, 0.0 };
+    int    winIdx = 0;
+    double outState1[4] { 0.0, 0.0, 0.0, 0.0 };
+    double outState2[4] { 0.0, 0.0, 0.0, 0.0 };
+    double needleOut[4] { 0.0, 0.0, 0.0, 0.0 };
+    float  outPole1AtkMs = 0.0f, outPole1RelMs = 0.0f, outPole2Ms = 0.0f;
+    float  outCoef1Atk = 0.0f, outCoef1Rel = 0.0f, outCoef2 = 0.0f;
+    void   updateOutCoefs() noexcept;
     // v0.58: VU-mode Ideal (integrador con RISE/FALLBACK propios) y preset
     // PPM por tipo de medidor (DIN/BBC/EBU/Nordic).
     float ballCoefAtk = 0.0f, ballCoefRel = 0.0f;
