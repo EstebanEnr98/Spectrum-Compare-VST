@@ -514,6 +514,19 @@ public:
         // v0.53: el hold ahora se calcula en el hilo de audio (pico
         // intra-bloque, retencion 5 s). La UI solo repinta: antes el
         // muestreo a 30 Hz perdia picos de aguja entre frames.
+        // v0.57: LEDs Peak/Clip (solo visualizacion). El pico dBFS ya viene
+        // publicado por el hilo de audio (vizPeakL/R); aca solo se comparan
+        // contra los umbrales y se retiene el CLIP el tiempo configurado.
+        const float pk = juce::jmax (proc.vizPeakL.load (std::memory_order_relaxed),
+                                     proc.vizPeakR.load (std::memory_order_relaxed));
+        peakLedOn = pk >= proc.uiFloat (ParamIDs::vuMeterLedPeakDb);
+
+        if (pk >= proc.uiFloat (ParamIDs::vuMeterLedClipDb))
+            clipUntilMs = juce::Time::getCurrentTime().toMilliseconds()
+                        + (juce::int64) (proc.uiFloat (ParamIDs::vuMeterClipHoldS) * 1000.0f);
+
+        clipLedOn = juce::Time::getCurrentTime().toMilliseconds() < clipUntilMs;
+
         if (isVisible())
             repaint();
     }
@@ -644,6 +657,28 @@ public:
             g.drawText ("Reference " + juce::String (cal, 1) + " dBFS",
                         juce::Rectangle<float> ((float) getWidth() - 170.0f, 8.0f, 160.0f, 18.0f),
                         juce::Justification::right, false);
+        }
+
+        // v0.57: LEDs Peak (ambar) y Clip (rojo) — solo visualizacion, sobre
+        // la tira superior derecha, sin tocar la escala de los gauges.
+        // Defaults de la captura Standard VU: Peak -6.0 dBFS, Clip 0.00 dBFS.
+        {
+            const float x0 = (float) getWidth() - 262.0f;
+
+            auto drawLed = [&] (float cx, const char* label, bool on, juce::Colour onCol)
+            {
+                g.setColour (on ? onCol : juce::Colour (0xff3a3a3a));
+                g.fillEllipse (cx - 5.0f, 12.0f, 10.0f, 10.0f);
+                g.setColour (VizUi::dim());
+                g.drawEllipse (cx - 5.0f, 12.0f, 10.0f, 10.0f, 1.0f);
+                g.setFont (10.0f);
+                g.setColour (on ? onCol : VizUi::dim());
+                g.drawText (label, juce::Rectangle<float> (cx + 8.0f, 8.0f, 34.0f, 18.0f),
+                            juce::Justification::centredLeft, false);
+            };
+
+            drawLed (x0, "PK", peakLedOn, juce::Colour (0xffffa61e));
+            drawLed (x0 + 56.0f, "CLIP", clipLedOn, juce::Colour (0xffff3131));
         }
 
         const char* names[4] = { "L", "R", "M", "S" };
@@ -922,6 +957,11 @@ private:
     int   dragChannel = -1;
     int   dragStartY = 0;
     float dragStartTrim = 0.0f;
+
+    // v0.57: estado de los LEDs Peak/Clip (hilo de UI, solo visualizacion)
+    bool        peakLedOn = false;
+    bool        clipLedOn = false;
+    juce::int64 clipUntilMs = 0;
 };
 
 // ---------------------------------------------------------------------------

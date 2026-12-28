@@ -91,6 +91,12 @@ namespace ParamIDs
     inline constexpr const char* vuMeterDetector       = "vuMeterDetector";
     inline constexpr const char* vuMeterBallistics     = "vuMeterBallistics";
     inline constexpr const char* vuMeterPeakReleaseMs  = "vuMeterPeakReleaseMs";
+    // v0.57: umbrales LED Peak/Clip del panel VU — SOLO visualizacion (sin
+    // ganancia, limitacion ni modificacion del audio). Defaults de la
+    // captura Standard VU: Peak -6.0 dBFS, Clip 0.00 dBFS, Clip Hold 5.0 s.
+    inline constexpr const char* vuMeterLedPeakDb      = "vuMeterLedPeakDb";
+    inline constexpr const char* vuMeterLedClipDb      = "vuMeterLedClipDb";
+    inline constexpr const char* vuMeterClipHoldS      = "vuMeterClipHoldS";
 
     // ---- reference track -------------------------------------------------
     inline constexpr const char* referenceEnabled     = "referenceEnabled";

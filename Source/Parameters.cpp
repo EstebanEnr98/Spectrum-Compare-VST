@@ -124,6 +124,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     params.push_back (choiceSync  (ParamIDs::vuMeterDetector,      { "RMS (potencia)", "Rectificado", "Pico (envolvente)" }, 0));
     params.push_back (choiceSync  (ParamIDs::vuMeterBallistics,    { "Resorte spec 300/1%", "Integrador 1er orden", "Asimetrico rapido", "Resorte 4/(zeta*t)" }, 0));
     params.push_back (floatSync   (ParamIDs::vuMeterPeakReleaseMs,  5.0f, 500.0f, 65.0f, 1.0f));
+    // v0.57: umbrales LED de visualizacion (defaults = captura Standard VU).
+    params.push_back (floatSync   (ParamIDs::vuMeterLedPeakDb,      -60.0f, 0.0f, -6.0f, 0.1f));
+    params.push_back (floatSync   (ParamIDs::vuMeterLedClipDb,      -60.0f, 0.0f,  0.0f, 0.1f));
+    params.push_back (floatSync   (ParamIDs::vuMeterClipHoldS,        0.0f, 30.0f, 5.0f, 0.1f));
 
     // ---- Reference Track -------------------------------------------------
     params.push_back (booleanSync (ParamIDs::referenceEnabled,     false));
