@@ -483,6 +483,9 @@ public:
     std::atomic<float> vizRmsDb { -100.0f }, vizCorr { 0.0f };
     std::atomic<float> vizVu[8] { { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f },
                                   { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f } };
+    // v0.63: valor VU actual con release de display (numero inferior
+    // izquierdo); solo VU L/R/M/S. La aguja usa vizVu (sin release extra).
+    std::atomic<float> vizVuVal[4] { { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f } };
     // v0.45: RMS de ventana movil L/R/M/S en unidades de la escala del panel
     // (dBFS RMS menos la referencia RMS: con -18 dBFS de referencia, un RMS de
     // -18 dBFS lee 0). -100 = silencio/piso, igual que vizVu.

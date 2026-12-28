@@ -718,8 +718,11 @@ public:
             const float value = valueAt (k);
             const float hv = heldAt (k); // v0.53: hold del hilo de audio
             const float dv = heldDispAt (k); // v0.58: numero retenido (display hold propio)
+            // v0.63: numero actual con release de display (solo VU; PPM/RMS siguen a su aguja)
+            const float tvalue = mode == 0 ? proc.vizVuVal[k].load (std::memory_order_relaxed) : value;
             drawGauge (g, gaugeCell (k), names[k], value, mode == 0 ? "VU" : "dB",
-                       hv > -99.0f ? hv : value, hv > -99.0f, dv > -99.0f ? dv : value, getTrim (k));
+                       hv > -99.0f ? hv : value, hv > -99.0f, dv > -99.0f ? dv : value,
+                       tvalue, getTrim (k));
         }
     }
 
@@ -821,7 +824,7 @@ private:
     // arco, banda roja gruesa 0..+3, escala % interior, aguja principal
     // conica blanca y aguja hold naranja fina).
     static void drawGauge (juce::Graphics& g, juce::Rectangle<float> r, const char* name, float db, const char* unit,
-                           float holdDb, bool showHold, float dispDb, float trimDb)
+                           float holdDb, bool showHold, float dispDb, float textDb, float trimDb)
     {
         const juce::Colour face (0xff171410);
         const juce::Colour ink  (0xffe9e1cf);
@@ -983,13 +986,13 @@ private:
                         juce::Justification::centred, false);
         }
 
-        // v0.62: lecturas digitales (como VUMT): valor actual a la
-        // IZQUIERDA (rojo si supera 0.000 VU) y maximo retenido a la
-        // derecha en naranja. Nada centrado: la aguja/pivote no tapa
-        // ningun numero.
-        const juce::String txt = db <= -99.0f ? juce::String ("--")
-                                              : juce::String (db, 1) + " " + juce::String (unit);
-        g.setColour (db > 0.0f ? red : ink);
+        // v0.62/v0.63: lecturas digitales: valor actual a la IZQUIERDA
+        // (rojo si supera 0.000 VU; con release de display propio, no
+        // toca la aguja) y maximo retenido a la derecha en naranja.
+        // Nada centrado: la aguja/pivote no tapa ningun numero.
+        const juce::String txt = textDb <= -99.0f ? juce::String ("--")
+                                                  : juce::String (textDb, 1) + " " + juce::String (unit);
+        g.setColour (textDb > 0.0f ? red : ink); // v0.63: rojo segun el valor mostrado
         g.setFont (juce::Font (15.0f).boldened());
         g.drawText (txt, juce::Rectangle<float> (r.getX() + 8.0f, r.getBottom() - 23.0f, 98.0f, 17.0f),
                     juce::Justification::centredLeft, false);

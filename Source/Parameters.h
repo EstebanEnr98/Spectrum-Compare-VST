@@ -90,6 +90,7 @@ namespace ParamIDs
     inline constexpr const char* vuMeterDetector       = "vuMeterDetector";
     inline constexpr const char* vuMeterPeakReleaseMs  = "vuMeterPeakReleaseMs";
     inline constexpr const char* vuMeterDetectorP      = "vuMeterDetectorP"; // v0.60 exponente P-norm
+    inline constexpr const char* vuMeterValueReleaseMs = "vuMeterValueReleaseMs"; // v0.63 release del valor VU actual
     // v0.57: umbrales LED Peak/Clip del panel VU — SOLO visualizacion (sin
     // ganancia, limitacion ni modificacion del audio). Defaults de la
     // captura Standard VU: Peak -6.0 dBFS, Clip 0.00 dBFS, Clip Hold 5.0 s.

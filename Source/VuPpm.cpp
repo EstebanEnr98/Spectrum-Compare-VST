@@ -15,6 +15,7 @@ void VuPpm::prepare (double sampleRate)
     ballCoefAtk = (float) std::exp (-1.0 / (((double) idealRiseMs / 1000.0 / 3.9170) * sr));
     ballCoefRel = (float) std::exp (-1.0 / (((double) idealFallMs / 1000.0 / 9.2103) * sr));
     setPeakReleaseMs (peakReleaseMs); // v0.56: coeficiente con el SR actual
+    setValueReleaseMs (valueReleaseMs); // v0.63: coeficiente con el SR actual
     // v0.62: ventana del detector medido y coeficientes de salida (SR actual)
     detWinN = std::max (1, (int) std::round (detWinMs / 1000.0 * sr));
     winRing.assign ((size_t) 4 * (size_t) detWinN, 0.0);
@@ -43,6 +44,7 @@ void VuPpm::reset()
         outState1[k] = 0.0;   // v0.62
         outState2[k] = 0.0;   // v0.62
         needleOut[k] = 0.0;   // v0.62
+        dispVal[k] = 0.0;     // v0.63
     }
     winIdx = 0; // v0.62
     std::fill (winRing.begin(), winRing.end(), 0.0); // v0.62
@@ -171,6 +173,12 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
             }
             needleOut[k] = bal;
 
+            // v0.63: release del numero actual (display); la aguja no cambia.
+            if (valueReleaseCoef <= 0.0f || bal >= dispVal[k])
+                dispVal[k] = bal;
+            else
+                dispVal[k] *= double (valueReleaseCoef);
+
             if (bal > vuPeakLin[k])
                 vuPeakLin[k] = bal;
 
@@ -191,6 +199,10 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
     result.vuR = toDb (float (needleOut[1])) - vuOffset;
     result.vuM = toDb (float (needleOut[2])) - vuOffset;
     result.vuS = toDb (float (needleOut[3])) - vuOffset;
+    result.vuValL = toDb (float (dispVal[0])) - vuOffset; // v0.63
+    result.vuValR = toDb (float (dispVal[1])) - vuOffset;
+    result.vuValM = toDb (float (dispVal[2])) - vuOffset;
+    result.vuValS = toDb (float (dispVal[3])) - vuOffset;
     result.ppmL = toDb (ppmEnv[0]) - ppmOffset;
     result.ppmR = toDb (ppmEnv[1]) - ppmOffset;
     result.ppmM = toDb (ppmEnv[2]) - ppmOffset;

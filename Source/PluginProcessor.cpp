@@ -422,6 +422,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         vuPpm.setDetectorMode (choice (ParamIDs::vuMeterDetector));
         vuPpm.setDetectorP (param (ParamIDs::vuMeterDetectorP)); // v0.60
         vuPpm.setPeakReleaseMs (param (ParamIDs::vuMeterPeakReleaseMs));
+        vuPpm.setValueReleaseMs (param (ParamIDs::vuMeterValueReleaseMs)); // v0.63
         // v0.58: Meter Settings — tipo de medidor (preset PPM) y balistica
         // resuelta desde RISE/FALLBACK/OVERSHOOT segun VU-mode. Solo se
         // recalcula cuando cambia algun ajuste (cache).
@@ -468,6 +469,16 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             // v0.51: trim por canal (sin tocar el piso de silencio)
             const float tr = vizVuTrim[k % 4].load (std::memory_order_relaxed);
             vizVu[k].store (vals[k] <= -99.0f ? vals[k] : vals[k] + tr, std::memory_order_relaxed);
+        }
+
+        // v0.63: valor actual con release (solo display, con el mismo trim)
+        {
+            const float vvals[4] = { v.vuValL, v.vuValR, v.vuValM, v.vuValS };
+            for (int k = 0; k < 4; ++k)
+            {
+                const float tr = vizVuTrim[k].load (std::memory_order_relaxed);
+                vizVuVal[k].store (vvals[k] <= -99.0f ? vvals[k] : vvals[k] + tr, std::memory_order_relaxed);
+            }
         }
 
         // v0.53: hold de aguja en el hilo de audio. Captura el pico

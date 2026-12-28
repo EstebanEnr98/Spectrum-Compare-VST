@@ -62,6 +62,8 @@ public:
         float vuL = -100.0f, vuR = -100.0f;
         float ppmL = -100.0f, ppmR = -100.0f;
         float vuM = -100.0f, vuS = -100.0f;
+        float vuValL = -100.0f, vuValR = -100.0f; // v0.63: actual con release (display)
+        float vuValM = -100.0f, vuValS = -100.0f;
         float ppmM = -100.0f, ppmS = -100.0f;
         // v0.53: maximo intra-bloque del nivel VU/PPM (misma calibracion),
         // para que el hold del panel se capture en el hilo de audio y no
@@ -100,6 +102,15 @@ public:
     {
         peakReleaseMs = ms;
         peakCoef = (float) std::exp (-1.0 / ((double (ms) / 1000.0) * sr));
+    }
+    // v0.63: release del VALOR VU actual que muestra el numero inferior
+    // izquierdo (display): seguidor de pico con caida exponencial en
+    // tension sobre la aguja. 0 = sigue a la aguja tal cual. No toca la
+    // aguja ni el retenido (Display hold), solo el numero actual.
+    void setValueReleaseMs (float ms) noexcept
+    {
+        valueReleaseMs = ms;
+        valueReleaseCoef = ms > 0.5f ? (float) std::exp (-1.0 / (((double) ms / 1000.0) * sr)) : 0.0f;
     }
     // v0.58: resuelve el resorte desde los ajustes de Meter Settings.
     // VU-mode 0 (VUMT 2): cascada detector RMS tau10ms + resorte — RISE =
@@ -202,6 +213,9 @@ private:
     double outState1[4] { 0.0, 0.0, 0.0, 0.0 };
     double outState2[4] { 0.0, 0.0, 0.0, 0.0 };
     double needleOut[4] { 0.0, 0.0, 0.0, 0.0 };
+    double dispVal[4] { 0.0, 0.0, 0.0, 0.0 }; // v0.63: valor actual con release
+    float  valueReleaseMs = 0.0f;
+    float  valueReleaseCoef = 0.0f;
     float  outPole1AtkMs = 0.0f, outPole1RelMs = 0.0f, outPole2Ms = 0.0f;
     float  outCoef1Atk = 0.0f, outCoef1Rel = 0.0f, outCoef2 = 0.0f;
     void   updateOutCoefs() noexcept;
