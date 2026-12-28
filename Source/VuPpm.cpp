@@ -250,9 +250,9 @@ void VuPpm::setSpecBallistics (double riseMs, double fallMs, double overshootPct
     outPolesOn = measuredMode;
     if (measuredMode)
     {
-        vuOmegaAtk = 35.9005; vuZetaAtk = 0.4971;
-        vuOmegaRel = 44.7219; vuZetaRel = 0.18;
-        outPole1AtkMs = 36.328f; outPole1RelMs = 59.1164f; outPole2Ms = 18.3053f;
+        vuOmegaAtk = 42.4401; vuZetaAtk = 0.641;
+        vuOmegaRel = 45.8112; vuZetaRel = 0.1703;
+        outPole1AtkMs = 28.3054f; outPole1RelMs = 57.8185f; outPole2Ms = 19.6381f;
         detWinMs = 5.0;
         detWinN = std::max (1, (int) std::round (detWinMs / 1000.0 * sr));
         winRing.assign ((size_t) 4 * (size_t) detWinN, 0.0);

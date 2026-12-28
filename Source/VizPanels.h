@@ -990,12 +990,13 @@ private:
         // (maximo con Display hold; queda clavado en loops) a la
         // IZQUIERDA, blanco y ROJO si supera 0.000 VU (es el unico
         // numero que se pone rojo), y valor ACTUAL/instantaneo a la
-        // derecha (con release de display v0.63), siempre blanco.
+        // derecha (con release de display v0.63; v0.65: 0 ms por
+        // defecto como VUMT y -inf en silencio), siempre blanco.
         // Sin sufijo de unidad, como en VUMT. Nada centrado: la
         // aguja/pivote no tapa ningun numero.
         if (showHold)
         {
-            const juce::String htxt = dispDb <= -99.0f ? juce::String ("--") : juce::String (dispDb, 1);
+            const juce::String htxt = dispDb <= -99.0f ? juce::String ("-inf") : juce::String (dispDb, 1); // v0.65: -inf en silencio, como VUMT
             g.setColour (dispDb > 0.0f ? red : ink);
             g.setFont (juce::Font (15.0f).boldened());
             g.drawText (htxt, juce::Rectangle<float> (r.getX() + 8.0f, r.getBottom() - 23.0f, 98.0f, 17.0f),
@@ -1003,7 +1004,7 @@ private:
         }
 
         {
-            const juce::String txt = textDb <= -99.0f ? juce::String ("--") : juce::String (textDb, 1);
+            const juce::String txt = textDb <= -99.0f ? juce::String ("-inf") : juce::String (textDb, 1); // v0.65
             g.setColour (ink);
             g.setFont (juce::Font (15.0f).boldened());
             g.drawText (txt, juce::Rectangle<float> (r.getRight() - 106.0f, r.getBottom() - 23.0f, 98.0f, 17.0f),
