@@ -2657,17 +2657,55 @@ void SpectrumEditor::resized()
 
 //==============================================================================
 // Coordinate mapping
-float SpectrumEditor::xForHz (float hz) const
+bool SpectrumEditor::graphZoomActive() const
 {
-    const bool rta = shouldUseRta();
-    const bool full = rta && zoom.getSelectedId() == 1;
-    float lo = full ? 20.0f : lowHz();
-    float hi = full ? 20000.0f : highHz();
-    if (graphZoomLo > 0.0 && graphZoomHi > graphZoomLo)
+    return graphZoomLo > 0.0 && graphZoomHi > graphZoomLo;
+}
+
+void SpectrumEditor::viewRangeHz (float& lo, float& hi) const
+{
+    const bool full = shouldUseRta() && zoom.getSelectedId() == 1;
+    lo = full ? 20.0f : lowHz();
+    hi = full ? 20000.0f : highHz();
+    if (graphZoomActive())
     {
         lo = float (graphZoomLo);
         hi = float (graphZoomHi);
     }
+}
+
+std::vector<float> SpectrumEditor::viewTickFrequencies (float viewLo, float viewHi) const
+{
+    std::vector<float> ticks;
+    if (! graphZoomActive() || ! (viewHi > viewLo) || viewLo <= 0.0f)
+        return ticks;
+
+    // 1/3-octave ticks anchored at 1 kHz: 1000 * 2^(k/3). The fixed tick
+    // lists have gaps of up to an octave in the highs, so a zoomed view
+    // would otherwise show one or two labels (or none).
+    const double loOct = std::log2 (double (viewLo) / 1000.0);
+    const double hiOct = std::log2 (double (viewHi) / 1000.0);
+    const int k0 = int (std::ceil (loOct * 3.0 - 1.0e-9));
+    const int k1 = int (std::floor (hiOct * 3.0 + 1.0e-9));
+    if (k1 < k0)
+        return ticks;
+
+    // Thin out when barely zoomed so labels do not overlap (max ~14).
+    int step = 1;
+    while ((k1 - k0) / step > 14)
+        ++step;
+
+    for (int k = k0; k <= k1; k += step)
+        ticks.push_back (float (1000.0 * std::pow (2.0, double (k) / 3.0)));
+    return ticks;
+}
+
+float SpectrumEditor::xForHz (float hz) const
+{
+    const bool rta = shouldUseRta();
+    const bool full = rta && zoom.getSelectedId() == 1;
+    float lo = 0.0f, hi = 0.0f;
+    viewRangeHz (lo, hi);
     const float w = std::max (1.0f, graph.getWidth() - (full ? 9.0f : 0.0f));
     return graph.getX() + w * std::log (juce::jlimit (lo, hi, hz) / lo) / std::log (hi / lo);
 }
@@ -2676,13 +2714,8 @@ float SpectrumEditor::hzForX (float x) const
 {
     const bool rta = shouldUseRta();
     const bool full = rta && zoom.getSelectedId() == 1;
-    float lo = full ? 20.0f : lowHz();
-    float hi = full ? 20000.0f : highHz();
-    if (graphZoomLo > 0.0 && graphZoomHi > graphZoomLo)
-    {
-        lo = float (graphZoomLo);
-        hi = float (graphZoomHi);
-    }
+    float lo = 0.0f, hi = 0.0f;
+    viewRangeHz (lo, hi);
     const float w = std::max (1.0f, graph.getWidth() - (full ? 9.0f : 0.0f));
     const float t = juce::jlimit (0.0f, 1.0f, (x - graph.getX()) / w);
     return lo * std::pow (hi / lo, t);
@@ -2701,8 +2734,11 @@ void SpectrumEditor::resetGraphZoom()
 
 void SpectrumEditor::zoomGraphAt (float factor, float anchorX)
 {
-    const float baseLo = zoom.getSelectedId() == 1 ? 20.0f : lowHz();
-    const float baseHi = zoom.getSelectedId() == 1 ? 20000.0f : highHz();
+    // Same base as viewRangeHz (full RTA range only in RTA mode), so the
+    // first zoom step does not jump in non-RTA full-range mode.
+    const bool fullBase = shouldUseRta() && zoom.getSelectedId() == 1;
+    const float baseLo = fullBase ? 20.0f : lowHz();
+    const float baseHi = fullBase ? 20000.0f : highHz();
     const bool active = graphZoomLo > 0.0 && graphZoomHi > graphZoomLo;
     const double curLo = active ? graphZoomLo : baseLo;
     const double curHi = active ? graphZoomHi : baseHi;
@@ -2887,10 +2923,18 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
     g.setFont (12.0f);
     g.drawText ("dB", 15, int (graph.getY() - 20), 28, 18, juce::Justification::left);
 
-    // Frequency ticks
+    // Frequency ticks. When the graph is zoomed the fixed lists are too
+    // sparse (and, filtered by lowHz/highHz, their out-of-view entries
+    // were clamped to the edges by xForHz), so use 1/3-octave ticks
+    // generated for the actual view. The filter below is the view range,
+    // not lowHz/highHz, for the same reason.
+    float viewLo = 0.0f, viewHi = 0.0f;
+    viewRangeHz (viewLo, viewHi);
     g.setFont (12.0f);
     std::vector<float> ticks;
-    if (shouldUseRta() && zoom.getSelectedId() == 1)
+    if (graphZoomActive())
+        ticks = viewTickFrequencies (viewLo, viewHi);
+    else if (shouldUseRta() && zoom.getSelectedId() == 1)
         ticks = {20.f, 30.f, 50.f, 70.f, 100.f, 200.f, 300.f, 500.f, 700.f, 1000.f, 2000.f, 3000.f, 5000.f, 7000.f, 10000.f, 20000.f};
     else if (axis.getSelectedId() == 2)
         ticks = {20.f, 30.f, 50.f, 70.f, 100.f, 200.f, 300.f, 500.f, 700.f, 1000.f, 2000.f, 3000.f, 5000.f, 7000.f, 10000.f, 20000.f};
@@ -2903,16 +2947,25 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
     if (shouldUseRta())
     {
         std::vector<float> grid;
-        for (float hz = 20.f; hz <= 100.f; hz += 10.f) grid.push_back (hz);
-        for (float hz = 200.f; hz <= 1000.f; hz += 100.f) grid.push_back (hz);
-        for (float hz = 2000.f; hz <= 10000.f; hz += 1000.f) grid.push_back (hz);
-        grid.push_back (12000.f);
-        grid.push_back (15000.f);
-        grid.push_back (20000.f);
+        if (graphZoomActive())
+        {
+            // The fixed grid has no lines inside e.g. 1200-1800 Hz; the
+            // zoom ticks give a usable grid at any span.
+            grid = ticks;
+        }
+        else
+        {
+            for (float hz = 20.f; hz <= 100.f; hz += 10.f) grid.push_back (hz);
+            for (float hz = 200.f; hz <= 1000.f; hz += 100.f) grid.push_back (hz);
+            for (float hz = 2000.f; hz <= 10000.f; hz += 1000.f) grid.push_back (hz);
+            grid.push_back (12000.f);
+            grid.push_back (15000.f);
+            grid.push_back (20000.f);
+        }
         g.setColour (juce::Colour (0xff394856));
         for (float hz : grid)
         {
-            if (hz < lowHz() || hz > highHz()) continue;
+            if (hz < viewLo || hz > viewHi) continue;
             float x = xForHz (hz);
             g.fillRect (x, graph.getY(), 1.0f,
                         (deltaStripActive() ? deltaLane.getBottom() : graph.getBottom()) - graph.getY());
@@ -2921,9 +2974,14 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
 
     for (float hz : ticks)
     {
-        if (hz > highHz() || hz < lowHz()) continue;
+        if (hz > viewHi || hz < viewLo) continue;
         float x = xForHz (hz);
-        juce::String text = hz >= 1000 ? juce::String (int (hz / 1000)) + " k" : juce::String (int (hz));
+        juce::String text;
+        if (graphZoomActive() && hz >= 1000.0f
+            && std::abs (hz / 1000.0f - std::round (hz / 1000.0f)) > 0.01f)
+            text = juce::String (hz / 1000.0f, 2) + " k";
+        else
+            text = hz >= 1000 ? juce::String (int (hz / 1000)) + " k" : juce::String (int (hz));
         g.setColour (juce::Colour (0xff8598a6));
         g.drawText (text, int (x - 18),
                     int ((deltaStripActive() ? deltaLane.getBottom() : graph.getBottom()) + 8),
@@ -3058,9 +3116,8 @@ void SpectrumEditor::paint (juce::Graphics& g)
         const auto& centres = rtaLive.getBandCentersHz();
         const int n = std::min (count, int (centres.size()));
         const float floorDb = topDb() - rangeDb();
-        const bool fullView = zoom.getSelectedId() == 1;
-        const float viewLo = fullView ? 20.0f : lowHz();
-        const float viewHi = fullView ? 20000.0f : highHz();
+        float viewLo = 0.0f, viewHi = 0.0f;
+        viewRangeHz (viewLo, viewHi);
         const int bottomY = int (std::ceil (graph.getBottom()));
 
         g.saveState();
@@ -3232,6 +3289,11 @@ void SpectrumEditor::paint (juce::Graphics& g)
         const bool showPeak = peakOnly || both;
         const bool showRms = ! peakOnly;
         const float fillAlpha = styleId == 3 ? 0.55f : styleId == 4 ? 0.28f : 0.16f;
+        float viewLo = 0.0f, viewHi = 0.0f;
+        viewRangeHz (viewLo, viewHi);
+        // With a zoomed view the linear slot geometry is wrong: bars must
+        // be placed by frequency like in sixth mode.
+        const bool freqGeom = sixth || graphZoomActive();
 
         std::vector<float> centres (size_t (count), 0.0f), rmsVals (size_t (count), 0.0f), peakVals (size_t (count), 0.0f);
         for (int i = 0; i < count; ++i)
@@ -3252,20 +3314,21 @@ void SpectrumEditor::paint (juce::Graphics& g)
             juce::Path rmsOverlay;
             if (both)
                 rmsOverlay = makeCurvePath (rmsVals.data(), count, centres,
-                                            lowHz(), highHz(), tiltDbPerOct);
+                                            viewLo, viewHi, tiltDbPerOct);
 
             for (int i = 0; i < count; ++i)
             {
                 float low, high;
                 getBandEdges (i, count, firstBand, divisions, low, high);
                 float center = std::sqrt (low * high);
+                if (center < viewLo || center > viewHi) continue;
                 if (! bandAuditionIncludes (center)) continue;
                 float tiltOffset = tiltDbPerOct * std::log2 (center / 1000.0f);
                 float rmsDb = showPeak ? peakVals[size_t (i)] + tiltOffset
                                        : rmsVals[size_t (i)] + tiltOffset;
                 float v = rmsDb;
-                float x = sixth ? xForHz (low) + 0.6f : graph.getX() + i * slot + 0.6f;
-                float barWidth = sixth ? xForHz (high) - xForHz (low) : slot;
+                float x = freqGeom ? xForHz (low) + 0.6f : graph.getX() + i * slot + 0.6f;
+                float barWidth = freqGeom ? xForHz (high) - xForHz (low) : slot;
                 float y = yForDb (v);
 
                 g.setColour (barGradTop);
@@ -3291,7 +3354,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
                                   float alpha, float thickness, bool fill)
             {
                 juce::Path path = makeCurvePath (values.data(), count, centres,
-                                                 lowHz(), highHz(), tiltDbPerOct);
+                                                 viewLo, viewHi, tiltDbPerOct);
                 if (path.isEmpty()) return;
                 if (fill)
                 {
@@ -3366,9 +3429,8 @@ void SpectrumEditor::paint (juce::Graphics& g)
         {
             const auto& centres = rtaLive.getBandCentersHz();
             const int n = std::min (count, int (centres.size()));
-            const bool fullView = zoom.getSelectedId() == 1;
-            const float viewLo = fullView ? 20.0f : lowHz();
-            const float viewHi = fullView ? 20000.0f : highHz();
+            float viewLo = 0.0f, viewHi = 0.0f;
+            viewRangeHz (viewLo, viewHi);
             const int bottomY = int (std::ceil (graph.getBottom()));
 
             g.saveState();
@@ -3475,6 +3537,9 @@ void SpectrumEditor::paint (juce::Graphics& g)
             const bool showPeak = peakOnly || both;
             const bool showRms = ! peakOnly;
             const float fillAlpha = styleId == 3 ? 0.55f : styleId == 4 ? 0.28f : 0.16f;
+            float viewLo = 0.0f, viewHi = 0.0f;
+            viewRangeHz (viewLo, viewHi);
+            const bool freqGeom = sixth || graphZoomActive();
 
             std::vector<float> centres (size_t (count), 0.0f), rmsVals (size_t (count), 0.0f), peakVals (size_t (count), 0.0f);
             for (int i = 0; i < count; ++i)
@@ -3499,15 +3564,15 @@ void SpectrumEditor::paint (juce::Graphics& g)
                     float low, high;
                     getBandEdges (i, count, firstBand, divisions, low, high);
                     const float center = std::sqrt (low * high);
-                    if (center < lowHz() || center > highHz()) continue;
+                    if (center < viewLo || center > viewHi) continue;
                     if (! bandAuditionIncludes (center)) continue;
 
                     const float tiltOffset = tiltDbPerOct * std::log2 (center / 1000.0f);
                     const float db = (showPeak ? peakVals[size_t (i)] : rmsVals[size_t (i)]) + tiltOffset;
                     if (! std::isfinite (db) || db <= floorDb - 0.05f) continue;
 
-                    const float x = sixth ? xForHz (low) + 0.6f : graph.getX() + i * slot + 0.6f;
-                    const float barWidth = sixth ? xForHz (high) - xForHz (low) : slot;
+                    const float x = freqGeom ? xForHz (low) + 0.6f : graph.getX() + i * slot + 0.6f;
+                    const float barWidth = freqGeom ? xForHz (high) - xForHz (low) : slot;
                     const float y = yForDb (db);
 
                     g.setColour (overlayCol.withAlpha (0.20f));
@@ -3522,7 +3587,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
                                       float thickness, bool fill)
                 {
                     juce::Path path = makeCurvePath (values.data(), count, centres,
-                                                     lowHz(), highHz(), tiltDbPerOct);
+                                                     viewLo, viewHi, tiltDbPerOct);
                     if (path.isEmpty()) return;
                     if (fill)
                     {
@@ -3735,8 +3800,16 @@ void SpectrumEditor::paint (juce::Graphics& g)
                     if (lRef > -119.0f) refSh = juce::jlimit (-24.0f, 24.0f, -14.0f - lRef);
                 }
 
+                float deltaViewLo = 0.0f, deltaViewHi = 0.0f;
+                viewRangeHz (deltaViewLo, deltaViewHi);
                 for (int i = 0; i < dn - 1; ++i)
                 {
+                    // Skip segments outside the (possibly zoomed) view:
+                    // xForHz clamps out-of-view centres to the edges and
+                    // would draw a spurious line along the border.
+                    if (dCentres[size_t (i)] < deltaViewLo || dCentres[size_t (i)] > deltaViewHi
+                        || dCentres[size_t (i + 1)] < deltaViewLo || dCentres[size_t (i + 1)] > deltaViewHi)
+                        continue;
                     const float m0 = (deltaSeriesValid ? deltaMixSeries[size_t (i)] : bandSmoothed[size_t (i)]) + mixSh;
                     const float r0 = (deltaSeriesValid ? deltaRefSeries[size_t (i)] : referenceBandSmoothed[size_t (i)]) + refSh;
                     const float m1 = (deltaSeriesValid ? deltaMixSeries[size_t (i + 1)] : bandSmoothed[size_t (i + 1)]) + mixSh;
@@ -3822,9 +3895,8 @@ void SpectrumEditor::paint (juce::Graphics& g)
     {
         const auto& centres = rtaLive.getBandCentersHz();
         const int n = std::min (512, int (centres.size()));
-        const bool fullView = zoom.getSelectedId() == 1;
-        const float viewLo = fullView ? 20.0f : lowHz();
-        const float viewHi = fullView ? 20000.0f : highHz();
+        float viewLo = 0.0f, viewHi = 0.0f;
+        viewRangeHz (viewLo, viewHi);
 
         auto averageInRange = [&] (const std::array<float, 512>& values, float lo, float hi)
         {
@@ -3942,10 +4014,12 @@ void SpectrumEditor::paint (juce::Graphics& g)
     {
         auto& song = songPresets[size_t (songIndex)];
 
+        float viewLo = 0.0f, viewHi = 0.0f;
+        viewRangeHz (viewLo, viewHi);
         for (const auto& m : song.marks)
         {
             if (! markMatchesFilter (m)) continue;
-            if (m.high < lowHz() || m.low > highHz()) continue;
+            if (m.high < viewLo || m.low > viewHi) continue;
             // Reffrey references are projected onto our RTA scale here, at
             // paint time only; stored mark values remain the originals.
             float db = adaptedPresetMarkDb (song, m) + float (displayGain.getValue());
@@ -4245,6 +4319,12 @@ juce::uint64 SpectrumEditor::computeStaticLayerSig()
     mixFloat (rangeDb());
     mixFloat (lowHz());
     mixFloat (highHz());
+    // v0.43: the static layer draws ticks/grid through xForHz, which
+    // follows graphZoom. Without the zoom in the signature the layer
+    // was reused after zooming and the labels stayed at the old
+    // positions while the traces moved (distorted view after zoom).
+    mixFloat (float (graphZoomLo));
+    mixFloat (float (graphZoomHi));
     mixInt (shouldUseRta() ? 1 : 0);
     mixInt (range.getSelectedId());
     mixInt (zoom.getSelectedId());

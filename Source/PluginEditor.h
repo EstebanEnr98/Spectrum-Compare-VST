@@ -902,6 +902,18 @@ private:
     float xForHz (float) const;
     float hzForX (float) const;
     float yForDb (float) const;
+    // Effective frequency range actually shown: base range (full RTA
+    // 20 Hz-20 kHz or lowHz/highHz) overridden by graphZoom when active.
+    // Every paint-time filter must use this, not lowHz/highHz directly,
+    // otherwise a zoomed view draws clamped ticks/traces at the edges
+    // (the "distorted view after zoom" bug).
+    void viewRangeHz (float& lo, float& hi) const;
+    bool graphZoomActive() const;
+    // Tick frequencies to label for the current view. When zoomed, the
+    // fixed tick lists are too sparse, so 1/3-octave ticks anchored at
+    // 1 kHz are generated inside [viewLo, viewHi]. Empty when not zoomed
+    // (the caller then uses its fixed lists).
+    std::vector<float> viewTickFrequencies (float viewLo, float viewHi) const;
 
     // Frequency-axis zoom menu entry (public zoom helpers live below).
     void showGraphColourMenu();
