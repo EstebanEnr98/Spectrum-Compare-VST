@@ -133,6 +133,146 @@ namespace
         { "Spectrogram", ParamIDs::spectrogramChannelMode, "Channel mode" },
         { "Spectrogram", ParamIDs::spectrogramHold,        "Hold"         }
     };
+
+    // Tooltip text per parameter: hand-written for the known params, with a
+    // generated fallback (choices / range from the parameter itself) for the rest.
+    juce::String paramHelpText (const juce::AudioParameter* param, const juce::String& id,
+                                const juce::String& group, const juce::String& label)
+    {
+        using Entry = std::pair<juce::String, juce::String>;
+        static const Entry entries[] =
+        {
+            { ParamIDs::analyzerFFTSize, "Tamano de la ventana FFT del analizador. Mayor = mejor resolucion en graves pero respuesta mas lenta; menor = mas rapido y menos detalle abajo." },
+            { ParamIDs::analyzerFFTOverlap, "Solapamiento entre ventanas FFT consecutivas. Mayor solapamiento = curva mas suave y actualizada, a costa de mas CPU." },
+            { ParamIDs::analyzerFFTWindow, "Ventana matematica aplicada antes del FFT: cambia el balance entre resolucion en frecuencia y fuga espectral." },
+            { ParamIDs::analyzerChannelMode, "Canal que analiza el FFT principal (L, R, L+R, estereo o side, segun las opciones)." },
+            { ParamIDs::analyzerTimeMode, "Modo temporal del analizador: instantaneo, con caidas (release) o infinito (picos retenidos)." },
+            { ParamIDs::analyzerStorePeak, "Guarda el pico del analizador entre actualizaciones para una curva mas estable entre cuadros." },
+            { ParamIDs::analyzerHold, "Retencion de la marca de pico del analizador antes de que empiece a caer." },
+            { ParamIDs::analyzerAveraging, "Promediado temporal del espectro: mas promedio = curva mas estable y lenta; menos = mas viva." },
+            { ParamIDs::analyzerRelease, "Velocidad de caida del trazado del analizador despues de los picos." },
+            { ParamIDs::analyzerNumBars, "Cantidad de barras del modo normal del analizador (31, 63 o 127)." },
+            { ParamIDs::analyzerTilt, "Inclinacion visual del espectro del analizador en dB por octava (solo presentacion, no cambia el audio)." },
+            { ParamIDs::analyzerShowCurve, "Muestra u oculta la curva espectral principal del analizador." },
+            { ParamIDs::analyzerFreqLow, "Frecuencia minima del eje del analizador (borde izquierdo del grafico)." },
+            { ParamIDs::analyzerFreqHigh, "Frecuencia maxima del eje del analizador (borde derecho del grafico)." },
+            { ParamIDs::analyzerMagLow, "Piso de la escala vertical del analizador en dB (nivel inferior visible)." },
+            { ParamIDs::analyzerMagHigh, "Techo de la escala vertical del analizador en dB (nivel superior visible)." },
+            { ParamIDs::rtaFiltersPerOct, "Resolucion del banco de filtros RTA: filtros por octava. Mas filtros = mas bandas y mas detalle por frecuencia." },
+            { ParamIDs::rtaAttackTime, "Ataque del detector RTA: que tan rapido sube ante un transitorio." },
+            { ParamIDs::rtaReleaseTime, "Liberacion del detector RTA: que tan rapido baja despues de un pico." },
+            { ParamIDs::rtaPeakHoldTime, "Tiempo que el pico RTA se mantiene retenido antes de caer." },
+            { ParamIDs::rtaHold, "Activa la retencion de picos en el RTA." },
+            { ParamIDs::rtaTilt, "Inclinacion visual del RTA en dB por octava (solo presentacion)." },
+            { ParamIDs::rtaOverlapCoeff, "Solapamiento entre bandas RTA vecinas: suaviza los bordes entre filtros." },
+            { ParamIDs::rtaChannelMode, "Canal del RTA: suma L+R, solo L o solo R, segun las opciones." },
+            { ParamIDs::rtaFreqLow, "Frecuencia minima (primera banda) del banco RTA." },
+            { ParamIDs::rtaFreqHigh, "Frecuencia maxima (ultima banda) del banco RTA." },
+            { ParamIDs::metersEnabled, "Activa o desactiva los medidores de nivel del panel (pico y LUFS)." },
+            { ParamIDs::peakMeterScale, "Escala y velocidad del medidor de pico (rapido o lento), segun las opciones." },
+            { ParamIDs::useTruePeak, "Deteccion True Peak sobremuestreada: detecta picos entre muestras que el pico por muestra puede perder." },
+            { ParamIDs::drMeterIsMono, "El medidor DR se calcula en mono (L+R) en vez de por canal." },
+            { ParamIDs::monitoringMode, "Que senal miran los medidores (entrada, salida u otra), segun las opciones." },
+            { ParamIDs::lufsMeterMode, "Que lectura LUFS muestra el medidor (instantanea, short-term o integrada), segun las opciones." },
+            { ParamIDs::lufsLabelMode, "Texto que acompana al valor LUFS en el medidor, segun las opciones." },
+            { ParamIDs::standardReference, "Estandar de referencia LUFS para el objetivo (por ejemplo el de streaming), segun las opciones." },
+            { ParamIDs::targetEnabled, "Activa la linea de objetivo LUFS en la vista de historial." },
+            { ParamIDs::loudnessTarget, "Nivel objetivo en LUFS contra el que se comparan las lecturas y el match." },
+            { ParamIDs::loudnessUpdateBlocks, "Cada cuantos bloques de audio se recalcula el LUFS: menor = mas preciso y mas CPU." },
+            { ParamIDs::lufsReset, "Reinicia la medicion LUFS integrada: la acumulacion vuelve a empezar desde cero." },
+            { ParamIDs::phaseScopeEnabled, "Activa el osciloscopio de fase XY que superpone L contra R." },
+            { ParamIDs::phaseScopeDisplayMode, "Modo de dibujo del phase scope (puntos o lineas), segun las opciones." },
+            { ParamIDs::phaseScopeResolution, "Resolucion del phase scope: cuantos puntos dibuja por cuadro." },
+            { ParamIDs::phaseScopePersistance, "Persistencia del phase scope: cuanto tiempo quedan visibles las trazas anteriores." },
+            { ParamIDs::phaseScopeNormalization, "Normaliza la amplitud del phase scope para aprovechar todo el rombo de pantalla." },
+            { ParamIDs::vuMetersEnabled, "Activa los medidores analogicos VU/PPM." },
+            { ParamIDs::vuMeterMode, "Modo del medidor VU/PPM (VU, PPM o modo quita-picos), segun las opciones." },
+            { ParamIDs::vuMeterVUCalibration, "Calibracion del 0 VU en dBFS RMS sinusoidal (por defecto, 0 VU equivale a -18 dBFS)." },
+            { ParamIDs::vuMeterPPMCalibration, "Calibracion del PPM en dBFS de pico: que nivel de pico marca el cero de la escala." },
+            { ParamIDs::spectrogramEnabled, "Activa la vista de espectrograma (frecuencia contra tiempo)." },
+            { ParamIDs::spectrogramFFTSize, "Tamano de FFT del espectrograma: mayor = mejor resolucion en frecuencia y columnas mas anchas en tiempo." },
+            { ParamIDs::spectrogramFFTOverlap, "Solapamiento de FFT del espectrograma: mas solapamiento = columnas mas finas en tiempo, a costa de mas CPU." },
+            { ParamIDs::spectrogramFFTWindow, "Ventana matematica del FFT del espectrograma (resolucion contra fuga espectral)." },
+            { ParamIDs::spectrogramChannelMode, "Canal del espectrograma (L, R o ambos), segun las opciones." },
+            { ParamIDs::spectrogramHold, "Retencion o decaimiento de las columnas del espectrograma." }
+        };
+
+        for (const auto& entry : entries)
+            if (id == entry.first)
+                return entry.second;
+
+        if (param == nullptr)
+            return label + " (" + group + ")";
+
+        if (auto* choice = dynamic_cast<const juce::AudioParameterChoice*> (param))
+            return label + " (" + group + "): elige una opcion: " + choice->getAllValueStrings().join (", ");
+
+        if (dynamic_cast<const juce::AudioParameterBool*> (param) != nullptr)
+            return label + " (" + group + "): activa o desactiva esta funcion.";
+
+        if (auto* floatParam = dynamic_cast<const juce::AudioParameterFloat*> (param))
+        {
+            juce::String tip = label + " (" + group + "): ajusta el valor entre "
+                             + juce::String (double (floatParam->range.start), 2) + " y "
+                             + juce::String (double (floatParam->range.end), 2);
+
+            if (const auto unit = param->getLabel(); unit.isNotEmpty())
+                tip << " " << unit;
+
+            return tip;
+        }
+
+        return label + " (" + group + ")";
+    }
+
+    juce::String customHelpText (const juce::String& key)
+    {
+        using Entry = std::pair<juce::String, juce::String>;
+        static const Entry entries[] =
+        {
+            { "deltaView", "Como se muestra la delta: Franja aparte (carril propio), Solo delta (solo la diferencia) o Barras por zona (Low/Mid/High)." },
+            { "deltaRead", "Que se lee en la delta: Peaks (picos por banda) o LUFS (nivel por zona)." },
+            { "deltaWindow", "Ventana de promediado de la lectura delta: instantanea, o 1, 3 o 10 segundos." },
+            { "deltaCurve", "Dibuja la curva de diferencia entre mezcla y referencia (A menos B)." },
+            { "deltaAvg", "La referencia mostrada es el promedio de las ranuras cargadas." },
+            { "refNormLufs", "Nivelacion interna de A y B a -14 LUFS para comparar mezcla y referencia al mismo nivel integrado." },
+            { "about", "Abre el cuadro Acerca de." },
+            { "png", "Guarda una captura PNG del grafico actual." },
+            { "csv", "Exporta los datos del grafico a un archivo CSV." },
+            { "fingerprints", "Abre la tabla de fingerprints de las referencias." },
+            { "lufs", "Muestra el historial grafico de LUFS." },
+            { "state", "Abre el diagnostico con el estado de la medicion." }
+        };
+
+        for (const auto& entry : entries)
+            if (key == entry.first)
+                return entry.second;
+
+        return {};
+    }
+
+    juce::String groupHelpText (const juce::String& group)
+    {
+        using Entry = std::pair<juce::String, juce::String>;
+        static const Entry entries[] =
+        {
+            { "Analyzer", "Ajustes del analizador FFT principal: ventana, canales, tiempos, rangos y escala." },
+            { "RTA", "Ajustes del banco de filtros RTA: resolucion por octava, ataque/release, retencion y rango de bandas." },
+            { "Meters", "Medidores de nivel: pico, True Peak y DR." },
+            { "Loudness", "Medicion LUFS: modos de lectura, objetivo y velocidad de actualizacion." },
+            { "Phase", "Osciloscopio de fase XY (L contra R)." },
+            { "VU", "Medidores analogicos VU/PPM y su calibracion en dBFS." },
+            { "Spectrogram", "Vista de espectrograma: frecuencia contra tiempo." },
+            { "Delta", "Vista y lectura de la diferencia entre mezcla y referencia." },
+            { "General", "Acciones generales: acerca de, exportaciones, historial LUFS y diagnostico." }
+        };
+
+        for (const auto& entry : entries)
+            if (group == entry.first)
+                return entry.second;
+
+        return group;
+    }
 }
 
 //==============================================================================
@@ -167,6 +307,7 @@ void MeteringSettingsPanel::build()
 
         b->setClickingTogglesState (false);
         b->onClick = [this, g] { selectGroup (g); };
+        b->setTooltip (groupHelpText (groupNames[g]));
 
         addAndMakeVisible (b);
     }
@@ -178,6 +319,8 @@ void MeteringSettingsPanel::build()
             continue;
 
         auto* label = itemLabels.add (new juce::Label ({}, d.label));
+        const juce::String tip = paramHelpText (p, d.id, d.group, d.label);
+        label->setTooltip (tip);
         label->setColour (juce::Label::textColourId, kDim);
         label->setFont (juce::Font (juce::FontOptions (12.0f)));
         label->setJustificationType (juce::Justification::centredLeft);
@@ -193,6 +336,7 @@ void MeteringSettingsPanel::build()
             box->setColour (juce::ComboBox::arrowColourId,      kAccent);
 
             addAndMakeVisible (box);
+            box->setTooltip (tip);
             itemControls.add (box);
             comboAtt.add (new juce::AudioProcessorValueTreeState::ComboBoxAttachment (
                               apvts, d.id, *box));
@@ -204,6 +348,7 @@ void MeteringSettingsPanel::build()
             t->setColour (juce::ToggleButton::tickColourId, kAccent);
 
             addAndMakeVisible (t);
+            t->setTooltip (tip);
             itemControls.add (t);
             buttonAtt.add (new juce::AudioProcessorValueTreeState::ButtonAttachment (
                                apvts, d.id, *t));
@@ -230,6 +375,7 @@ void MeteringSettingsPanel::build()
             const juce::String pid { d.id };
 
             addAndMakeVisible (sl);
+            sl->setTooltip (tip);
             itemControls.add (sl);
             sliderAtt.add (new juce::AudioProcessorValueTreeState::SliderAttachment (
                                apvts, d.id, *sl));
@@ -252,16 +398,19 @@ void MeteringSettingsPanel::build()
         l->setJustificationType (juce::Justification::centredLeft);
         addAndMakeVisible (l);
         itemGroup.push_back (g);
+        return l;
     };
 
     auto addToggleRow = [this, &addCustomLabel] (const juce::String& text,
                                                 const juce::String& key, int g)
     {
-        addCustomLabel (text, g);
+        auto* l = addCustomLabel (text, g);
+        l->setTooltip (customHelpText (key));
         auto* t = new juce::ToggleButton ("Off");
         t->setColour (juce::ToggleButton::textColourId, kText);
         t->setColour (juce::ToggleButton::tickColourId, kAccent);
         addAndMakeVisible (t);
+        t->setTooltip (customHelpText (key));
         itemControls.add (t);
         customToggles.emplace_back (key, t);
         t->onClick = [this, key, t]
@@ -276,7 +425,8 @@ void MeteringSettingsPanel::build()
                                                 const juce::String& key,
                                                 const juce::StringArray& items, int g)
     {
-        addCustomLabel (text, g);
+        auto* l = addCustomLabel (text, g);
+        l->setTooltip (customHelpText (key));
         auto* box = new WheelComboBox();
         box->addItemList (items, 1);
         box->setColour (juce::ComboBox::backgroundColourId, kPanel);
@@ -284,6 +434,7 @@ void MeteringSettingsPanel::build()
         box->setColour (juce::ComboBox::textColourId,       kText);
         box->setColour (juce::ComboBox::arrowColourId,      kAccent);
         addAndMakeVisible (box);
+        box->setTooltip (customHelpText (key));
         itemControls.add (box);
         customCombos.emplace_back (key, box);
         box->onChange = [this, key, box]
@@ -296,11 +447,13 @@ void MeteringSettingsPanel::build()
     auto addActionRow = [this, &addCustomLabel] (const juce::String& text,
                                                 const juce::String& key, int g)
     {
-        addCustomLabel (text, g);
+        auto* l = addCustomLabel (text, g);
+        l->setTooltip (customHelpText (key));
         auto* b = new juce::TextButton (juce::String());
         b->setColour (juce::TextButton::buttonColourId, kRail);
         b->setColour (juce::TextButton::textColourOffId, kText);
         addAndMakeVisible (b);
+        b->setTooltip (customHelpText (key));
         itemControls.add (b);
         b->onClick = [this, key] { if (onCustomAction) onCustomAction (key); };
     };
@@ -330,6 +483,8 @@ void MeteringSettingsPanel::build()
 
     if (! groupNames.isEmpty())
         selectGroup (0);
+
+    panelToolTips.toFront (false);
 }
 
 void MeteringSettingsPanel::selectGroup (int index)

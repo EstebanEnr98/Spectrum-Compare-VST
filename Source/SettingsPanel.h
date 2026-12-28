@@ -46,6 +46,7 @@ private:
     juce::OwnedArray<juce::TextButton> groupButtons;
     juce::OwnedArray<juce::Label>      itemLabels;
     juce::OwnedArray<juce::Component>  itemControls;
+    juce::TooltipWindow                panelToolTips { this, 800 };
 
     juce::OwnedArray<juce::AudioProcessorValueTreeState::ComboBoxAttachment> comboAtt;
     juce::OwnedArray<juce::AudioProcessorValueTreeState::SliderAttachment>   sliderAtt;
