@@ -8,6 +8,12 @@
 // llegar al 99 % en 300 ms): en seno lee igual (0 VU a -18 dBFS RMS) pero
 // en musica ya no subestima frente a un medidor basado en RMS. El PPM
 // sigue siendo un detector de pico rectificado (ataque/liberacion).
+// v0.47: la aguja VU suma un modelo analogico de segundo orden (resorte
+// subamortiguado sobre la tension del detector): en regimen permanente
+// asienta en el mismo valor calibrado, pero en transitorios oscila con
+// overshoot como una aguja real (parametros propios: wn=2*pi*2.2 Hz,
+// zeta=0.65, overshoot ~7 % de tension). No reproduce constantes medidas
+// de ningun plugin de referencia; es el modelo fisico generico de un VU.
 class VuPpm
 {
 public:
@@ -40,6 +46,12 @@ private:
     // Envolventes: L, R, M, S. vuPowEnv es potencia media (x^2 filtrado).
     double vuPowEnv[4] { 0.0, 0.0, 0.0, 0.0 };
     float  ppmEnv[4] { 0.0f, 0.0f, 0.0f, 0.0f };
+
+    // v0.47: aguja analogica (resorte de segundo orden en tension).
+    double needlePos[4] { 0.0, 0.0, 0.0, 0.0 };
+    double needleVel[4] { 0.0, 0.0, 0.0, 0.0 };
+    double vuOmega = 13.823007675149641; // 2*pi*2.2 rad/s
+    static constexpr double vuZeta = 0.65;
 
     float vuCoef = 0.0f;
     float ppmAttack = 0.0f, ppmRelease = 0.0f;

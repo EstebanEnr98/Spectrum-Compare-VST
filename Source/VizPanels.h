@@ -646,23 +646,48 @@ private:
         g.setColour (ink);
         g.strokePath (arc, juce::PathStrokeType (1.6f));
         juce::Path redArc;
-        redArc.addCentredArc (px, py, R, R, 0.0f, angleFor (0.0f), angleFor (3.0f), true);
+        redArc.addCentredArc (px, py, R - 4.0f, R - 4.0f, 0.0f, angleFor (0.0f), angleFor (3.0f), true);
         g.setColour (red);
-        g.strokePath (redArc, juce::PathStrokeType (5.0f));
+        g.strokePath (redArc, juce::PathStrokeType (4.5f));
 
-        // Marcas y numeros: blancos y grandes fuera del arco (rojos desde 0)
+        // Marcas y numeros: blancos y grandes fuera del arco (rojos desde 0).
+        // Mayores hacia afuera (como VUMT), menores cortas hacia adentro cada 1 dB.
         const float marks[] = { -20.0f, -10.0f, -7.0f, -5.0f, -3.0f, -2.0f, -1.0f, 0.0f, 1.0f, 2.0f, 3.0f };
-        g.setFont (juce::Font (12.0f).boldened());
+        g.setColour (juce::Colour (0xff8f8672));
+        for (int dbi = -19; dbi <= 2; ++dbi)
+        {
+            bool major = false;
+            for (float m : marks)
+                if (int (m) == dbi)
+                    major = true;
+
+            if (major)
+                continue;
+
+            const float a = angleFor (float (dbi));
+            const float s = std::sin (a), c = std::cos (a);
+            g.drawLine (px + (R - 5.0f) * s, py - (R - 5.0f) * c, px + R * s, py - R * c, 1.1f);
+        }
+
+        g.setFont (juce::Font (13.0f).boldened());
         for (float m : marks)
         {
             const float a = angleFor (m);
             const float s = std::sin (a), c = std::cos (a);
             g.setColour (m >= 0.0f ? red : ink);
-            g.drawLine (px + (R - 6.0f) * s, py - (R - 6.0f) * c, px + (R + 2.0f) * s, py - (R + 2.0f) * c, 1.4f);
-            const float lr = R + 13.0f;
+            g.drawLine (px + (R - 1.0f) * s, py - (R - 1.0f) * c, px + (R + 8.0f) * s, py - (R + 8.0f) * c, 1.6f);
+            const float lr = R + 16.0f;
             g.drawText (juce::String ((int) m),
-                        juce::Rectangle<float> (px + lr * s - 16.0f, py - lr * c - 8.0f, 32.0f, 15.0f),
+                        juce::Rectangle<float> (px + lr * s - 16.0f, py - lr * c - 8.0f, 32.0f, 16.0f),
                         juce::Justification::centred, false);
+        }
+
+        // Tope inferior doble en -20 (clasico de VU analogico)
+        {
+            const float a = angleFor (-20.0f) - 0.035f;
+            const float s = std::sin (a), c = std::cos (a);
+            g.setColour (ink);
+            g.drawLine (px + (R - 1.0f) * s, py - (R - 1.0f) * c, px + (R + 8.0f) * s, py - (R + 8.0f) * c, 1.6f);
         }
 
         // Escala de modulacion % interior (punto + numero chico, como en VUMT)
@@ -674,10 +699,10 @@ private:
             const float a = angleFor (pdb);
             const float s = std::sin (a), c = std::cos (a);
             g.setColour (pct == 100 ? red : ink);
-            g.fillEllipse (px + (R - 15.0f) * s - 1.8f, py - (R - 15.0f) * c - 1.8f, 3.6f, 3.6f);
+            g.fillEllipse (px + (R - 12.0f) * s - 1.8f, py - (R - 12.0f) * c - 1.8f, 3.6f, 3.6f);
             g.setColour (juce::Colour (0xff9a917e));
             g.drawText (juce::String (pct),
-                        juce::Rectangle<float> (px + (R - 28.0f) * s - 12.0f, py - (R - 28.0f) * c - 6.0f, 24.0f, 12.0f),
+                        juce::Rectangle<float> (px + (R - 24.0f) * s - 12.0f, py - (R - 24.0f) * c - 6.0f, 24.0f, 12.0f),
                         juce::Justification::centred, false);
         }
 
@@ -696,9 +721,9 @@ private:
         const float dx = std::sin (a), dy = -std::cos (a);  // direccion de la aguja
         const float qx = std::cos (a), qy = std::sin (a);   // perpendicular
         juce::Path needle;
-        needle.startNewSubPath (px + qx * 2.8f, py + qy * 2.8f);
-        needle.lineTo (px + dx * R * 1.07f, py + dy * R * 1.07f);
-        needle.lineTo (px - qx * 2.8f, py - qy * 2.8f);
+        needle.startNewSubPath (px + qx * 3.4f, py + qy * 3.4f);
+        needle.lineTo (px + dx * R * 1.0f, py + dy * R * 1.0f);
+        needle.lineTo (px - qx * 3.4f, py - qy * 3.4f);
         needle.lineTo (px - dx * R * 0.17f - qx * 1.6f, py - dy * R * 0.17f - qy * 1.6f);
         needle.lineTo (px - dx * R * 0.17f + qx * 1.6f, py - dy * R * 0.17f + qy * 1.6f);
         needle.closeSubPath();
@@ -714,14 +739,24 @@ private:
         g.drawText (name, juce::Rectangle<float> (r.getCentreX() - 40.0f, py - R * 0.40f, 80.0f, 24.0f),
                     juce::Justification::centred, false);
 
-        // Valor numerico real (la aguja se queda en el tope de -20 / +3).
-        // Muestra cuanto supera el tope cuando la senal esta por encima de la escala.
+        // Lecturas digitales en las esquinas inferiores (como VUMT): maximo
+        // retenido a la izquierda en naranja, valor actual a la derecha en
+        // blanco. Nada centrado: la aguja/pivote no tapa ningun numero.
         const juce::String txt = db <= -99.0f ? juce::String ("--")
                                               : juce::String (db, 1) + " " + juce::String (unit);
         g.setColour (ink);
         g.setFont (juce::Font (15.0f).boldened());
-        g.drawText (txt, juce::Rectangle<float> (r.getX() + 4.0f, r.getBottom() - 22.0f, r.getWidth() - 8.0f, 17.0f),
-                    juce::Justification::centred, false);
+        g.drawText (txt, juce::Rectangle<float> (r.getRight() - 106.0f, r.getBottom() - 23.0f, 98.0f, 17.0f),
+                    juce::Justification::centredRight, false);
+
+        if (showHold)
+        {
+            const juce::String htxt = holdDb <= -99.0f ? juce::String ("--") : juce::String (holdDb, 1);
+            g.setColour (holdCol);
+            g.setFont (juce::Font (13.0f).boldened());
+            g.drawText (htxt, juce::Rectangle<float> (r.getX() + 8.0f, r.getBottom() - 23.0f, 72.0f, 17.0f),
+                        juce::Justification::centredLeft, false);
+        }
     }
 
     // Estado de la aguja hold (solo hilo de UI, en timerCallback)

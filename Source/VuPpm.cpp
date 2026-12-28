@@ -19,7 +19,13 @@ void VuPpm::prepare (double sampleRate)
 
 void VuPpm::reset()
 {
-    for (int k = 0; k < 4; ++k) { vuPowEnv[k] = 0.0; ppmEnv[k] = 0.0f; }
+    for (int k = 0; k < 4; ++k)
+    {
+        vuPowEnv[k] = 0.0;
+        ppmEnv[k] = 0.0f;
+        needlePos[k] = 0.0;
+        needleVel[k] = 0.0;
+    }
     result = Result{};
 }
 
@@ -38,10 +44,27 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
 
         for (int k = 0; k < 4; ++k)
         {
-            // VU v0.46: un polo sobre la potencia (x^2); la lectura es
-            // 10*log10(potencia) - calibracion (equivale a 20log10(RMS)).
+            // VU v0.46: un polo sobre la potencia (x^2).
             const double p = double (s[k]) * double (s[k]);
             vuPowEnv[k] = vuC * vuPowEnv[k] + (1.0 - vuC) * p;
+
+            // v0.47: aguja analogica de segundo orden (resorte subamortiguado
+            // sobre la tension del detector sqrt(potencia)). Euler explicito:
+            // wn*dt << 1 a cualquier SR de audio, estable.
+            {
+                const double target = std::sqrt (std::max (0.0, vuPowEnv[k]));
+                const double dt = 1.0 / sr;
+                const double acc = vuOmega * vuOmega * (target - needlePos[k])
+                                   - 2.0 * vuZeta * vuOmega * needleVel[k];
+                needleVel[k] += acc * dt;
+                needlePos[k] += needleVel[k] * dt;
+
+                if (needlePos[k] < 0.0)
+                {
+                    needlePos[k] = 0.0;
+                    needleVel[k] = std::max (0.0, needleVel[k]);
+                }
+            }
 
             const float a = std::fabs (s[k]);
             const float c = (a > ppmEnv[k]) ? ppmAttack : ppmRelease;
@@ -49,12 +72,13 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
         }
     }
 
-    auto toDb  = [] (float v)  { return 20.0f * std::log10 (std::max (1e-6f, v)); };
-    auto powDb = [] (double v) { return float (10.0 * std::log10 (std::max (1e-12, v))); };
-    result.vuL = powDb (vuPowEnv[0]) - vuOffset;
-    result.vuR = powDb (vuPowEnv[1]) - vuOffset;
-    result.vuM = powDb (vuPowEnv[2]) - vuOffset;
-    result.vuS = powDb (vuPowEnv[3]) - vuOffset;
+    auto toDb = [] (float v) { return 20.0f * std::log10 (std::max (1e-6f, v)); };
+    // La lectura VU sale de la posicion de la aguja (tension), no del detector:
+    // en regimen permanente ambas coinciden (aguja asentada = sqrt(potencia)).
+    result.vuL = toDb (float (needlePos[0])) - vuOffset;
+    result.vuR = toDb (float (needlePos[1])) - vuOffset;
+    result.vuM = toDb (float (needlePos[2])) - vuOffset;
+    result.vuS = toDb (float (needlePos[3])) - vuOffset;
     result.ppmL = toDb (ppmEnv[0]) - ppmOffset;
     result.ppmR = toDb (ppmEnv[1]) - ppmOffset;
     result.ppmM = toDb (ppmEnv[2]) - ppmOffset;
