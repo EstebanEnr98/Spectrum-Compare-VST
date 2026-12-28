@@ -471,7 +471,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             vizVu[k].store (vals[k] <= -99.0f ? vals[k] : vals[k] + tr, std::memory_order_relaxed);
         }
 
-        // v0.63: valor actual con release (solo display, con el mismo trim)
+        // v0.66: pico dBFS del numero derecho (solo display, con trim en dB)
         {
             const float vvals[4] = { v.vuValL, v.vuValR, v.vuValM, v.vuValS };
             for (int k = 0; k < 4; ++k)

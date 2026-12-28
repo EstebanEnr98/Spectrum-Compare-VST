@@ -44,7 +44,7 @@ void VuPpm::reset()
         outState1[k] = 0.0;   // v0.62
         outState2[k] = 0.0;   // v0.62
         needleOut[k] = 0.0;   // v0.62
-        dispVal[k] = 0.0;     // v0.63
+        vuPeakDbfs[k] = 0.0;     // v0.66
     }
     winIdx = 0; // v0.62
     std::fill (winRing.begin(), winRing.end(), 0.0); // v0.62
@@ -173,11 +173,18 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
             }
             needleOut[k] = bal;
 
-            // v0.63: release del numero actual (display); la aguja no cambia.
-            if (valueReleaseCoef <= 0.0f || bal >= dispVal[k])
-                dispVal[k] = bal;
-            else
-                dispVal[k] *= double (valueReleaseCoef);
+            // v0.66: el numero derecho es el PICO de la senal en dBFS
+            // (como VUMT: -15.0 en rafagas de 100 y 20 ms, cresta en
+            // ruido). Ataque instantaneo a la muestra; caida
+            // exponencial con la constante vuMeterValueReleaseMs.
+            // No es un valor VU: sin vuOffset. Aguja/retenido intactos.
+            {
+                const double pa = std::fabs (double (s[k]));
+                if (pa >= vuPeakDbfs[k])
+                    vuPeakDbfs[k] = pa;
+                else
+                    vuPeakDbfs[k] *= double (valueReleaseCoef);
+            }
 
             if (bal > vuPeakLin[k])
                 vuPeakLin[k] = bal;
@@ -199,10 +206,10 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
     result.vuR = toDb (float (needleOut[1])) - vuOffset;
     result.vuM = toDb (float (needleOut[2])) - vuOffset;
     result.vuS = toDb (float (needleOut[3])) - vuOffset;
-    result.vuValL = toDb (float (dispVal[0])) - vuOffset; // v0.63
-    result.vuValR = toDb (float (dispVal[1])) - vuOffset;
-    result.vuValM = toDb (float (dispVal[2])) - vuOffset;
-    result.vuValS = toDb (float (dispVal[3])) - vuOffset;
+    result.vuValL = toDb (float (vuPeakDbfs[0])); // v0.66: pico dBFS (sin vuOffset)
+    result.vuValR = toDb (float (vuPeakDbfs[1]));
+    result.vuValM = toDb (float (vuPeakDbfs[2]));
+    result.vuValS = toDb (float (vuPeakDbfs[3]));
     result.ppmL = toDb (ppmEnv[0]) - ppmOffset;
     result.ppmR = toDb (ppmEnv[1]) - ppmOffset;
     result.ppmM = toDb (ppmEnv[2]) - ppmOffset;

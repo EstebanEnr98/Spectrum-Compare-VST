@@ -989,9 +989,9 @@ private:
         // v0.64: lecturas digitales mapeadas como VUMT: RETENIDO
         // (maximo con Display hold; queda clavado en loops) a la
         // IZQUIERDA, blanco y ROJO si supera 0.000 VU (es el unico
-        // numero que se pone rojo), y valor ACTUAL/instantaneo a la
-        // derecha (con release de display v0.63; v0.65: 0 ms por
-        // defecto como VUMT y -inf en silencio), siempre blanco.
+        // numero que se pone rojo), y PICO de la senal en dBFS a la
+        // derecha (v0.66: seguidor de pico con release propio; en
+        // rafagas marca -15.0 como VUMT), siempre blanco.
         // Sin sufijo de unidad, como en VUMT. Nada centrado: la
         // aguja/pivote no tapa ningun numero.
         if (showHold)

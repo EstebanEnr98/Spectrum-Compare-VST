@@ -62,7 +62,7 @@ public:
         float vuL = -100.0f, vuR = -100.0f;
         float ppmL = -100.0f, ppmR = -100.0f;
         float vuM = -100.0f, vuS = -100.0f;
-        float vuValL = -100.0f, vuValR = -100.0f; // v0.63: actual con release (display)
+        float vuValL = -100.0f, vuValR = -100.0f; // v0.66: pico dBFS con release (numero derecho)
         float vuValM = -100.0f, vuValS = -100.0f;
         float ppmM = -100.0f, ppmS = -100.0f;
         // v0.53: maximo intra-bloque del nivel VU/PPM (misma calibracion),
@@ -215,7 +215,7 @@ private:
     double outState1[4] { 0.0, 0.0, 0.0, 0.0 };
     double outState2[4] { 0.0, 0.0, 0.0, 0.0 };
     double needleOut[4] { 0.0, 0.0, 0.0, 0.0 };
-    double dispVal[4] { 0.0, 0.0, 0.0, 0.0 }; // v0.63: valor actual con release
+    double vuPeakDbfs[4] { 0.0, 0.0, 0.0, 0.0 }; // v0.66: pico (numero derecho, dBFS)
     float  valueReleaseMs = 0.0f;
     float  valueReleaseCoef = 0.0f;
     float  outPole1AtkMs = 0.0f, outPole1RelMs = 0.0f, outPole2Ms = 0.0f;
