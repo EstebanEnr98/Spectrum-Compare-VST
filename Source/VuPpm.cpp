@@ -6,9 +6,9 @@ void VuPpm::prepare (double sampleRate)
 {
     sr = sampleRate > 0.0 ? sampleRate : 48000.0;
 
-    // v0.54: detector de potencia rapido (tau ~10 ms, solo promedia x^2
-    // para entregar tension RMS instantanea) + resorte asimetrico rapido
-    // (ataque 3.8 Hz/zeta .35, caida 2.2 Hz/zeta .60). Ver VuPpm.h.
+    // v0.55: detector de potencia rapido (tau ~10 ms, solo promedia x^2
+    // para entregar tension RMS instantanea) + resorte simetrico de
+    // fabrica VUMT 2 (99 % a los 300 ms, overshoot 1.00 %). Ver VuPpm.h.
     vuCoef = (float) std::exp (-1.0 / (0.010 * sr));
 
     // PPM: ~10 ms attack, ~1.5 s release (IEC/DIN-style quasi peak).

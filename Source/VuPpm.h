@@ -108,10 +108,21 @@ private:
     // sean las del plugin de referencia.
     double needlePos[4] { 0.0, 0.0, 0.0, 0.0 };
     double needleVel[4] { 0.0, 0.0, 0.0, 0.0 };
-    static constexpr double vuOmegaAtk = 23.87610399507741;  // 2*pi*3.8 rad/s (v0.50)
-    static constexpr double vuZetaAtk  = 0.35;
-    static constexpr double vuOmegaRel = 13.823007675149641; // 2*pi*2.2 rad/s
-    static constexpr double vuZetaRel  = 0.60;
+    // v0.55: FABRICA = ajustes Standard VU de VUMT deluxe (VU-mode VUMT 2,
+    // RISE 300 ms, FALLBACK 300 ms, OVERSHOOT 1.0 %; verificado por el
+    // usuario en Meter Settings). Resorte simetrico resuelto sobre la
+    // CASCADA completa (detector RMS tau10ms + resorte, escalon de seno
+    // 1 kHz): primer cruce del 99 % a los 300.0 ms y overshoot 1.000 %.
+    // Solucion numerica: wn=14.2837126756, zeta=0.8255675541 (el resorte
+    // puro equivalente: wn=13.9720383467, zeta=0.8260850546; la diferencia
+    // compensa el retardo del detector, ~7 ms). (La v0.54 asimetrica
+    // tenia overshoot de escalon +2.98 dB: no correspondia a OVERSHOOT 1.0
+    // y no se entrego.) Holds de fabrica 5.0 s en aguja y en display
+    // (procesador, v0.52/v0.53).
+    static constexpr double vuOmegaAtk = 14.2837126756;
+    static constexpr double vuZetaAtk  = 0.8255675541;
+    static constexpr double vuOmegaRel = 14.2837126756;
+    static constexpr double vuZetaRel  = 0.8255675541;
 
     float vuCoef = 0.0f;     // polo del detector de potencia (v0.54: tau ~10 ms)
     float ppmAttack = 0.0f, ppmRelease = 0.0f;
