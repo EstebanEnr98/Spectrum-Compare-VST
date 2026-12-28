@@ -451,6 +451,7 @@ public:
     // Lecturas de ajustes para la UI (hilo de UI).
     int  uiChoice (const char* id) const { return choice (id); }
     bool uiFlag   (const char* id) const { return flag (id); }
+    float uiFloat (const char* id) const { return param (id); } // v0.53: header con calibracion real
     // Phase scope: la UI saca todas las muestras L/R enviadas por el audio.
     int  popPhaseSamples (float* outL, float* outR, int maxN);
     // Hilo de UI: aplica la configuracion del espectrograma y procesa la FIFO.
@@ -479,6 +480,13 @@ public:
     // VU; no alteran el audio). El editor escribe; el audio suma al publicar.
     std::atomic<float> vizVuTrim[4] { { 0.0f }, { 0.0f }, { 0.0f }, { 0.0f } };
     std::atomic<bool>  vizVuLink { false }; // LINK: L<->R y M<->S se ajustan juntos
+    // v0.53: hold de aguja calculado en el hilo de audio (pico intra-bloque,
+    // retencion 5 s, caida con tau del medidor). Antes se capturaba en la UI
+    // a 30 Hz y perdia picos entre frames. indices: 0-3 VU, 4-7 PPM.
+    std::atomic<float> vizVuHeld[8] { { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f },
+                                      { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f } };
+    std::atomic<float> vizVuRmsHeld[4] { { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f } };
+    std::atomic<bool>  vizHoldReset { false }; // UI: reiniciar holds en el proximo bloque
     // Espectrograma (v0.44): el audio solo copia muestras a esta FIFO, sin lock.
     // El hilo de UI (drainSpectrogram) las procesa y dibuja. Asi no se pierde audio.
     static constexpr int specFifoSize = 1 << 17;
@@ -518,6 +526,13 @@ private:
     DynamicRange  dr;
     PhaseScope    phaseScope;
     VuPpm         vuPpm;
+    // v0.53: estado del hold de aguja (SOLO hilo de audio). dB crudos sin
+    // trim; el trim se suma al publicar. Ord: 0-3 VU, 4-7 PPM, 8-11 RMS.
+    float  vuHoldDb[12]  = { -100.0f, -100.0f, -100.0f, -100.0f, -100.0f, -100.0f,
+                             -100.0f, -100.0f, -100.0f, -100.0f, -100.0f, -100.0f };
+    double vuHoldAge[12] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    bool   vuHoldInit[12] = { false, false, false, false, false, false,
+                              false, false, false, false, false, false };
     MovingRmsEstimator movingRms;   // v0.45: ventana movil (solo hilo de audio tras prepare)
     float lastRmsWindowMs = -1.0f;  // cache para no recalcular la ventana por bloque
     float lastRmsSmoothingMs = -1.0f;

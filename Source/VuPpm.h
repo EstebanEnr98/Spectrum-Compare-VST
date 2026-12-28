@@ -34,6 +34,24 @@
 // iguala el TIEMPO DE RESPUESTA con la referencia; el valor final en
 // musica tambien depende del detector previo (ventana/cascada de la
 // referencia, no publicos), para lo cual el panel suma trims por canal.
+// v0.53 (auditoria de calculos): ESA FORMULA ERA INCORRECTA. wn se habia
+// despejado de ts ~= 4/(zeta*wn) (asentamiento al 2 %, aproximacion de
+// manual): el t99 real de ese resorte es 260 ms, no 300 ms, y el valor
+// exacto para 99 % a los 300 ms con zeta=0.8263 es wn=13.98 rad/s. Pero
+// corregir solo eso ALEJABA la lectura en musica: en cadena, la brecha
+// contra VUMT bajo de ~3.3 dB (v0.48, resorte simetrico) a ~1.8 dB
+// (v0.49, ataque rapido asimetrico) al acelerar el ataque, evidencia de
+// que la aguja de referencia NO es un resorte inercial puro: ataca las
+// rafagas como un integrador de primer orden (alcanza 99 % a los 300 ms
+// sin la inercia de velocidad de un segundo orden). v0.53 pasa a ese
+// modelo: UN polo sobre la potencia con tau = 0.300/ln(100) = 65.14 ms
+// (99 % de potencia a los 300 ms, RISE=FALLBACK de VUMT 2), sin resorte
+// en serie (en v0.47 el resorte + detector de 300 ms era doble
+// suavizado y aplanaba los picos ~1.4-3 dB). El overshoot del 1 % de
+// VUMT equivale a +0.086 dB, por debajo del paso de lectura (0.1 dB):
+// un primer orden no sobreoscila y el efecto es numericamente nulo en
+// el valor mostrado. En regimen permanente (seno/DC/cuadrada) el valor
+// es identico al de todas las versiones anteriores: exacto al centesimo.
 class VuPpm
 {
 public:
@@ -43,6 +61,13 @@ public:
         float ppmL = -100.0f, ppmR = -100.0f;
         float vuM = -100.0f, vuS = -100.0f;
         float ppmM = -100.0f, ppmS = -100.0f;
+        // v0.53: maximo intra-bloque del nivel VU/PPM (misma calibracion),
+        // para que el hold del panel se capture en el hilo de audio y no
+        // pierda picos entre frames de UI (30 Hz).
+        float vuPeakL = -100.0f, vuPeakR = -100.0f;
+        float ppmPeakL = -100.0f, ppmPeakR = -100.0f;
+        float vuPeakM = -100.0f, vuPeakS = -100.0f;
+        float ppmPeakM = -100.0f, ppmPeakS = -100.0f;
     };
 
     void prepare (double sampleRate);
@@ -67,20 +92,13 @@ private:
     double vuPowEnv[4] { 0.0, 0.0, 0.0, 0.0 };
     float  ppmEnv[4] { 0.0f, 0.0f, 0.0f, 0.0f };
 
-    // v0.47/v0.49: aguja analogica (resorte de segundo orden en tension),
-    // asimetrica: ataque rapido/doble-pico, caida lenta.
-    double needlePos[4] { 0.0, 0.0, 0.0, 0.0 };
-    double needleVel[4] { 0.0, 0.0, 0.0, 0.0 };
-    // v0.51: defaults VUMT 2 publicados (RISE 300 ms, FALLBACK 300 ms,
-    // OVERSHOOT 1 %): zeta de overshoot 1 % = ln(100)/sqrt(pi^2+ln(100)^2)
-    // = 0.8263; wn para asentamiento al 99 % en 300 ms ~= 4/(zeta*0.300)
-    // = 16.14 rad/s (2.57 Hz), simetrico ataque/caida.
-    static constexpr double vuOmegaAtk = 16.136;
-    static constexpr double vuZetaAtk  = 0.8263;
-    static constexpr double vuOmegaRel = 16.136;
-    static constexpr double vuZetaRel  = 0.8263;
+    // v0.53: sin resorte. Detector VU = integrador de primer orden sobre
+    // la potencia, tau = 0.300/ln(100) = 65.143 ms (99 % de potencia a
+    // los 300 ms; en tension el 99 % llega a los ~251 ms y el valor a
+    // +/-0.05 dB a los 300 ms). Ver analisis completo en el encabezado.
+    static constexpr double vuTauSec = 0.300 / 4.605170185988092; // ln(100)
 
-    float vuCoef = 0.0f;     // polo del detector de potencia (v0.48: tau ~10 ms)
+    float vuCoef = 0.0f;     // polo del detector de potencia (tau 65.14 ms)
     float ppmAttack = 0.0f, ppmRelease = 0.0f;
 
     Result result;

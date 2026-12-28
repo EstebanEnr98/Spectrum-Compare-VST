@@ -509,34 +509,11 @@ public:
 
     void timerCallback() override
     {
-        if (! isVisible())
-            return;
-
-        // v0.46: aguja hold naranja = maximo retenido de la aguja principal.
-        // v0.52: retencion de 5.0 s como el HOLD NEEDLE TIME de VUMT, luego
-        // caida de 10 dB/s hacia el valor actual.
-        const double dt = 1.0 / 30.0; // VizPanelBase corre a 30 Hz
-
-        for (int k = 0; k < 4; ++k)
-        {
-            const float v = valueAt (k);
-
-            if (! holdInit[k] || v > holdVal[k])
-            {
-                holdVal[k] = v;
-                holdAgeSec[k] = 0.0;
-                holdInit[k] = true;
-            }
-            else
-            {
-                holdAgeSec[k] += dt;
-
-                if (holdAgeSec[k] > 5.0)
-                    holdVal[k] = juce::jmax (v, holdVal[k] - float (10.0 * dt));
-            }
-        }
-
-        repaint();
+        // v0.53: el hold ahora se calcula en el hilo de audio (pico
+        // intra-bloque, retencion 5 s). La UI solo repinta: antes el
+        // muestreo a 30 Hz perdia picos de aguja entre frames.
+        if (isVisible())
+            repaint();
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -561,9 +538,7 @@ public:
             {
                 proc.vizVuMode.store (mode, std::memory_order_relaxed);
                 proc.vizPpm.store (mode == 1, std::memory_order_relaxed);
-
-                for (int k = 0; k < 4; ++k)
-                    holdInit[k] = false;
+                proc.vizHoldReset.store (true, std::memory_order_relaxed); // v0.53
 
                 repaint();
             }
@@ -657,16 +632,25 @@ public:
         g.drawText ("hold", juce::Rectangle<float> (245.0f, 8.0f, 42.0f, 18.0f),
                     juce::Justification::centredLeft, false);
 
-        g.setColour (VizUi::dim());
-        g.drawText ("Reference -18 dBFS", juce::Rectangle<float> ((float) getWidth() - 170.0f, 8.0f, 160.0f, 18.0f),
-                    juce::Justification::right, false);
+        // v0.53: calibracion REAL del parametro (antes texto fijo -18 dBFS
+        // aunque el parametro dijera otra cosa).
+        {
+            const float cal = mode == 2 ? proc.uiFloat (ParamIDs::vuMeterRmsCalibration)
+                              : mode == 1 ? proc.uiFloat (ParamIDs::vuMeterPPMCalibration)
+                                          : proc.uiFloat (ParamIDs::vuMeterVUCalibration);
+            g.setColour (VizUi::dim());
+            g.drawText ("Reference " + juce::String (cal, 1) + " dBFS",
+                        juce::Rectangle<float> ((float) getWidth() - 170.0f, 8.0f, 160.0f, 18.0f),
+                        juce::Justification::right, false);
+        }
 
         const char* names[4] = { "L", "R", "M", "S" };
         for (int k = 0; k < 4; ++k)
         {
             const float value = valueAt (k);
+            const float hv = heldAt (k); // v0.53: hold del hilo de audio
             drawGauge (g, gaugeCell (k), names[k], value, mode == 0 ? "VU" : "dB",
-                       holdInit[k] ? holdVal[k] : value, holdInit[k], getTrim (k));
+                       hv > -99.0f ? hv : value, hv > -99.0f, getTrim (k));
         }
     }
 
@@ -676,6 +660,14 @@ private:
         const int mode = proc.vizVuMode.load (std::memory_order_relaxed);
         return mode == 2 ? proc.vizVuRms[k].load (std::memory_order_relaxed)
                          : proc.vizVu[(mode == 1 ? 4 : 0) + k].load();
+    }
+
+    // v0.53: hold calculado en audio (VU/PPM/RMS segun modo)
+    float heldAt (int k) const
+    {
+        const int mode = proc.vizVuMode.load (std::memory_order_relaxed);
+        return mode == 2 ? proc.vizVuRmsHeld[k].load (std::memory_order_relaxed)
+                         : proc.vizVuHeld[(mode == 1 ? 4 : 0) + k].load (std::memory_order_relaxed);
     }
 
     // v0.51: layout compartido pintura/mouse de los 4 gauges
@@ -923,11 +915,6 @@ private:
                         juce::Justification::centredLeft, false);
         }
     }
-
-    // Estado de la aguja hold (solo hilo de UI, en timerCallback)
-    float  holdVal[4] = { -100.0f, -100.0f, -100.0f, -100.0f };
-    double holdAgeSec[4] = { 0.0, 0.0, 0.0, 0.0 };
-    bool   holdInit[4] = { false, false, false, false };
 
     // v0.51: arrastre de trim en curso (hilo de UI)
     int   dragChannel = -1;

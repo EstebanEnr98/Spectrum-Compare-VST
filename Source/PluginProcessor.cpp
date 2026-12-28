@@ -429,6 +429,48 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             vizVu[k].store (vals[k] <= -99.0f ? vals[k] : vals[k] + tr, std::memory_order_relaxed);
         }
 
+        // v0.53: hold de aguja en el hilo de audio. Captura el pico
+        // intra-bloque (antes: muestreo UI a 30 Hz, perdia picos), retiene
+        // 5.0 s y luego cae hacia el valor actual con tau=65.14 ms en dB.
+        const double dtB = double (numSamples) / std::max (1.0, getCurrentSampleRate());
+
+        if (vizHoldReset.exchange (false, std::memory_order_relaxed))
+            for (int k = 0; k < 12; ++k)
+                vuHoldInit[k] = false;
+
+        auto updHold = [this, dtB] (int idx, float curDbRaw)
+        {
+            if (! vuHoldInit[idx] || curDbRaw > vuHoldDb[idx])
+            {
+                vuHoldDb[idx] = curDbRaw;
+                vuHoldAge[idx] = 0.0;
+                vuHoldInit[idx] = true;
+            }
+            else
+            {
+                vuHoldAge[idx] += dtB;
+
+                if (vuHoldAge[idx] > 5.0)
+                {
+                    const double f = 1.0 - std::exp (-dtB / 0.065143);
+                    vuHoldDb[idx] = float (vuHoldDb[idx] + f * (double (curDbRaw) - double (vuHoldDb[idx])));
+                }
+            }
+        };
+
+        const float peakRaw[8] = { std::max (v.vuL, v.vuPeakL), std::max (v.vuR, v.vuPeakR),
+                                   std::max (v.vuM, v.vuPeakM), std::max (v.vuS, v.vuPeakS),
+                                   std::max (v.ppmL, v.ppmPeakL), std::max (v.ppmR, v.ppmPeakR),
+                                   std::max (v.ppmM, v.ppmPeakM), std::max (v.ppmS, v.ppmPeakS) };
+
+        for (int k = 0; k < 8; ++k)
+        {
+            updHold (k, peakRaw[k]);
+            const float tr = vizVuTrim[k % 4].load (std::memory_order_relaxed);
+            vizVuHeld[k].store (vuHoldDb[k] <= -99.0f ? vuHoldDb[k] : vuHoldDb[k] + tr,
+                                std::memory_order_relaxed);
+        }
+
         // v0.45: RMS de ventana movil sobre L/R/M/S independientes.
         // Punto de medicion: la MISMA entrada pre-DSP que VU/PPM (este bloque
         // lee los punteros crudos antes del loop de mezcla). No es post-DSP:
@@ -457,8 +499,17 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                                : -100.0f;
                 db = std::max (-100.0f, db);
 
+                updHold (8 + k, db); // v0.53: hold RMS tambien en hilo de audio (sin trim)
+
+                const float tr = vizVuTrim[k].load (std::memory_order_relaxed);
+
+                // v0.53: publicar hold RMS con trim
+                vizVuRmsHeld[k].store (vuHoldDb[8 + k] <= -99.0f ? vuHoldDb[8 + k]
+                                                                 : vuHoldDb[8 + k] + tr,
+                                       std::memory_order_relaxed);
+
                 if (db > -99.0f)
-                    db += vizVuTrim[k].load (std::memory_order_relaxed); // v0.51
+                    db += tr; // v0.51
 
                 vizVuRms[k].store (db, std::memory_order_relaxed);
             }
