@@ -1530,9 +1530,10 @@ void SpectrumEditor::prepareRtaIfNeeded()
     const float fHigh    = param (ParamIDs::rtaFreqHigh);
 
     const bool rmsOnCfg  = static_cast<bool> (processor.getUiSetting ("rtaRms", false));
+    const bool rmsTrueCfg = static_cast<bool> (processor.getUiSetting ("rmsTrue", false));
     const int  rmsWinCfg = juce::jlimit (0, 2, static_cast<int> (processor.getUiSetting ("rmsWinIdx", 1)));
     const int sig = (static_cast<bool> (processor.getUiSetting ("bandNorm", false)) ? 1000000000 : 0)
-                  + (rmsOnCfg ? 500000000 : 0) + rmsWinCfg * 1000000
+                  + (rmsOnCfg ? 500000000 : 0) + (rmsTrueCfg ? 250000000 : 0) + rmsWinCfg * 1000000
                   + detail.getSelectedId() * 10000000
                   + channel.getSelectedId() * 100000
                   + juce::jlimit (0, 2000, int (release)) * 10
@@ -1570,7 +1571,8 @@ void SpectrumEditor::prepareRtaIfNeeded()
     rc.tiltSlopeDbPerOct = 0.0f;                 // editor applies the UI tilt once
     rc.channelMode       = 0;                    // popFFT already selected the channel
     rc.normalizeBandwidth = static_cast<bool> (processor.getUiSetting ("bandNorm", false));
-    rc.rmsMode           = rmsOnCfg;
+    rc.rmsMode           = rmsOnCfg || rmsTrueCfg;
+    rc.rmsSineCal        = ! rmsTrueCfg;
     rc.rmsWindowMs       = (rmsWinCfg == 0) ? 500.0f : (rmsWinCfg == 2) ? 2000.0f : 1000.0f;
 
     rtaLive.setConfig (rc);
@@ -1828,6 +1830,8 @@ void SpectrumEditor::showSettingsMenu()
                           static_cast<bool> (processor.getUiSetting ("bandNorm", false)));
         bandMenu.addItem (18070, scUtf8 ("Nivel principal en RMS (en vez de pico)"), true,
                           static_cast<bool> (processor.getUiSetting ("rtaRms", false)));
+        bandMenu.addItem (18074, scUtf8 ("RMS verdadero (sin +3,01 dB)"), true,
+                          static_cast<bool> (processor.getUiSetting ("rmsTrue", false)));
         {
             juce::PopupMenu rmsWinMenu;
             const int winNow = juce::jlimit (0, 2, static_cast<int> (processor.getUiSetting ("rmsWinIdx", 1)));
@@ -6424,8 +6428,20 @@ void SpectrumEditor::handleBandMenu (int id)
     {
         const bool on = ! static_cast<bool> (processor.getUiSetting ("rtaRms", false));
         processor.setUiSetting ("rtaRms", on);
+        processor.setUiSetting ("rmsTrue", false);
         rtaConfigSignature = -1;
-        status.setText (on ? "Nivel principal: RMS" : "Nivel principal: pico", juce::dontSendNotification);
+        status.setText (on ? "Nivel principal: RMS (+3,01 dB)" : "Nivel principal: pico", juce::dontSendNotification);
+        repaint();
+        return;
+    }
+    if (id == 18074)
+    {
+        const bool on = ! static_cast<bool> (processor.getUiSetting ("rmsTrue", false));
+        processor.setUiSetting ("rmsTrue", on);
+        if (on)
+            processor.setUiSetting ("rtaRms", true);
+        rtaConfigSignature = -1;
+        status.setText (on ? "Nivel principal: RMS verdadero (sin +3,01 dB)" : "RMS verdadero desactivado", juce::dontSendNotification);
         repaint();
         return;
     }
@@ -6519,6 +6535,7 @@ void SpectrumEditor::handleBandMenu (int id)
         md << "| DR (dB) | " << (dr > -99.0f ? juce::String (dr, 1) : juce::String ("--")) << " |\n\n";
         md << "## Ajustes de bandas\n\n";
         md << "- Normalizacion por ancho: " << (static_cast<bool> (processor.getUiSetting ("bandNorm", false)) ? "si" : "no") << "\n";
+        md << "- RMS verdadero (sin +3,01 dB): " << (static_cast<bool> (processor.getUiSetting ("rmsTrue", false)) ? "si" : "no") << "\n";
         md << "- Snap de burbujas: " << snapNames[juce::jlimit (0, 4, snapMode)] << "\n\n";
         md << "## Burbujas (" << juce::String ((int) bubbles.size()) << ")\n\n";
         md << "| Nombre | Hz | dB | Ancho (oct) | Bloqueada |\n|---|---|---|---|---|\n";

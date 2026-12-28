@@ -646,7 +646,7 @@ void RtaBank::process (const float* left, const float* right, int numSamples)
             // curve (with it), plus the sine calibration so a sine reads its peak.
             const float normOff = cfg.normalizeBandwidth ? 10.0f * std::log10 ((float) cfg.filtersPerOct / 3.0f) : 0.0f;
             rawRmsDb[b] = 10.0f * std::log10 (pw + 1e-12f) + bd.gainDb - normOff;
-            levelsDb[b] = rawRmsDb[b] + normOff + 3.0103f;
+            levelsDb[b] = rawRmsDb[b] + normOff + (cfg.rmsSineCal ? 3.0103f : 0.0f);
         }
         else
             levelsDb[b] = 20.0f * std::log10 (lvl + 1e-9f) + bd.gainDb;

@@ -37,7 +37,8 @@ public:
         float  peakHoldMs      = 0.0f;
         int    channelMode     = 0;        // 0 L+R, 1 L, 2 R
         bool   normalizeBandwidth = false; // +10*log10(N/3) dB per band (bandwidth normalization)
-        bool   rmsMode = false;           // true: levelsDb = RMS of the filtered band (+3.01 dB sine calibration)
+        bool   rmsMode = false;           // true: levelsDb = RMS of the filtered band
+        bool   rmsSineCal = true;         // true (rmsMode only): +3.0103 dB so a sine reads its peak
         float  rmsWindowMs = 1000.0f;     // exponential RMS averaging, 20 dB per window like the detector law
     };
 
