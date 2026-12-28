@@ -854,7 +854,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.49";
+    static constexpr const char* kReleaseVersion = "0.50";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 182;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -1219,7 +1219,7 @@ public:
     struct Bubble { juce::String genre, element, name; float hz, db; float widthOct = 0.5f; juce::uint32 colour = 0; float heightDb = 0.0f; bool locked = false; };
 
     // UI Controls
-    juce::ComboBox analyzerProfile, mode, hold, refs, bands, top, range, rate, tilt, anchor, zoom, detail, channel, axis, graphHeight, plotStyle, smoothing, presetAdapt;
+    juce::ComboBox analyzerProfile, mode, hold, refs, bands, top, range, rate, tilt, anchor, zoom, detail, channel, axis, graphHeight, plotStyle, smoothing, presetAdapt, analyzerFilters;
     juce::ComboBox refOpacity;
     juce::Slider menuGainA, menuGainB, menuGainTrack;
     float refOpacityMul = 1.0f;

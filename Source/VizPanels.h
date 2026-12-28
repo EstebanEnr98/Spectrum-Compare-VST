@@ -616,8 +616,14 @@ private:
 
     static float angleFor (float db)
     {
-        const float t = juce::jlimit (0.0f, 1.0f, (db + 20.0f) / 23.0f);
-        return juce::degreesToRadians (-60.0f + 120.0f * t);
+        // v0.50: escala lineal en TENSION (como el VU analogico y VUMT), no
+        // lineal en dB: 0 VU = 100 %, +3 dB = 141 %, -20 dB = 10 %. Por eso
+        // en VUMT el -10 cae al ~32 % del recorrido y los numeros de arriba
+        // quedan mas juntos que en una escala en dB. Tope izq. -58 deg,
+        // derecho +58 deg (la aguja y los % usan la misma funcion).
+        const float p = std::pow (10.0f, juce::jlimit (-20.0f, 3.0f, db) / 20.0f);
+        const float t = juce::jlimit (0.0f, 1.0f, (p - 0.1f) / (1.4125f - 0.1f));
+        return juce::degreesToRadians (-58.0f + 116.0f * t);
     }
 
     // v0.46: gauge oscuro estilo VUMT (cara negra, numeros blancos fuera del
@@ -640,7 +646,7 @@ private:
         const float px = r.getCentreX(), py = r.getBottom() - h * 0.15f;
         // v0.48: la escala llena el gauge (radio limitado por alto, ancho y
         // por el espacio de los numeros superiores) en vez de flotar chica.
-        const float R = juce::jmin (h * 0.74f, juce::jmin (r.getWidth() * 0.50f, 0.85f * h - 30.0f));
+        const float R = juce::jmin (h * 0.74f, juce::jmin (r.getWidth() * 0.46f, 0.85f * h - 30.0f));
 
         // Arco principal blanco y banda roja gruesa (0 .. +3)
         juce::Path arc;

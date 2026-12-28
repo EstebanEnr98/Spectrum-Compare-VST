@@ -499,7 +499,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // Style combo boxes
     juce::ComboBox* comboBoxes[] = {&analyzerProfile, &mode, &hold, &refs, &genre, &element,
                                     &bands, &top, &range, &rate, &songs, &tilt, &anchor, &zoom, &detail, &channel, &axis, &graphHeight,
-                                    &plotStyle, &smoothing, &presetAdapt, &refOpacity};
+                                    &plotStyle, &smoothing, &presetAdapt, &refOpacity, &analyzerFilters};
     for (auto* c : comboBoxes)
     {
         addAndMakeVisible (c);
@@ -576,11 +576,23 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     hold.addItemList ({"Apagado", "1 s", "2 s", "3 s", "10 s", "Infinito"}, 1);
     hold.setSelectedId (1);
 
+    // v0.50: el desplegable de hold ya no se muestra (era redundante con el
+    // boton Hold ON/OFF, que ahora muestra el tiempo y lo cambia con la
+    // rueda del mouse; el combo queda como estado interno oculto). En su
+    // lugar, la barra rapida muestra los filtros del analizador (RTA).
+    analyzerFilters.addItemList ({"1/3 oct", "1/6 oct", "1/12 oct"}, 1);
+    analyzerFilters.setSelectedId (2);
+    analyzerFilters.setTooltip (scUtf8 ("Filtros del analizador (RTA): densidad del banco de filtros por octava"));
+
     peakHoldButton.setClickingTogglesState (true);
     peakHoldButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff4b3b1f));
     peakHoldButton.setColour (juce::TextButton::textColourOnId, juce::Colour (0xffffd98a));
-    peakHoldButton.setTooltip (scUtf8 ("Peak hold: encender o apagar la retencion de picos. "
-                                       "El desplegable de al lado elige el tiempo"));
+    // Apagado bien visible: fondo casi negro y texto gris (antes el estado
+    // apagado se confundia con el encendido).
+    peakHoldButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1d1d1d));
+    peakHoldButton.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff6a6a6a));
+    peakHoldButton.setTooltip (scUtf8 ("Peak hold: rueda del mouse para cambiar el tiempo "
+                                       "(Apagado, 1 s, 2 s, 3 s, 10 s, Infinito); clic: encender/apagar"));
     peakHoldButton.onClick = [this]
     {
         if (peakHoldButton.getToggleState())
@@ -1162,6 +1174,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     {
         const int idx = id == 5 ? 0 : id == 3 ? 1 : id == 6 ? 2 : -1;
         if (idx >= 0) setChoiceParam (ParamIDs::rtaFiltersPerOct, idx);
+        if (idx >= 0 && analyzerFilters.getSelectedId() != idx + 1)
+            analyzerFilters.setSelectedId (idx + 1, juce::dontSendNotification);
 
         // Keep the "Cantidad de barras" selector in step with the RTA filter
         // density. The band engine is driven by `detail`, so both controls must
@@ -1169,6 +1183,21 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         const int b = id == 5 ? 1 : id == 6 ? 3 : id == 3 ? 2 : 0;
         if (b > 0 && bands.getSelectedId() != b)
             bands.setSelectedId (b, juce::dontSendNotification);
+    });
+
+    // v0.50: filtros del analizador desde la barra rapida (mismo parametro
+    // que `detail`): al cambiar, `detail` y `bands` quedan en sincronia.
+    chainChange (analyzerFilters, [this] (int id)
+    {
+        const int idx = juce::jlimit (0, 2, id - 1);
+        setChoiceParam (ParamIDs::rtaFiltersPerOct, idx);
+
+        const int d = idx == 0 ? 5 : idx == 1 ? 3 : 6;
+        if (detail.getSelectedId() != d)
+            detail.setSelectedId (d, juce::dontSendNotification);
+
+        if (bands.getSelectedId() != idx + 1)
+            bands.setSelectedId (idx + 1, juce::dontSendNotification);
     });
 
     // The bar-count quick control used to be ignored whenever the RTA engine
@@ -1238,6 +1267,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         const int d = detail.getSelectedId();
         const int di = d == 5 ? 0 : d == 3 ? 1 : d == 6 ? 2 : -1;
         if (di >= 0) setChoiceParam (ParamIDs::rtaFiltersPerOct, di);
+        if (di >= 0)
+            analyzerFilters.setSelectedId (di + 1, juce::dontSendNotification);
 
         const int c = channel.getSelectedId();
         const int ci = c == 1 ? 0 : c == 2 ? 1 : c == 3 ? 2 : -1;
@@ -2417,8 +2448,9 @@ void SpectrumEditor::updateVisibility()
     bands.setVisible (!graphView || showGraphPanel);
     smoothing.setVisible (!graphView || showGraphPanel);
     plotStyle.setVisible (!graphView || showGraphPanel);
-    hold.setVisible (!graphView || showGraphPanel);
-    peakHoldButton.setVisible (showGraphPanel);
+    hold.setVisible (false); // v0.50: estado interno oculto; manda el boton Hold con rueda
+    analyzerFilters.setVisible (showGraphPanel);
+    peakHoldButton.setVisible (!graphView || showGraphPanel);
     referenceSlots.setVisible (!graphView || showGraphPanel);
     graphMenuToggle.setVisible (graphView);
     updateGraphMenuToggle();
@@ -2437,12 +2469,16 @@ void SpectrumEditor::updateGraphMenuToggle()
 
 void SpectrumEditor::updatePeakHoldButton()
 {
+    // v0.50: el boton muestra el tiempo vigente ("Hold 2 s") o "Hold OFF" en
+    // gris. La rueda del mouse cicla Apagado/1s/2s/3s/10s/Infinito; el clic
+    // alterna encendido/apagado (recupera el ultimo tiempo).
     const bool on = hold.getSelectedId() != 1;
     peakHoldButton.setToggleState (on, juce::dontSendNotification);
-    peakHoldButton.setButtonText (on ? "Hold ON" : "Hold OFF");
+    peakHoldButton.setButtonText (on ? juce::String ("Hold ") + hold.getText()
+                                    : juce::String ("Hold OFF"));
     peakHoldButton.setTooltip (on
-        ? scUtf8 ("Peak hold activo; el desplegable elige el tiempo. Pulsa para apagarlo")
-        : scUtf8 ("Peak hold apagado; pulsa para recuperar el ultimo tiempo elegido"));
+        ? scUtf8 ("Peak hold activo: rueda del mouse para cambiar el tiempo; clic para apagarlo")
+        : scUtf8 ("Peak hold apagado: rueda del mouse para encenderlo con otro tiempo; clic para recuperar el ultimo"));
 }
 
 void SpectrumEditor::setGraphView (bool b)
@@ -2933,12 +2969,12 @@ void SpectrumEditor::resized()
             // hold time and the hold on/off switch, all side by side.
             auto quick = panel.removeFromTop (30);
             const int gap = 6;
-            const int styleW = 126, modeW = 174, holdW = 96, toggleW = 78;
-            const int totalW = styleW + modeW + holdW + toggleW + gap * 3;
+            const int styleW = 126, modeW = 174, filtersW = 96, toggleW = 100;
+            const int totalW = styleW + modeW + filtersW + toggleW + gap * 3;
             int x = quick.getCentreX() - totalW / 2;
             plotStyle.setBounds (x, quick.getY() + 2, styleW, 26); x += styleW + gap;
             mode.setBounds (x, quick.getY() + 2, modeW, 26); x += modeW + gap;
-            hold.setBounds (x, quick.getY() + 2, holdW, 26); x += holdW + gap;
+            analyzerFilters.setBounds (x, quick.getY() + 2, filtersW, 26); x += filtersW + gap;
             peakHoldButton.setBounds (x, quick.getY() + 2, toggleW, 26);
 
             auto controls = panel.removeFromTop (30);
@@ -3026,7 +3062,7 @@ void SpectrumEditor::resized()
     row.removeFromTop (20);
     auto r5 = row.removeFromTop (32);
     channel.setBounds (r5.removeFromLeft (155).reduced (3));
-    hold.setBounds (r5.removeFromLeft (100).reduced (3));
+    peakHoldButton.setBounds (r5.removeFromLeft (100).reduced (3)); // v0.50: el boton Hold (rueda) reemplaza al desplegable
     rate.setBounds (r5.removeFromLeft (110).reduced (3));
     axis.setBounds (r5.removeFromLeft (100).reduced (3));
     detail.setBounds (r5.removeFromLeft (125).reduced (3));
@@ -6623,11 +6659,19 @@ void SpectrumEditor::mouseWheelMove (const juce::MouseEvent& e,
     // reserved for the graph (reset / pan), so they never resize a bubble.
     const bool graphModifier = e.mods.isCtrlDown() || e.mods.isCommandDown()
                             || e.mods.isShiftDown();
-    // v0.39: rueda sobre Hold ON/OFF (menu del grafo) = alternar, sin abrir nada.
+    // v0.50: rueda sobre el boton Hold = ciclar el tiempo de retencion
+    // (Apagado -> 1 s -> 2 s -> 3 s -> 10 s -> Infinito) sin abrir menus.
     if (peakHoldButton.isVisible() && peakHoldButton.getBoundsInParent().contains (e.position.toInt()))
     {
-        peakHoldButton.setToggleState (! peakHoldButton.getToggleState(),
-                                       juce::sendNotificationAsync);
+        const int dir = wheel.deltaY >= 0.0f ? 1 : -1;
+        const int nid = juce::jlimit (1, 6, hold.getSelectedId() + dir);
+
+        if (nid != hold.getSelectedId())
+        {
+            hold.setSelectedId (nid, juce::sendNotificationSync);
+            status.setText ("Peak hold: " + hold.getText(), juce::dontSendNotification);
+        }
+
         return;
     }
 

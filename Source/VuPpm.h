@@ -25,6 +25,9 @@
 // transitorios; simulado offline con senal tipo musica). El regimen
 // permanente y la calibracion no cambian. No se afirma que sean las
 // constantes del plugin de referencia (no publicas).
+// v0.50: ataque 3.8 Hz/zeta .35, caida 2.2 Hz/zeta .60 (simulado: ~+0.6 dB
+// mas de maximo que v0.49 en transitorios, en linea con el resto de
+// desvio de maximos retenidos visto en cadena, ~1.1-1.7 dB).
 class VuPpm
 {
 public:
@@ -62,10 +65,10 @@ private:
     // asimetrica: ataque rapido/doble-pico, caida lenta.
     double needlePos[4] { 0.0, 0.0, 0.0, 0.0 };
     double needleVel[4] { 0.0, 0.0, 0.0, 0.0 };
-    static constexpr double vuOmegaAtk = 21.362825445310627; // 2*pi*3.4 rad/s
-    static constexpr double vuZetaAtk  = 0.38;
-    static constexpr double vuOmegaRel = 12.566370614359172; // 2*pi*2.0 rad/s
-    static constexpr double vuZetaRel  = 0.65;
+    static constexpr double vuOmegaAtk = 23.87610399507741;  // 2*pi*3.8 rad/s (v0.50)
+    static constexpr double vuZetaAtk  = 0.35;
+    static constexpr double vuOmegaRel = 13.823007675149641; // 2*pi*2.2 rad/s
+    static constexpr double vuZetaRel  = 0.60;
 
     float vuCoef = 0.0f;     // polo del detector de potencia (v0.48: tau ~10 ms)
     float ppmAttack = 0.0f, ppmRelease = 0.0f;
