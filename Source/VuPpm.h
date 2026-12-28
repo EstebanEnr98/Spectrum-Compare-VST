@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 
 // VU (300 ms integration) and PPM (fast attack / slow decay) meters.
 // L y R se miden sobre la señal de cada canal; M y S se miden sobre las
@@ -77,6 +78,20 @@ public:
     void setMode (bool ppm) noexcept { usePpm = ppm; }
     void setVUCalibration (float db) noexcept { vuCal = db; }
     void setPPMCalibration (float db) noexcept { ppmCal = db; }
+    // v0.56: opciones de ensayo (defaults = fabrica Standard VU). El
+    // procesador las alimenta cada bloque desde los parametros.
+    // Detector: 0 RMS(potencia tau10ms) | 1 Rectificado (media abs., factor
+    // seno pi/(2*sqrt2)) | 2 Pico (envolvente ataque instantaneo, release ms).
+    void setDetectorMode (int m) noexcept { detectorMode = m; }
+    // Balistica: 0 Resorte spec (300ms/1%, cascada) | 1 Integrador 1er orden
+    // (tau 65.14ms sobre target^2) | 2 Asimetrico rapido (v0.50) |
+    // 3 Resorte wn=4/(zeta*t) 16.136 (formula v0.51, t99 real 260ms).
+    void setBallisticsMode (int m) noexcept { ballisticsMode = m; }
+    void setPeakReleaseMs (float ms) noexcept
+    {
+        peakReleaseMs = ms;
+        peakCoef = (float) std::exp (-1.0 / ((double (ms) / 1000.0) * sr));
+    }
 
     Result getResult() const noexcept { return result; }
 
@@ -125,6 +140,15 @@ private:
     static constexpr double vuZetaRel  = 0.8255675541;
 
     float vuCoef = 0.0f;     // polo del detector de potencia (v0.54: tau ~10 ms)
+
+    // v0.56: estado de las opciones detector/balistica ensayables.
+    int   detectorMode = 0;    // 0 RMS, 1 Rectificado, 2 Pico
+    int   ballisticsMode = 0;  // 0 Spec, 1 Integrador, 2 Asimetrico, 3 Resorte 4/(zt)
+    float peakReleaseMs = 65.0f;
+    float peakCoef = 0.0f;     // release de la envolvente de pico
+    float peakEnv[4] { 0.0f, 0.0f, 0.0f, 0.0f };
+    double ballEnv[4] { 0.0, 0.0, 0.0, 0.0 }; // potencia para modo integrador
+    float ballCoef = 0.0f;     // polo tau65.14ms sobre target^2
     float ppmAttack = 0.0f, ppmRelease = 0.0f;
 
     Result result;

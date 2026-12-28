@@ -127,6 +127,9 @@ namespace
         { "VU", ParamIDs::vuMeterMode,           "Mode"           },
         { "VU", ParamIDs::vuMeterVUCalibration,  "VU calibration" },
         { "VU", ParamIDs::vuMeterPPMCalibration, "PPM calibration"},
+        { "VU", ParamIDs::vuMeterDetector,       "VU detector"    },
+        { "VU", ParamIDs::vuMeterBallistics,     "VU ballistics"  },
+        { "VU", ParamIDs::vuMeterPeakReleaseMs,  "Peak release"   },
 
         // ---- Spectrogram -------------------------------------------------
         { "Spectrogram", ParamIDs::spectrogramEnabled,     "Spectrogram"  },
@@ -195,6 +198,9 @@ namespace
             { ParamIDs::vuMeterRmsWindowMs, "Ventana movil del RMS (ms): promedia los cuadrados de las ultimas N muestras por canal (L/R/M/S independientes, en la entrada). 300 ms por defecto." },
             { ParamIDs::vuMeterRmsSmoothingMs, "Suavizado de un polo sobre la potencia RMS instantanea (constante de tiempo, ms). 0 ms = apagado: la aguja sigue solo la ventana." },
             { ParamIDs::vuMeterRmsCalibration, "Referencia del RMS en dBFS RMS: ese nivel lee 0 en la escala del panel (por defecto -18 dBFS). La lectura es 20*log10(RMS) menos esta referencia." },
+            { ParamIDs::vuMeterDetector, "Detector VU (ensayo en cadena contra VUMT; por defecto RMS = fabrica Standard VU): RMS por potencia con tau 10 ms; Rectificado = media absoluta calibrada para seno (clasico VU); Pico = envolvente de pico con release ajustable." },
+            { ParamIDs::vuMeterBallistics, "Balistica VU (ensayo; por defecto Resorte spec = fabrica VUMT 2 RISE/FALLBACK 300 ms, overshoot 1 %): Integrador de primer orden tau 65 ms; Asimetrico rapido (ataque 3.8 Hz, el que mas se acerco en cadena); Resorte 4/(zeta*t) (wn 16.136, t99 real 260 ms)." },
+            { ParamIDs::vuMeterPeakReleaseMs, "Release de la envolvente cuando el detector VU esta en modo Pico (ms). Sin efecto con RMS o Rectificado. Por defecto 65 ms." },
             { ParamIDs::spectrogramEnabled, "Activa la vista de espectrograma (frecuencia contra tiempo)." },
             { ParamIDs::spectrogramFFTSize, "Tamano de FFT del espectrograma: mayor = mejor resolucion en frecuencia y columnas mas anchas en tiempo." },
             { ParamIDs::spectrogramFFTOverlap, "Solapamiento de FFT del espectrograma: mas solapamiento = columnas mas finas en tiempo, a costa de mas CPU." },

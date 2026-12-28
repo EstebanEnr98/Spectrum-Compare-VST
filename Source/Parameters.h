@@ -85,6 +85,12 @@ namespace ParamIDs
     inline constexpr const char* vuMeterRmsWindowMs    = "vuMeterRmsWindowMs";
     inline constexpr const char* vuMeterRmsSmoothingMs = "vuMeterRmsSmoothingMs";
     inline constexpr const char* vuMeterRmsCalibration = "vuMeterRmsCalibration";
+    // v0.56: opciones de detector/balistica VU para ensayo en cadena contra
+    // la referencia (defaults de fabrica = Standard VU de VUMT: detector RMS,
+    // resorte spec 300 ms / 1 %). Ver VuPpm.h.
+    inline constexpr const char* vuMeterDetector       = "vuMeterDetector";
+    inline constexpr const char* vuMeterBallistics     = "vuMeterBallistics";
+    inline constexpr const char* vuMeterPeakReleaseMs  = "vuMeterPeakReleaseMs";
 
     // ---- reference track -------------------------------------------------
     inline constexpr const char* referenceEnabled     = "referenceEnabled";

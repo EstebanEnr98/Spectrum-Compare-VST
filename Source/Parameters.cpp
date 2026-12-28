@@ -119,6 +119,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     params.push_back (floatSync   (ParamIDs::vuMeterRmsWindowMs,    10.0f, 1000.0f, 300.0f, 1.0f));
     params.push_back (floatSync   (ParamIDs::vuMeterRmsSmoothingMs, 0.0f, 500.0f, 0.0f, 1.0f));
     params.push_back (floatSync   (ParamIDs::vuMeterRmsCalibration, -30.0f, 0.0f, -18.0f, 0.1f));
+    // v0.56: detector/balistica VU ensayables. Defaults de fabrica Standard
+    // VU (VUMT 2: RMS + resorte spec 300 ms / overshoot 1 %).
+    params.push_back (choiceSync  (ParamIDs::vuMeterDetector,      { "RMS (potencia)", "Rectificado", "Pico (envolvente)" }, 0));
+    params.push_back (choiceSync  (ParamIDs::vuMeterBallistics,    { "Resorte spec 300/1%", "Integrador 1er orden", "Asimetrico rapido", "Resorte 4/(zeta*t)" }, 0));
+    params.push_back (floatSync   (ParamIDs::vuMeterPeakReleaseMs,  5.0f, 500.0f, 65.0f, 1.0f));
 
     // ---- Reference Track -------------------------------------------------
     params.push_back (booleanSync (ParamIDs::referenceEnabled,     false));

@@ -10,6 +10,8 @@ void VuPpm::prepare (double sampleRate)
     // para entregar tension RMS instantanea) + resorte simetrico de
     // fabrica VUMT 2 (99 % a los 300 ms, overshoot 1.00 %). Ver VuPpm.h.
     vuCoef = (float) std::exp (-1.0 / (0.010 * sr));
+    ballCoef = (float) std::exp (-1.0 / ((0.300 / 4.605170185988092) * sr)); // v0.56 integrador
+    setPeakReleaseMs (peakReleaseMs); // v0.56: coeficiente con el SR actual
 
     // PPM: ~10 ms attack, ~1.5 s release (IEC/DIN-style quasi peak).
     ppmAttack  = (float) std::exp (-1.0 / (0.010 * sr));
@@ -26,6 +28,8 @@ void VuPpm::reset()
         ppmEnv[k] = 0.0f;
         needlePos[k] = 0.0;
         needleVel[k] = 0.0;
+        peakEnv[k] = 0.0f;
+        ballEnv[k] = 0.0;
     }
     result = Result{};
 }
@@ -49,16 +53,56 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
 
         for (int k = 0; k < 4; ++k)
         {
-            // VU v0.54: polo rapido sobre la potencia + resorte asimetrico.
-            const double p = double (s[k]) * double (s[k]);
-            vuPowEnv[k] = vuC * vuPowEnv[k] + (1.0 - vuC) * p;
+            // v0.56: detector elegible (0 RMS tau10ms [fabrica] | 1 Rectificado
+            // | 2 Pico) -> target en tension equivalente RMS de seno.
+            double target = 0.0;
 
+            if (detectorMode == 1)
             {
-                const double target = std::sqrt (std::max (0.0, vuPowEnv[k]));
+                target = double (std::fabs (s[k])) * 1.1107207345395915; // pi/(2*sqrt2)
+            }
+            else if (detectorMode == 2)
+            {
+                const float a = std::fabs (s[k]);
+                peakEnv[k] = (a > peakEnv[k]) ? a
+                                              : peakCoef * peakEnv[k] + (1.0f - peakCoef) * a;
+                target = double (peakEnv[k]) * 0.7071067811865476; // 1/sqrt2 (cal seno)
+            }
+            else
+            {
+                const double p = double (s[k]) * double (s[k]);
+                vuPowEnv[k] = vuC * vuPowEnv[k] + (1.0 - vuC) * p;
+                target = std::sqrt (std::max (0.0, vuPowEnv[k]));
+            }
+
+            // v0.56: balistica elegible (0 Spec 300/1% [fabrica] | 1 Integrador
+            // 1er orden tau65.14ms sobre target^2 | 2 Asimetrico rapido v0.50 |
+            // 3 Resorte wn16.136/zeta.8263 formula 4/(zeta*t)).
+            if (ballisticsMode == 1)
+            {
+                const double bc = double (ballCoef);
+                ballEnv[k] = bc * ballEnv[k] + (1.0 - bc) * target * target;
+                needlePos[k] = std::sqrt (std::max (0.0, ballEnv[k]));
+            }
+            else
+            {
+                double omA = vuOmegaAtk, ztA = vuZetaAtk, omR = vuOmegaRel, ztR = vuZetaRel;
+
+                if (ballisticsMode == 2)
+                {
+                    omA = 23.87610399507741; ztA = 0.35;
+                    omR = 13.823007675149641; ztR = 0.60;
+                }
+                else if (ballisticsMode == 3)
+                {
+                    omA = omR = 16.136;
+                    ztA = ztR = 0.8263;
+                }
+
                 const double dt = 1.0 / sr;
                 const bool attacking = target > needlePos[k];
-                const double om = attacking ? vuOmegaAtk : vuOmegaRel;
-                const double zt = attacking ? vuZetaAtk : vuZetaRel;
+                const double om = attacking ? omA : omR;
+                const double zt = attacking ? ztA : ztR;
                 const double acc = om * om * (target - needlePos[k])
                                    - 2.0 * zt * om * needleVel[k];
                 needleVel[k] += acc * dt;
@@ -69,10 +113,10 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
                     needlePos[k] = 0.0;
                     needleVel[k] = std::max (0.0, needleVel[k]);
                 }
-
-                if (needlePos[k] > vuPeakLin[k])
-                    vuPeakLin[k] = needlePos[k];
             }
+
+            if (needlePos[k] > vuPeakLin[k])
+                vuPeakLin[k] = needlePos[k];
 
             const float a = std::fabs (s[k]);
             const float c = (a > ppmEnv[k]) ? ppmAttack : ppmRelease;
