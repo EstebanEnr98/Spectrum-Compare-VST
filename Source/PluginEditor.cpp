@@ -1300,6 +1300,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     loadStrokes();
     updateVisibility();
     resized();
+    tooltips.toFront (false);
     startTimerHz (30);
 }
 
@@ -1787,6 +1788,376 @@ void SpectrumEditor::setPresetAdaptation (int id)
 
 //==============================================================================
 // Settings Menu (MeteringClone style - gear button)
+//==============================================================================
+// Hover help for the settings popup menu (showSettingsMenu).
+//
+// JUCE PopupMenu items have no tooltip support, so this polls the component
+// under the mouse while the settings menu is open (timerCallback drives it).
+// Menu items are components whose accessibility title is the item text, and
+// their window component is named "menu"; the title is matched against the
+// help table below. After ~0.9 s hovering the same item, a small top-level
+// tooltip window appears next to the cursor explaining what the option
+// changes. The native menu is untouched: clicks, submenus and keyboard
+// navigation behave exactly as before.
+namespace
+{
+
+class MenuHelpTip final : public juce::Component
+{
+public:
+    void setTipText (const juce::String& newText)
+    {
+        text = newText;
+        repaint();
+    }
+
+    int heightForWidth (int width) const
+    {
+        const juce::Font font (juce::FontOptions (13.0f));
+        const float maxTextWidth = float (juce::jmax (40, width - 16));
+        const float spaceWidth = font.getStringWidthFloat (juce::String (" "));
+
+        int lines = 1;
+        float currentLineWidth = 0.0f;
+        int index = 0;
+        const int length = text.length();
+
+        while (index < length)
+        {
+            while (index < length && text[index] == ' ')
+                ++index;
+
+            if (index >= length)
+                break;
+
+            int end = index;
+            while (end < length && text[end] != ' ')
+                ++end;
+
+            const float wordWidth = font.getStringWidthFloat (text.substring (index, end));
+
+            if (currentLineWidth > 0.0f && currentLineWidth + spaceWidth + wordWidth > maxTextWidth)
+            {
+                ++lines;
+                currentLineWidth = wordWidth;
+            }
+            else
+            {
+                currentLineWidth += (currentLineWidth > 0.0f ? spaceWidth : 0.0f) + wordWidth;
+            }
+
+            index = end;
+        }
+
+        return int (std::ceil (float (lines) * font.getHeight() * 1.3f)) + 14;
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto bounds = getLocalBounds().toFloat();
+        g.setColour (juce::Colour (0xf21a2027));
+        g.fillRoundedRectangle (bounds, 4.0f);
+        g.setColour (juce::Colour (0xff5a6a7a));
+        g.drawRoundedRectangle (bounds.reduced (0.5f), 4.0f, 1.0f);
+        g.setColour (juce::Colours::white);
+        g.setFont (juce::Font (juce::FontOptions (13.0f)));
+        g.drawFittedText (text, getLocalBounds().reduced (8, 7), juce::Justification::topLeft, 10);
+    }
+
+private:
+    juce::String text;
+};
+
+// Help text per settings-menu item, keyed by the exact item text (the
+// accessibility title of the popup item component).
+juce::String menuHelpTextForTitle (const juce::String& title)
+{
+    using Entry = std::pair<juce::String, juce::String>;
+    static const Entry entries[] =
+    {
+        // Sub-menu headers (root of the settings menu)
+        { "Filtro / detalle", "Resolucion del analisis: Normal por FFT o filtrobank de 1, 1/3, 1/6, 1/12 de octava o 1/6 suavizada. Mas detalle = mas bandas y picos mas finos." },
+        { "Canal", "Senal que alimenta el analizador: mono (L+R)/2, L, R, estereo por potencia L/R o Side (L-R)/2." },
+        { "Rango de frecuencia", "Ventana de frecuencias del eje X: completo 16 Hz-22 kHz o zoom en graves (16-250 / 16-500 Hz)." },
+        { "Top", "Techo de la escala vertical en dB." },
+        { "Range", "Rango vertical total de la escala en dB, desde el techo hacia abajo." },
+        { "Tilt visual", "Inclinacion aplicada solo a la presentacion (realza los agudos por octava). No cambia el audio ni la medicion." },
+        { "Return rate", "Velocidad de caida del trazado despues de los picos, en dB por segundo." },
+        { "Peak hold", "Tiempo que el pico retenido se mantiene antes de empezar a caer." },
+        { "Etiquetas eje X", "Formato de las etiquetas de frecuencia del eje horizontal." },
+        { scUtf8 ("Altura del gráfico"), "Altura del area del grafico respecto del panel (97 a 103 %)." },
+        { "Ancla relativa", "Nivel de ancla en dBFS para la escala relativa de las marcas de preset." },
+        { "Refs Reffrey (adaptacion)", "Como se proyectan las referencias Reffrey sobre la escala RTA al dibujar sus marcas (solo visual)." },
+        { "Cantidad de barras (normal)", "Cantidad de barras del modo normal: 31, 63 o 127." },
+        { "Bandas, burbujas y reporte", "Ajustes de bandas RTA (normalizacion y nivel RMS), snap de burbujas, sombra min/max y reportes." },
+        { scUtf8 ("Actualización LUFS"), "Cada cuantos bloques de audio se recalcula el medidor LUFS. Mas frecuente = lectura mas inmediata y mas CPU." },
+        { "Estilo del medidor", "Apariencia del medidor de nivel de entrada." },
+
+        // Root items
+        { scUtf8 ("Vista por bandas (mezcla / ref / delta)"), "Activa la vista por bandas: resumen por banda de la mezcla, la referencia y la delta A-B." },
+        { "Curva Delta (A-B)", "Dibuja la curva de diferencia entre mezcla y referencia (A menos B) en el carril delta." },
+        { "Promedio de slots cargados", "La referencia mostrada es el promedio de todas las ranuras cargadas." },
+        { "Historial LUFS", "Muestra el historial grafico de LUFS a lo largo del tiempo." },
+        { scUtf8 ("Osciloscopio (mezcla / ref)"), "Muestra el osciloscopio de la mezcla y de la referencia activa." },
+        { scUtf8 ("Estado de medición"), "Abre el diagnostico con el estado de la medicion: niveles, rangos y ajustes activos." },
+        { "Diagnostico de mezcla", "Abre el diagnostico de la mezcla: niveles, correlacion y ajustes aplicados." },
+        { "Tabla de fingerprints", "Abre la tabla de huellas digitales (fingerprints) de las referencias." },
+        { "Exportar PNG", "Guarda una captura PNG del grafico actual." },
+        { "Exportar CSV", "Exporta los datos del grafico (frecuencia/nivel) a un archivo CSV." },
+        { "Acerca de", "Muestra la informacion del plugin." },
+
+        // Filtro / detalle
+        { "Normal", "Analisis normal por FFT (sin filtrobank por bandas): respuesta rapida y general." },
+        { "Alta: 255 bandas", "255 bandas: maxima resolucion en modo normal." },
+        { "1/6 octava", "Filtrobank de 1/6 de octava (unas 63 bandas): buen balance entre detalle y estabilidad." },
+        { "1 octava", "Filtrobank de 1 octava (unas 10 bandas): curva gruesa y muy estable." },
+        { "1/3 octava", "Filtrobank de 1/3 de octava (unas 31 bandas): el estandar de los RTA clasicos. Con la normalizacion activada, esta es la referencia (0 dB de offset)." },
+        { "1/12 octava", "Filtrobank de 1/12 de octava (unas 127 bandas): maximo detalle, curva mas dentada." },
+        { "1/6 suave (exp)", "1/6 de octava con suavizado exponencial: detalle de 1/6 con una curva mas sedosa." },
+
+        // Canal
+        { "Mono (L+R)/2", "Suma L+R y divide por 2: una senal mono promediada de ambos canales." },
+        { "L", "Analiza solo el canal izquierdo." },
+        { "R", "Analiza solo el canal derecho." },
+        { scUtf8 ("Estéreo (potencia L/R)"), "Suma la potencia de L y R sin mezclar sus fases (ideal para material estereo ancho)." },
+        { "Side (L-R)/2", "Analiza la senal Side: la diferencia entre canales dividida por 2. Mide el estereo lateral." },
+
+        // Rango de frecuencia
+        { "Completo: 16 Hz - 22 kHz", "Muestra todo el espectro, de 16 Hz a 22 kHz." },
+        { "Graves: 16 - 250 Hz", "Zoom en graves: solo de 16 a 250 Hz, con mas detalle en los bajos." },
+        { "Graves: 16 - 500 Hz", "Zoom en graves y medios-bajos: de 16 a 500 Hz." },
+
+        // Top / Range
+        { "+10 dB", "Techo de la escala vertical en +10 dB: mas margen arriba, los picos ocupan menos pantalla." },
+        { "+5 dB", "Techo de la escala vertical en +5 dB." },
+        { "0 dB", "Techo de la escala vertical en 0 dB." },
+        { "-5 dB", "Techo de la escala vertical en -5 dB: todo lo que pase de ahi queda pegado al borde superior." },
+        { "40 dB", "Rango vertical de 40 dB: la curva se ve muy amplificada en altura." },
+        { "60 dB", "Rango vertical de 60 dB." },
+        { "80 dB", "Rango vertical de 80 dB." },
+        { "100 dB", "Rango vertical de 100 dB: se ven los detalles finos cerca del piso." },
+        { "50 dB", "Rango vertical de 50 dB." },
+        { "90 dB", "Rango vertical de 90 dB." },
+        { "130 dB", "Rango vertical de 130 dB: maxima profundidad visible." },
+
+        // Tilt visual
+        { "Tilt 0 dB/oct", "Sin inclinacion: la curva se muestra tal cual mide." },
+        { "Tilt +3 dB/oct", "Realza 3 dB por octava hacia los agudos (solo visual)." },
+        { "+4.5 dB/oct", "Realza 4,5 dB por octava hacia los agudos (solo visual)." },
+        { "+6 dB/oct", "Realza 6 dB por octava hacia los agudos (solo visual)." },
+        { "+9 dB/oct", "Realza 9 dB por octava hacia los agudos (solo visual)." },
+
+        // Return rate
+        { "5 dB/s", "Caida lenta despues de los picos: 5 dB por segundo. Curva suave y persistente." },
+        { "11.8 dB/s", "Caida de 11,8 dB por segundo despues de los picos." },
+        { "24 dB/s", "Caida de 24 dB por segundo despues de los picos." },
+        { "48 dB/s", "Caida rapida: 48 dB por segundo despues de los picos." },
+        { "250 ms (240 dB/s)", "Caida rapidisima: -60 dB en 250 ms (el trazado sigue casi al instante)." },
+        { "500 ms (120 dB/s)", "Caida de -60 dB en 500 ms." },
+        { "1000 ms (60 dB/s)", "Caida de -60 dB en 1 segundo (el clasico de 60 dB/s)." },
+        { "18 dB/s (exp)", "Caida exponencial de 18 dB/s: rapida al principio y suave al final." },
+        { "20 dB/s (exp)", "Caida exponencial de 20 dB/s: rapida al principio y suave al final." },
+        { "22 dB/s (exp)", "Caida exponencial de 22 dB/s: rapida al principio y suave al final." },
+
+        // Peak hold
+        { "Apagado", "Sin retencion de picos: la marca de pico sigue a la curva en vivo." },
+        { "1 s", "El pico retenido se mantiene 1 segundo antes de caer." },
+        { "2 s", "El pico retenido se mantiene 2 segundos antes de caer." },
+        { "3 s", "El pico retenido se mantiene 3 segundos antes de caer." },
+        { "10 s", "El pico retenido se mantiene 10 segundos antes de caer." },
+        { "Infinito", "El pico retenido no cae nunca, hasta que lo resetees." },
+
+        // Etiquetas eje X
+        { "Logic", "Etiquetas de frecuencia del eje X con el formato de Logic." },
+        { "T-RackS", "Etiquetas de frecuencia del eje X con el formato de T-RackS." },
+
+        // Altura del grafico
+        { "97 %", "El grafico ocupa el 97 % de la altura del panel." },
+        { "98 %", "El grafico ocupa el 98 % de la altura del panel." },
+        { "99 %", "El grafico ocupa el 99 % de la altura del panel." },
+        { "99.5 %", "El grafico ocupa el 99,5 % de la altura del panel." },
+        { "100 %", "El grafico ocupa el 100 % de la altura del panel." },
+        { "100.5 %", "El grafico ocupa el 100,5 % de la altura del panel." },
+        { "101 %", "El grafico ocupa el 101 % de la altura del panel." },
+        { "102 %", "El grafico ocupa el 102 % de la altura del panel." },
+        { "103 %", "El grafico ocupa el 103 % de la altura del panel." },
+
+        // Ancla relativa
+        { "Ancla -20 dBFS", "Ancla relativa en -20 dBFS para las marcas de preset." },
+        { "Ancla -15 dBFS", "Ancla relativa en -15 dBFS para las marcas de preset." },
+        { "Ancla -10 dBFS", "Ancla relativa en -10 dBFS para las marcas de preset." },
+        { "Ancla -5 dBFS", "Ancla relativa en -5 dBFS para las marcas de preset." },
+        { "Ancla 0 dBFS", "Ancla relativa en 0 dBFS para las marcas de preset." },
+
+        // Refs Reffrey (adaptacion)
+        { "Refs originales", "Las marcas Reffrey se dibujan con sus valores originales, sin adaptar." },
+        { scUtf8 ("Comp. 3 dB/oct"), "Adapta solo la visualizacion Reffrey a la escala RTA con compensacion de 3 dB/octava anclada en 1 kHz. No cambia el audio ni la medicion." },
+        { scUtf8 ("Comp. 4,5 dB/oct"), "Adapta solo la visualizacion Reffrey a la escala RTA con compensacion de 4,5 dB/octava anclada en 1 kHz. No cambia el audio ni la medicion." },
+        { scUtf8 ("Comp. 6 dB/oct"), "Adapta solo la visualizacion Reffrey a la escala RTA con compensacion de 6 dB/octava anclada en 1 kHz. No cambia el audio ni la medicion." },
+
+        // Cantidad de barras (normal)
+        { "31", "31 barras en modo normal." },
+        { "63", "63 barras en modo normal." },
+        { "127", "127 barras en modo normal." },
+
+        // Bandas, burbujas y reporte
+        { "Normalizar bandas por ancho (ruido igual en 31, 63 y 127)", "Suma 10*log10(N/3) dB a cada banda (referido a 1/3 de octava): el mismo ruido mide igual en 31, 63 y 127 bandas. Apagada, cada banda mide su energia real y las bandas finas leen mas bajo." },
+        { "Nivel principal en RMS (en vez de pico)", "El nivel principal pasa del detector de pico a RMS (con la ventana elegida), sumando +3,01 dB de calibracion de seno para que una senal senoidal lea su pico." },
+        { "RMS verdadero (sin +3,01 dB)", "Nivel principal RMS sin los +3,01 dB: es el RMS verdadero de cada banda. Al marcarla se activa tambien el nivel RMS; al desmarcarla vuelve el RMS calibrado." },
+        { "Ventana RMS", "Tiempo de promediado de potencia del nivel RMS: 0,5, 1 o 2 segundos." },
+        { scUtf8 ("0,5 s (responde rapido)"), "Promedio de 0,5 s: responde rapido, con una curva mas nerviosa." },
+        { "1 s (recomendado)", "Promedio de 1 s: buen balance entre estabilidad y velocidad de respuesta." },
+        { "2 s (mas estable)", "Promedio de 2 s: curva muy estable, pero tarda en reaccionar a los cambios." },
+        { "Snap de burbujas", "Ajuste magnetico de las burbujas al crearlas o moverlas." },
+        { "Sin snap", "Sin ajuste: la burbuja queda exactamente donde la dibujas." },
+        { "1/3 de octava", "La burbuja se ajusta a la frecuencia central de 1/3 de octava mas cercana." },
+        { "1/6 de octava", "La burbuja se ajusta a la frecuencia central de 1/6 de octava mas cercana." },
+        { "1/12 de octava", "La burbuja se ajusta a la frecuencia central de 1/12 de octava mas cercana." },
+        { "Nota musical (temperamento igual, A4 = 440 Hz)", "La burbuja se ajusta a la nota musical mas cercana (A4 = 440 Hz)." },
+        { "Bloquear todas las burbujas", "Bloquea todas las burbujas: no se pueden mover ni editar hasta desbloquearlas." },
+        { "Desbloquear todas las burbujas", "Desbloquea todas las burbujas para poder moverlas y editarlas." },
+        { "Notas del preset...", "Abre la ventana para ver y editar las notas del preset guardado." },
+        { "Exportar reporte (.md)", "Exporta un reporte en Markdown con las burbujas, los ajustes de bandas y las mediciones." },
+        { "Generar burbujas desde la delta (8 mayores)", "Crea burbujas automaticamente en las 8 bandas con mayor diferencia (delta) entre mezcla y referencia." },
+        { "Sombra de maximo y minimo (curva de mezcla)", "Dibuja la banda sombreada entre el minimo y el maximo historicos de la curva de mezcla." },
+
+        // Actualizacion LUFS
+        { scUtf8 ("Cada bloque (10 ms)"), "Recalcula LUFS en cada bloque de audio (unos 10 ms): lo mas inmediato, a costa de mas CPU." },
+        { scUtf8 ("Cada 2 bloques (21 ms)"), "Recalcula LUFS cada unos 21 ms." },
+        { scUtf8 ("Cada 4 bloques (43 ms)"), "Recalcula LUFS cada unos 43 ms." },
+        { scUtf8 ("Cada 8 bloques (85 ms)"), "Recalcula LUFS cada unos 85 ms." },
+        { scUtf8 ("Cada 16 bloques (171 ms)"), "Recalcula LUFS cada unos 171 ms." },
+        { scUtf8 ("Cada 32 bloques (310 ms)"), "Recalcula LUFS cada unos 310 ms: minimo consumo, lectura mas lenta." },
+
+        // Estilo del medidor
+        { "Segmentado", "Medidor de nivel con segmentos tipo LED." },
+        { "Cristal", "Medidor de nivel con estilo cristal continuo." },
+        { "Pulido", "Medidor de nivel continuo con acabado pulido." }
+    };
+
+    for (const auto& entry : entries)
+        if (title == entry.first)
+            return entry.second;
+
+    if (title.startsWith (juce::String ("Versi")))
+        return "Muestra el numero de version actual del plugin.";
+
+    return {};
+}
+
+} // namespace
+
+void SpectrumEditor::hideMenuHelpTip()
+{
+    if (menuHelpTip != nullptr)
+        menuHelpTip->setVisible (false);
+
+    menuHelpShownTitle.clear();
+}
+
+void SpectrumEditor::updateMenuHelpTip()
+{
+    if (! settingsMenuHelpActive)
+        return;
+
+    const auto mousePos = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition();
+    auto* comp = juce::Desktop::getInstance().findComponentAt (mousePos.toInt());
+
+    if (comp == nullptr)
+    {
+        menuHelpHoverTitle.clear();
+        hideMenuHelpTip();
+        return;
+    }
+
+    if (comp == menuHelpTip.get())
+        return;
+
+    // Only popup-menu items qualify: their window component is named "menu".
+    bool inPopupMenu = false;
+    for (auto* ancestor = comp; ancestor != nullptr; ancestor = ancestor->getParentComponent())
+    {
+        if (ancestor->getName() == "menu")
+        {
+            inPopupMenu = true;
+            break;
+        }
+    }
+
+    juce::String title;
+
+    if (inPopupMenu)
+    {
+        if (auto* handler = comp->getAccessibilityHandler())
+            title = handler->getTitle().trim();
+    }
+
+    const auto helpText = title.isEmpty() ? juce::String() : menuHelpTextForTitle (title);
+
+    if (helpText.isEmpty())
+    {
+        menuHelpHoverTitle.clear();
+        hideMenuHelpTip();
+        return;
+    }
+
+    const auto nowMs = juce::int64 (juce::Time::getMillisecondCounter());
+
+    if (title != menuHelpHoverTitle)
+    {
+        menuHelpHoverTitle = title;
+        menuHelpHoverSinceMs = nowMs;
+
+        if (menuHelpShownTitle != title)
+            hideMenuHelpTip();
+    }
+
+    if (menuHelpShownTitle == title)
+        return;
+
+    if (nowMs - menuHelpHoverSinceMs < 900)
+        return;
+
+    if (menuHelpTip == nullptr)
+    {
+        menuHelpTip = std::make_unique<MenuHelpTip>();
+        menuHelpTip->setInterceptsMouseClicks (false, false);
+        menuHelpTip->addToDesktop (false);
+        menuHelpTip->setAlwaysOnTop (true);
+    }
+
+    auto* tip = static_cast<MenuHelpTip*> (menuHelpTip.get());
+    tip->setTipText (helpText);
+
+    const int tipWidth = 300;
+    const int tipHeight = tip->heightForWidth (tipWidth);
+    tip->setSize (tipWidth, tipHeight);
+
+    const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (
+        juce::Rectangle<int> (mousePos.toInt(), 1, 1));
+    const juce::Rectangle<int> area = display != nullptr
+        ? display->userArea
+        : juce::Rectangle<int> (int (mousePos.x) - 100, int (mousePos.y) - 100, 1000, 1000);
+
+    int x = int (mousePos.x) + 16;
+    int y = int (mousePos.y) + 18;
+
+    if (x + tipWidth > area.getRight())
+        x = int (mousePos.x) - tipWidth - 16;
+
+    if (y + tipHeight > area.getBottom())
+        y = int (mousePos.y) - tipHeight - 10;
+
+    x = juce::jlimit (area.getX(), juce::jmax (area.getX(), area.getRight() - tipWidth), x);
+    y = juce::jlimit (area.getY(), juce::jmax (area.getY(), area.getBottom() - tipHeight), y);
+
+    tip->setBounds (x, y, tipWidth, tipHeight);
+    tip->toFront (false);
+    tip->setVisible (true);
+
+    menuHelpShownTitle = title;
+}
+
 void SpectrumEditor::showSettingsMenu()
 {
     juce::PopupMenu menu;
@@ -1894,10 +2265,19 @@ void SpectrumEditor::showSettingsMenu()
     menu.addItem (9001, scUtf8 ("Versión ") + juce::String (kReleaseVersion), false);
 
     juce::Component::SafePointer<SpectrumEditor> safe (this);
+    settingsMenuHelpActive = true;
+    menuHelpHoverTitle.clear();
+    menuHelpHoverSinceMs = 0;
+    hideMenuHelpTip();
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&settings),
                         [safe] (int choice)
     {
-        if (!safe || choice <= 0) return;
+        if (!safe) return;
+
+        settingsMenuHelpActive = false;
+        hideMenuHelpTip();
+
+        if (choice <= 0) return;
 
         if (choice >= 18001 && choice <= 18080)
         {
@@ -5143,6 +5523,8 @@ void SpectrumEditor::timerCallback()
     // sin ventana (peer nulo) y su tick manual debe seguir corriendo.
     if (getPeer() != nullptr && ! isVisible())
         return;
+
+    updateMenuHelpTip();
 
     // Denormal-free analysis (filterbank, FFT, envelopes) for this tick.
     const DspFtzScope ftzScope;

@@ -949,6 +949,8 @@ private:
     void updateGraphMenuToggle();
     void updatePeakHoldButton();
     void showSettingsMenu();
+    void updateMenuHelpTip();
+    void hideMenuHelpTip();
     void showSettings (bool);
     void createSettingsWindow();
     void setGraphLinkEnabled (bool shouldLink);
@@ -1300,6 +1302,13 @@ public:
     // Settings Panel (from MeteringClone)
     MeteringSettingsPanel settingsPanel;
     std::unique_ptr<juce::DocumentWindow> settingsWindow;
+    // Hover help for the settings popup menu; the TooltipWindow also
+    // makes visible the editor setTooltip texts (none was ever added).
+    std::unique_ptr<juce::Component> menuHelpTip;
+    bool settingsMenuHelpActive = false;
+    juce::String menuHelpHoverTitle, menuHelpShownTitle;
+    long long menuHelpHoverSinceMs = 0;
+    juce::TooltipWindow tooltips { this, 800 };
     bool settingsVisible = false;
     int lastFiltersParam = -2, lastChannelParam = -2, lastTiltParam = -2, lastHoldParam = -2;
 
