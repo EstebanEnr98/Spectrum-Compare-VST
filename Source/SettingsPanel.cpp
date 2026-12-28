@@ -136,7 +136,7 @@ namespace
 
     // Tooltip text per parameter: hand-written for the known params, with a
     // generated fallback (choices / range from the parameter itself) for the rest.
-    juce::String paramHelpText (const juce::AudioParameter* param, const juce::String& id,
+    juce::String paramHelpText (const juce::AudioProcessorParameter* param, const juce::String& id,
                                 const juce::String& group, const juce::String& label)
     {
         using Entry = std::pair<juce::String, juce::String>;
@@ -217,7 +217,7 @@ namespace
                              + juce::String (double (floatParam->range.end), 2);
 
             if (const auto unit = param->getLabel(); unit.isNotEmpty())
-                tip << " " << unit;
+                tip = tip + " " + unit;
 
             return tip;
         }
