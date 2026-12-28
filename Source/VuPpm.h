@@ -83,10 +83,6 @@ public:
     // Detector: 0 RMS(potencia tau10ms) | 1 Rectificado (media abs., factor
     // seno pi/(2*sqrt2)) | 2 Pico (envolvente ataque instantaneo, release ms).
     void setDetectorMode (int m) noexcept { detectorMode = m; }
-    // Balistica: 0 Resorte spec (300ms/1%, cascada) | 1 Integrador 1er orden
-    // (tau 65.14ms sobre target^2) | 2 Asimetrico rapido (v0.50) |
-    // 3 Resorte wn=4/(zeta*t) 16.136 (formula v0.51, t99 real 260ms).
-    void setBallisticsMode (int m) noexcept { ballisticsMode = m; }
     void setPeakReleaseMs (float ms) noexcept
     {
         peakReleaseMs = ms;
@@ -164,12 +160,10 @@ private:
 
     // v0.56: estado de las opciones detector/balistica ensayables.
     int   detectorMode = 0;    // 0 RMS, 1 Rectificado, 2 Pico
-    int   ballisticsMode = 0;  // 0 Spec, 1 Integrador, 2 Asimetrico, 3 Resorte 4/(zt)
     float peakReleaseMs = 65.0f;
     float peakCoef = 0.0f;     // release de la envolvente de pico
     float peakEnv[4] { 0.0f, 0.0f, 0.0f, 0.0f };
     double ballEnv[4] { 0.0, 0.0, 0.0, 0.0 }; // potencia para modo integrador
-    float ballCoef = 0.0f;     // polo tau65.14ms sobre target^2
     // v0.58: VU-mode Ideal (integrador con RISE/FALLBACK propios) y preset
     // PPM por tipo de medidor (DIN/BBC/EBU/Nordic).
     float ballCoefAtk = 0.0f, ballCoefRel = 0.0f;

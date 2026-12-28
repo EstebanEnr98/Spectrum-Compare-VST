@@ -418,9 +418,8 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         // medidor del panel (antes eran parametros muertos).
         vuPpm.setVUCalibration (param (ParamIDs::vuMeterVUCalibration));
         vuPpm.setPPMCalibration (param (ParamIDs::vuMeterPPMCalibration));
-        // v0.56: opciones de ensayo detector/balistica (defaults fabrica).
+        // v0.59: detector elegible (default Pico 15 ms, ver Parameters.cpp).
         vuPpm.setDetectorMode (choice (ParamIDs::vuMeterDetector));
-        vuPpm.setBallisticsMode (choice (ParamIDs::vuMeterBallistics));
         vuPpm.setPeakReleaseMs (param (ParamIDs::vuMeterPeakReleaseMs));
         // v0.58: Meter Settings — tipo de medidor (preset PPM) y balistica
         // resuelta desde RISE/FALLBACK/OVERSHOOT segun VU-mode. Solo se

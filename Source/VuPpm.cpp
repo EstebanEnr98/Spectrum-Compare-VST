@@ -10,7 +10,6 @@ void VuPpm::prepare (double sampleRate)
     // para entregar tension RMS instantanea) + resorte simetrico de
     // fabrica VUMT 2 (99 % a los 300 ms, overshoot 1.00 %). Ver VuPpm.h.
     vuCoef = (float) std::exp (-1.0 / (0.010 * sr));
-    ballCoef = (float) std::exp (-1.0 / ((0.300 / 4.605170185988092) * sr)); // v0.56 integrador
     // v0.58: coeficientes del modo Ideal (RISE/FALLBACK propios, 99 %/1 %
     // de DEFLEXION = tension: -ln(1-0.99^2) en ataque, -ln(0.01^2) en caida).
     ballCoefAtk = (float) std::exp (-1.0 / (((double) idealRiseMs / 1000.0 / 3.9170) * sr));
@@ -83,30 +82,17 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
             // v0.56: balistica elegible (0 Spec 300/1% [fabrica] | 1 Integrador
             // 1er orden tau65.14ms sobre target^2 | 2 Asimetrico rapido v0.50 |
             // 3 Resorte wn16.136/zeta.8263 formula 4/(zeta*t)).
-            if (ballisticsMode == 1 || (ballisticsMode == 0 && idealMode))
+            if (idealMode)
             {
                 const double t2 = target * target;
                 // v0.58: en modo Ideal el polo depende del sentido (RISE/FALLBACK).
-                const double bc = (ballisticsMode == 0)
-                                      ? double (t2 > ballEnv[k] ? ballCoefAtk : ballCoefRel)
-                                      : double (ballCoef);
+                const double bc = double (t2 > ballEnv[k] ? ballCoefAtk : ballCoefRel);
                 ballEnv[k] = bc * ballEnv[k] + (1.0 - bc) * t2;
                 needlePos[k] = std::sqrt (std::max (0.0, ballEnv[k]));
             }
             else
             {
-                double omA = vuOmegaAtk, ztA = vuZetaAtk, omR = vuOmegaRel, ztR = vuZetaRel;
-
-                if (ballisticsMode == 2)
-                {
-                    omA = 23.87610399507741; ztA = 0.35;
-                    omR = 13.823007675149641; ztR = 0.60;
-                }
-                else if (ballisticsMode == 3)
-                {
-                    omA = omR = 16.136;
-                    ztA = ztR = 0.8263;
-                }
+                const double omA = vuOmegaAtk, ztA = vuZetaAtk, omR = vuOmegaRel, ztR = vuZetaRel;
 
                 const double dt = 1.0 / sr;
                 // v0.58: conmutacion por el sentido de la VELOCIDAD, no por

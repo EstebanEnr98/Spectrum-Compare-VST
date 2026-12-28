@@ -78,7 +78,6 @@ namespace ParamIDs
 
     // ---- VU / PPM --------------------------------------------------------
     inline constexpr const char* vuMetersEnabled       = "vuMetersEnabled";
-    inline constexpr const char* vuMeterMode           = "vuMeterMode";
     inline constexpr const char* vuMeterVUCalibration  = "vuMeterVUCalibration";
     inline constexpr const char* vuMeterPPMCalibration = "vuMeterPPMCalibration";
     // v0.45: modo RMS de ventana movil del panel VU (ventana, suavizado y referencia).
@@ -89,7 +88,6 @@ namespace ParamIDs
     // la referencia (defaults de fabrica = Standard VU de VUMT: detector RMS,
     // resorte spec 300 ms / 1 %). Ver VuPpm.h.
     inline constexpr const char* vuMeterDetector       = "vuMeterDetector";
-    inline constexpr const char* vuMeterBallistics     = "vuMeterBallistics";
     inline constexpr const char* vuMeterPeakReleaseMs  = "vuMeterPeakReleaseMs";
     // v0.57: umbrales LED Peak/Clip del panel VU — SOLO visualizacion (sin
     // ganancia, limitacion ni modificacion del audio). Defaults de la
