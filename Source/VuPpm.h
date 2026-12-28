@@ -216,6 +216,8 @@ private:
     double outState2[4] { 0.0, 0.0, 0.0, 0.0 };
     double needleOut[4] { 0.0, 0.0, 0.0, 0.0 };
     double vuPeakDbfs[4] { 0.0, 0.0, 0.0, 0.0 }; // v0.66: pico (numero derecho, dBFS)
+    double peakHoldCnt[4] { 0.0, 0.0, 0.0, 0.0 }; // v0.67: retencion del pico antes de decaer
+    double peakHoldSamples = 96000.0; // v0.67: 2 s (se recalcula en prepare)
     float  valueReleaseMs = 0.0f;
     float  valueReleaseCoef = 0.0f;
     float  outPole1AtkMs = 0.0f, outPole1RelMs = 0.0f, outPole2Ms = 0.0f;

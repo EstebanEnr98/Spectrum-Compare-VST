@@ -16,6 +16,7 @@ void VuPpm::prepare (double sampleRate)
     ballCoefRel = (float) std::exp (-1.0 / (((double) idealFallMs / 1000.0 / 9.2103) * sr));
     setPeakReleaseMs (peakReleaseMs); // v0.56: coeficiente con el SR actual
     setValueReleaseMs (valueReleaseMs); // v0.63: coeficiente con el SR actual
+    peakHoldSamples = 2.0 * sr; // v0.67: retencion del pico de 2 s (clavado en rafagas, como VUMT)
     // v0.62: ventana del detector medido y coeficientes de salida (SR actual)
     detWinN = std::max (1, (int) std::round (detWinMs / 1000.0 * sr));
     winRing.assign ((size_t) 4 * (size_t) detWinN, 0.0);
@@ -45,6 +46,7 @@ void VuPpm::reset()
         outState2[k] = 0.0;   // v0.62
         needleOut[k] = 0.0;   // v0.62
         vuPeakDbfs[k] = 0.0;     // v0.66
+        peakHoldCnt[k] = 0.0;    // v0.67
     }
     winIdx = 0; // v0.62
     std::fill (winRing.begin(), winRing.end(), 0.0); // v0.62
@@ -175,15 +177,25 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
 
             // v0.66: el numero derecho es el PICO de la senal en dBFS
             // (como VUMT: -15.0 en rafagas de 100 y 20 ms, cresta en
-            // ruido). Ataque instantaneo a la muestra; caida
-            // exponencial con la constante vuMeterValueReleaseMs.
-            // No es un valor VU: sin vuOffset. Aguja/retenido intactos.
+            // ruido). Ataque instantaneo a la muestra. v0.67: queda
+            // RETENIDO 2 s en el pico (clavado en rafagas, como VUMT)
+            // y recien entonces decae exponencialmente con la
+            // constante vuMeterValueReleaseMs. Sin vuOffset.
             {
                 const double pa = std::fabs (double (s[k]));
                 if (pa >= vuPeakDbfs[k])
+                {
                     vuPeakDbfs[k] = pa;
+                    peakHoldCnt[k] = peakHoldSamples;
+                }
+                else if (peakHoldCnt[k] > 0.0)
+                {
+                    peakHoldCnt[k] -= 1.0;
+                }
                 else
+                {
                     vuPeakDbfs[k] *= double (valueReleaseCoef);
+                }
             }
 
             if (bal > vuPeakLin[k])
