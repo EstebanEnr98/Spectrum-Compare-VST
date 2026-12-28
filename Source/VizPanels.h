@@ -986,23 +986,26 @@ private:
                         juce::Justification::centred, false);
         }
 
-        // v0.62/v0.63: lecturas digitales: valor actual a la IZQUIERDA
-        // (rojo si supera 0.000 VU; con release de display propio, no
-        // toca la aguja) y maximo retenido a la derecha en naranja.
-        // Nada centrado: la aguja/pivote no tapa ningun numero.
-        const juce::String txt = textDb <= -99.0f ? juce::String ("--")
-                                                  : juce::String (textDb, 1) + " " + juce::String (unit);
-        g.setColour (textDb > 0.0f ? red : ink); // v0.63: rojo segun el valor mostrado
-        g.setFont (juce::Font (15.0f).boldened());
-        g.drawText (txt, juce::Rectangle<float> (r.getX() + 8.0f, r.getBottom() - 23.0f, 98.0f, 17.0f),
-                    juce::Justification::centredLeft, false);
-
+        // v0.64: lecturas digitales como VUMT: RETENIDO (maximo con
+        // Display hold; queda clavado en loops) a la IZQUIERDA y valor
+        // ACTUAL a la derecha (con release de display v0.63). Cada
+        // numero se pone rojo si SU valor supera 0.000 VU. Nada
+        // centrado: la aguja/pivote no tapa ningun numero.
         if (showHold)
         {
-            const juce::String htxt = dispDb <= -99.0f ? juce::String ("--") : juce::String (dispDb, 1);
-            g.setColour (holdCol);
+            const juce::String htxt = dispDb <= -99.0f ? juce::String ("--")
+                                                       : juce::String (dispDb, 1) + " " + juce::String (unit);
+            g.setColour (dispDb > 0.0f ? red : ink);
+            g.setFont (juce::Font (15.0f).boldened());
+            g.drawText (htxt, juce::Rectangle<float> (r.getX() + 8.0f, r.getBottom() - 23.0f, 98.0f, 17.0f),
+                        juce::Justification::centredLeft, false);
+        }
+
+        {
+            const juce::String txt = textDb <= -99.0f ? juce::String ("--") : juce::String (textDb, 1);
+            g.setColour (textDb > 0.0f ? red : ink);
             g.setFont (juce::Font (13.0f).boldened());
-            g.drawText (htxt, juce::Rectangle<float> (r.getRight() - 80.0f, r.getBottom() - 23.0f, 72.0f, 17.0f),
+            g.drawText (txt, juce::Rectangle<float> (r.getRight() - 80.0f, r.getBottom() - 23.0f, 72.0f, 17.0f),
                         juce::Justification::centredRight, false);
         }
     }

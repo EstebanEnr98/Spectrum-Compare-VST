@@ -122,10 +122,10 @@ public:
     // fijas identificadas en cadena contra VUMT con vu-tests/ (seno,
     // ruido y rafagas de seno de 100/20 ms): detector P-norm con ventana
     // rectangular de 5 ms en |x|^p + resorte asimetrico rapido (wn~36/45,
-    // zeta~0.50/0.21) + dos polos de salida (36/58 ms asimetrico y
-    // 19 ms). Reproduce lo medido: ruido retenido +2.17 (VUMT +2.1),
-    // rafaga 100 ms -1.18 (VUMT -1.0), rafaga 20 ms -14.04 (VUMT -14.0),
-    // escalon t99 ~286 ms y caida ~319 ms. RISE/FALLBACK/OVERSHOOT no
+    // zeta~0.50/0.18) + dos polos de salida (36/59 ms asimetrico y
+    // 18 ms). Reproduce lo medido: ruido retenido +2.17 (VUMT +2.1),
+    // rafaga 100 ms -1.10 (VUMT -1.0), rafaga 20 ms -13.97 (VUMT -14.0),
+    // escalon t99 ~286 ms y caida ~321 ms. RISE/FALLBACK/OVERSHOOT no
     // aplican en este modo. No es la formula interna de VUMT (no
     // publica): es una identificacion aproximada sobre esas senales.
     // Aproximaciones documentadas: la formula interna exacta de VUMT no
