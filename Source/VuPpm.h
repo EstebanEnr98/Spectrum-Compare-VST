@@ -28,6 +28,12 @@
 // v0.50: ataque 3.8 Hz/zeta .35, caida 2.2 Hz/zeta .60 (simulado: ~+0.6 dB
 // mas de maximo que v0.49 en transitorios, en linea con el resto de
 // desvio de maximos retenidos visto en cadena, ~1.1-1.7 dB).
+// v0.51: balistica segun los defaults publicados de VUMT 2 (RISE 300 ms,
+// FALLBACK 300 ms, OVERSHOOT 1 %): resorte simetrico wn=16.14 rad/s,
+// zeta=0.8263 (1 % de overshoot de tension, 99 % a los ~300 ms). Esto
+// iguala el TIEMPO DE RESPUESTA con la referencia; el valor final en
+// musica tambien depende del detector previo (ventana/cascada de la
+// referencia, no publicos), para lo cual el panel suma trims por canal.
 class VuPpm
 {
 public:
@@ -65,10 +71,14 @@ private:
     // asimetrica: ataque rapido/doble-pico, caida lenta.
     double needlePos[4] { 0.0, 0.0, 0.0, 0.0 };
     double needleVel[4] { 0.0, 0.0, 0.0, 0.0 };
-    static constexpr double vuOmegaAtk = 23.87610399507741;  // 2*pi*3.8 rad/s (v0.50)
-    static constexpr double vuZetaAtk  = 0.35;
-    static constexpr double vuOmegaRel = 13.823007675149641; // 2*pi*2.2 rad/s
-    static constexpr double vuZetaRel  = 0.60;
+    // v0.51: defaults VUMT 2 publicados (RISE 300 ms, FALLBACK 300 ms,
+    // OVERSHOOT 1 %): zeta de overshoot 1 % = ln(100)/sqrt(pi^2+ln(100)^2)
+    // = 0.8263; wn para asentamiento al 99 % en 300 ms ~= 4/(zeta*0.300)
+    // = 16.14 rad/s (2.57 Hz), simetrico ataque/caida.
+    static constexpr double vuOmegaAtk = 16.136;
+    static constexpr double vuZetaAtk  = 0.8263;
+    static constexpr double vuOmegaRel = 16.136;
+    static constexpr double vuZetaRel  = 0.8263;
 
     float vuCoef = 0.0f;     // polo del detector de potencia (v0.48: tau ~10 ms)
     float ppmAttack = 0.0f, ppmRelease = 0.0f;

@@ -423,7 +423,11 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         const auto v = vuPpm.getResult();
         const float vals[8] = { v.vuL, v.vuR, v.vuM, v.vuS, v.ppmL, v.ppmR, v.ppmM, v.ppmS };
         for (int k = 0; k < 8; ++k)
-            vizVu[k].store (vals[k], std::memory_order_relaxed);
+        {
+            // v0.51: trim por canal (sin tocar el piso de silencio)
+            const float tr = vizVuTrim[k % 4].load (std::memory_order_relaxed);
+            vizVu[k].store (vals[k] <= -99.0f ? vals[k] : vals[k] + tr, std::memory_order_relaxed);
+        }
 
         // v0.45: RMS de ventana movil sobre L/R/M/S independientes.
         // Punto de medicion: la MISMA entrada pre-DSP que VU/PPM (este bloque
@@ -448,10 +452,15 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             const float rmsRefDb = param (ParamIDs::vuMeterRmsCalibration); // dBFS RMS que lee 0
             for (int k = 0; k < 4; ++k)
             {
-                const float db = rmsLin[k] > 1.0e-12f
-                                   ? float (20.0 * std::log10 (double (rmsLin[k]))) - rmsRefDb
-                                   : -100.0f;
-                vizVuRms[k].store (std::max (-100.0f, db), std::memory_order_relaxed);
+                float db = rmsLin[k] > 1.0e-12f
+                               ? float (20.0 * std::log10 (double (rmsLin[k]))) - rmsRefDb
+                               : -100.0f;
+                db = std::max (-100.0f, db);
+
+                if (db > -99.0f)
+                    db += vizVuTrim[k].load (std::memory_order_relaxed); // v0.51
+
+                vizVuRms[k].store (db, std::memory_order_relaxed);
             }
         }
     }

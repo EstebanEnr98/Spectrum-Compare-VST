@@ -475,6 +475,10 @@ public:
     // (dBFS RMS menos la referencia RMS: con -18 dBFS de referencia, un RMS de
     // -18 dBFS lee 0). -100 = silencio/piso, igual que vizVu.
     std::atomic<float> vizVuRms[4] { { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f } };
+    // v0.51: trims de medidor por canal L/R/M/S en dB (solo lectura del panel
+    // VU; no alteran el audio). El editor escribe; el audio suma al publicar.
+    std::atomic<float> vizVuTrim[4] { { 0.0f }, { 0.0f }, { 0.0f }, { 0.0f } };
+    std::atomic<bool>  vizVuLink { false }; // LINK: L<->R y M<->S se ajustan juntos
     // Espectrograma (v0.44): el audio solo copia muestras a esta FIFO, sin lock.
     // El hilo de UI (drainSpectrogram) las procesa y dibuja. Asi no se pierde audio.
     static constexpr int specFifoSize = 1 << 17;

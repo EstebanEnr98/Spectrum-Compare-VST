@@ -542,6 +542,15 @@ public:
     {
         if (e.y < 34)
         {
+            // v0.51: LINK (L<->R y M<->S juntos) como el de VUMT
+            if (e.x >= 172 && e.x < 222)
+            {
+                proc.vizVuLink.store (! proc.vizVuLink.load (std::memory_order_relaxed),
+                                      std::memory_order_relaxed);
+                repaint();
+                return;
+            }
+
             int mode = -1;
             if (e.x >= 8 && e.x < 58)        mode = 0; // VU
             else if (e.x >= 62 && e.x < 112)  mode = 1; // PPM
@@ -557,6 +566,55 @@ public:
 
                 repaint();
             }
+
+            return;
+        }
+
+        // v0.51: arrastre vertical sobre un gauge = trim de ese canal
+        const int k = gaugeAt (e.position);
+
+        if (k >= 0)
+        {
+            dragChannel = k;
+            dragStartY = e.y;
+            dragStartTrim = getTrim (k);
+        }
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (dragChannel >= 0)
+        {
+            adjustTrimTo (dragChannel, dragStartTrim + float (dragStartY - e.y) * 0.08f);
+            repaint();
+        }
+    }
+
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        dragChannel = -1;
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        const int k = gaugeAt (e.position);
+
+        if (k >= 0) // doble clic: trim a 0 (con LINK, el par)
+        {
+            adjustTrimTo (k, 0.0f);
+            repaint();
+        }
+    }
+
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+    {
+        const int k = gaugeAt (e.position);
+
+        if (k >= 0)
+        {
+            const float step = (e.mods.isShiftDown() ? 0.1f : 0.5f) * (wheel.deltaY >= 0.0f ? 1.0f : -1.0f);
+            adjustTrimTo (k, getTrim (k) + step);
+            repaint();
         }
     }
 
@@ -580,29 +638,34 @@ public:
             g.drawText (chipNames[c], chips[c], juce::Justification::centred, false);
         }
 
+        // Chip LINK (v0.51): ajusta L+R y M+S en par
+        {
+            const bool link = proc.vizVuLink.load (std::memory_order_relaxed);
+            const juce::Rectangle<float> chipLink (172.0f, 6.0f, 50.0f, 22.0f);
+            g.setColour (link ? juce::Colour (0xff4b3b1f) : juce::Colour (0xff222222));
+            g.fillRoundedRectangle (chipLink, 4.0f);
+            g.setColour (link ? VizUi::accent() : VizUi::dim());
+            g.drawText ("LINK", chipLink, juce::Justification::centred, false);
+        }
+
         // Leyenda de la aguja hold (naranja)
         g.setColour (juce::Colour (0xffffa61e));
-        g.drawLine (174.0f, 17.0f, 188.0f, 17.0f, 1.6f);
+        g.drawLine (228.0f, 17.0f, 242.0f, 17.0f, 1.6f);
         g.setColour (VizUi::dim());
         g.setFont (10.0f);
-        g.drawText ("hold", juce::Rectangle<float> (191.0f, 8.0f, 42.0f, 18.0f),
+        g.drawText ("hold", juce::Rectangle<float> (245.0f, 8.0f, 42.0f, 18.0f),
                     juce::Justification::centredLeft, false);
 
         g.setColour (VizUi::dim());
         g.drawText ("Reference -18 dBFS", juce::Rectangle<float> ((float) getWidth() - 170.0f, 8.0f, 160.0f, 18.0f),
                     juce::Justification::right, false);
 
-        const auto area = getLocalBounds().withTrimmedTop (40).reduced (14, 8);
-        const int cw = (area.getWidth() - 10) / 2, ch = (area.getHeight() - 10) / 2;
         const char* names[4] = { "L", "R", "M", "S" };
         for (int k = 0; k < 4; ++k)
         {
-            const int col = k % 2, row = k / 2;
-            const juce::Rectangle<float> cell ((float) (area.getX() + col * (cw + 10)), (float) (area.getY() + row * (ch + 10)),
-                                               (float) cw, (float) ch);
             const float value = valueAt (k);
-            drawGauge (g, cell, names[k], value, mode == 0 ? "VU" : "dB",
-                       holdInit[k] ? holdVal[k] : value, holdInit[k]);
+            drawGauge (g, gaugeCell (k), names[k], value, mode == 0 ? "VU" : "dB",
+                       holdInit[k] ? holdVal[k] : value, holdInit[k], getTrim (k));
         }
     }
 
@@ -612,6 +675,54 @@ private:
         const int mode = proc.vizVuMode.load (std::memory_order_relaxed);
         return mode == 2 ? proc.vizVuRms[k].load (std::memory_order_relaxed)
                          : proc.vizVu[(mode == 1 ? 4 : 0) + k].load();
+    }
+
+    // v0.51: layout compartido pintura/mouse de los 4 gauges
+    juce::Rectangle<float> gaugeCell (int k) const
+    {
+        const auto area = getLocalBounds().withTrimmedTop (40).reduced (14, 8);
+        const int cw = (area.getWidth() - 10) / 2, ch = (area.getHeight() - 10) / 2;
+        const int col = k % 2, row = k / 2;
+        return juce::Rectangle<float> ((float) (area.getX() + col * (cw + 10)),
+                                       (float) (area.getY() + row * (ch + 10)),
+                                       (float) cw, (float) ch);
+    }
+
+    int gaugeAt (juce::Point<float> p) const
+    {
+        for (int k = 0; k < 4; ++k)
+            if (gaugeCell (k).contains (p))
+                return k;
+
+        return -1;
+    }
+
+    float getTrim (int k) const
+    {
+        return proc.vizVuTrim[k].load (std::memory_order_relaxed);
+    }
+
+    // Aplica un trim (dB, clamp +-24). Con LINK: L<->R y M<->S en par.
+    void adjustTrimTo (int k, float newTrimDb)
+    {
+        newTrimDb = juce::jlimit (-24.0f, 24.0f, newTrimDb);
+
+        const bool link = proc.vizVuLink.load (std::memory_order_relaxed);
+
+        if (link && (k == 0 || k == 1))
+        {
+            proc.vizVuTrim[0].store (newTrimDb, std::memory_order_relaxed);
+            proc.vizVuTrim[1].store (newTrimDb, std::memory_order_relaxed);
+        }
+        else if (link)
+        {
+            proc.vizVuTrim[2].store (newTrimDb, std::memory_order_relaxed);
+            proc.vizVuTrim[3].store (newTrimDb, std::memory_order_relaxed);
+        }
+        else
+        {
+            proc.vizVuTrim[k].store (newTrimDb, std::memory_order_relaxed);
+        }
     }
 
     static float angleFor (float db)
@@ -630,7 +741,7 @@ private:
     // arco, banda roja gruesa 0..+3, escala % interior, aguja principal
     // conica blanca y aguja hold naranja fina).
     static void drawGauge (juce::Graphics& g, juce::Rectangle<float> r, const char* name, float db, const char* unit,
-                           float holdDb, bool showHold)
+                           float holdDb, bool showHold, float trimDb)
     {
         const juce::Colour face (0xff171410);
         const juce::Colour ink  (0xffe9e1cf);
@@ -781,6 +892,17 @@ private:
         g.drawText (name, juce::Rectangle<float> (r.getCentreX() - 40.0f, py - R * 0.40f, 80.0f, 24.0f),
                     juce::Justification::centred, false);
 
+        // v0.51: trim del canal bajo el nombre (solo si != 0)
+        if (std::abs (trimDb) > 0.01f)
+        {
+            g.setColour (holdCol);
+            g.setFont (11.0f);
+            const juce::String tt = (trimDb >= 0.0f ? juce::String ("+") : juce::String ())
+                                  + juce::String (trimDb, 1) + " dB";
+            g.drawText (tt, juce::Rectangle<float> (r.getCentreX() - 40.0f, py - R * 0.40f + 23.0f, 80.0f, 14.0f),
+                        juce::Justification::centred, false);
+        }
+
         // Lecturas digitales en las esquinas inferiores (como VUMT): maximo
         // retenido a la izquierda en naranja, valor actual a la derecha en
         // blanco. Nada centrado: la aguja/pivote no tapa ningun numero.
@@ -805,6 +927,11 @@ private:
     float  holdVal[4] = { -100.0f, -100.0f, -100.0f, -100.0f };
     double holdAgeSec[4] = { 0.0, 0.0, 0.0, 0.0 };
     bool   holdInit[4] = { false, false, false, false };
+
+    // v0.51: arrastre de trim en curso (hilo de UI)
+    int   dragChannel = -1;
+    int   dragStartY = 0;
+    float dragStartTrim = 0.0f;
 };
 
 // ---------------------------------------------------------------------------
