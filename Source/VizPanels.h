@@ -637,8 +637,10 @@ private:
         g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, 1.0f);
 
         const float h = r.getHeight();
-        const float px = r.getCentreX(), py = r.getBottom() - h * 0.14f;
-        const float R = h * 0.70f;
+        const float px = r.getCentreX(), py = r.getBottom() - h * 0.15f;
+        // v0.48: la escala llena el gauge (radio limitado por alto, ancho y
+        // por el espacio de los numeros superiores) en vez de flotar chica.
+        const float R = juce::jmin (h * 0.74f, juce::jmin (r.getWidth() * 0.50f, 0.85f * h - 24.0f));
 
         // Arco principal blanco y banda roja gruesa (0 .. +3)
         juce::Path arc;
@@ -669,17 +671,25 @@ private:
             g.drawLine (px + (R - 5.0f) * s, py - (R - 5.0f) * c, px + R * s, py - R * c, 1.1f);
         }
 
-        g.setFont (juce::Font (13.0f).boldened());
+        // v0.48: medias en la zona alta (-2.5 .. +2.5 cada 0.5 dB), como VUMT
+        for (int half = -5; half <= 5; ++half)
+        {
+            if (half % 2 == 0)
+                continue; // entero: ya salio como menor o mayor
+
+            const float a = angleFor (float (half) * 0.5f);
+            const float s = std::sin (a), c = std::cos (a);
+            g.drawLine (px + (R - 3.5f) * s, py - (R - 3.5f) * c, px + R * s, py - R * c, 1.1f);
+        }
+
+        // Ticks mayores hacia afuera. Los NUMEROS se dibujan al final, sobre
+        // las agujas, para que ninguna aguja los tape nunca (v0.48).
         for (float m : marks)
         {
             const float a = angleFor (m);
             const float s = std::sin (a), c = std::cos (a);
             g.setColour (m >= 0.0f ? red : ink);
-            g.drawLine (px + (R - 1.0f) * s, py - (R - 1.0f) * c, px + (R + 8.0f) * s, py - (R + 8.0f) * c, 1.6f);
-            const float lr = R + 16.0f;
-            g.drawText (juce::String ((int) m),
-                        juce::Rectangle<float> (px + lr * s - 16.0f, py - lr * c - 8.0f, 32.0f, 16.0f),
-                        juce::Justification::centred, false);
+            g.drawLine (px + (R - 1.0f) * s, py - (R - 1.0f) * c, px + (R + 6.0f) * s, py - (R + 6.0f) * c, 1.6f);
         }
 
         // Tope inferior doble en -20 (clasico de VU analogico)
@@ -687,7 +697,7 @@ private:
             const float a = angleFor (-20.0f) - 0.035f;
             const float s = std::sin (a), c = std::cos (a);
             g.setColour (ink);
-            g.drawLine (px + (R - 1.0f) * s, py - (R - 1.0f) * c, px + (R + 8.0f) * s, py - (R + 8.0f) * c, 1.6f);
+            g.drawLine (px + (R - 1.0f) * s, py - (R - 1.0f) * c, px + (R + 6.0f) * s, py - (R + 6.0f) * c, 1.6f);
         }
 
         // Escala de modulacion % interior (punto + numero chico, como en VUMT)
@@ -732,6 +742,19 @@ private:
         g.fillEllipse (px - 4.5f, py - 4.5f, 9.0f, 9.0f);
         g.setColour (face);
         g.fillEllipse (px - 2.0f, py - 2.0f, 4.0f, 4.0f);
+
+        // Numeros de escala ARRIBA de todo (las agujas nunca los tapan)
+        g.setFont (juce::Font (13.0f).boldened());
+        for (float m : marks)
+        {
+            const float a = angleFor (m);
+            const float s = std::sin (a), c = std::cos (a);
+            const float lr = R + 15.0f;
+            g.setColour (m >= 0.0f ? red : ink);
+            g.drawText (juce::String ((int) m),
+                        juce::Rectangle<float> (px + lr * s - 16.0f, py - lr * c - 8.0f, 32.0f, 16.0f),
+                        juce::Justification::centred, false);
+        }
 
         // Nombre del canal
         g.setColour (ink);

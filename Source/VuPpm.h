@@ -14,6 +14,11 @@
 // overshoot como una aguja real (parametros propios: wn=2*pi*2.2 Hz,
 // zeta=0.65, overshoot ~7 % de tension). No reproduce constantes medidas
 // de ningun plugin de referencia; es el modelo fisico generico de un VU.
+// v0.48: el detector de potencia baja a tau ~10 ms (solo promedia el
+// cuadrado para entregar tension RMS instantanea) y toda la balistica
+// queda en el resorte. Con detector lento + resorte (v0.47) habia doble
+// suavizado y los picos de musica quedaban ~1.4 dB por debajo de la
+// aguja de referencia en cadena; el regimen permanente no cambia.
 class VuPpm
 {
 public:
@@ -53,7 +58,7 @@ private:
     double vuOmega = 13.823007675149641; // 2*pi*2.2 rad/s
     static constexpr double vuZeta = 0.65;
 
-    float vuCoef = 0.0f;
+    float vuCoef = 0.0f;     // polo del detector de potencia (v0.48: tau ~10 ms)
     float ppmAttack = 0.0f, ppmRelease = 0.0f;
 
     Result result;

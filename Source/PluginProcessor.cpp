@@ -414,6 +414,10 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         vizCorr.store (phaseScope.getCorrelation(), std::memory_order_relaxed);
         pushPhaseInput (l, r != nullptr ? r : l, numSamples);
 
+        // v0.48: las calibraciones VU/PPM de Ajustes por fin alimentan al
+        // medidor del panel (antes eran parametros muertos).
+        vuPpm.setVUCalibration (param (ParamIDs::vuMeterVUCalibration));
+        vuPpm.setPPMCalibration (param (ParamIDs::vuMeterPPMCalibration));
         vuPpm.setMode (vizVuMode.load (std::memory_order_relaxed) == 1);
         vuPpm.process (l, r, numSamples);
         const auto v = vuPpm.getResult();

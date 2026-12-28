@@ -6,9 +6,12 @@ void VuPpm::prepare (double sampleRate)
 {
     sr = sampleRate > 0.0 ? sampleRate : 48000.0;
 
-    // VU (IEC 60268-17): subida al 99 % en 300 ms. Para un filtro de un polo,
-    // 99 % se alcanza en ln(100) constantes de tiempo -> tau = 0.300 / ln(100).
-    vuCoef = (float) std::exp (-1.0 / ((0.300 / std::log (100.0)) * sr));
+    // v0.48: detector de potencia RAPIDO (tau ~10 ms): solo promedia x^2
+    // para entregar la tension RMS instantanea al resorte de la aguja, que
+    // aporta la balistica completa (~300 ms). En v0.46 el propio detector
+    // era el de 300 ms (tau = 0.300/ln(100)) y en v0.47 quedo en serie con
+    // el resorte: doble suavizado, picos aplastados.
+    vuCoef = (float) std::exp (-1.0 / (0.010 * sr));
 
     // PPM: ~10 ms attack, ~1.5 s release (IEC/DIN-style quasi peak).
     ppmAttack  = (float) std::exp (-1.0 / (0.010 * sr));
