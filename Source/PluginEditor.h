@@ -426,6 +426,7 @@ public:
     std::function<void (int)> onLoadSlot;
     std::function<void (int)> onRemoveSlot;
     std::function<void()> onTogglePane;
+    std::function<void()> onOpenPane; // v0.84: abrir el panel si o si (menu contextual)
     std::function<void()> onRecommendBank; // v0.82
     std::function<void (int)> onAddSlotToBank; // v0.82
 

@@ -371,7 +371,11 @@ void ReferenceSlotBar::mouseDown (const juce::MouseEvent& e)
                                 if (! safe) return;
                                 if (chosen == 1 && safe->onLoadSlot) safe->onLoadSlot (index);
                                 else if (chosen == 2 && safe->onRemoveSlot) safe->onRemoveSlot (index);
-                                else if (chosen == 3 && safe->onSelectSlot) safe->onSelectSlot (index);
+                                else if (chosen == 3)
+                                {
+                                    if (safe->onSelectSlot) safe->onSelectSlot (index);
+                                    if (safe->onOpenPane) safe->onOpenPane (); // v0.84: este item abre si o si
+                                }
                                 else if (chosen == 4 && safe->onRecommendBank) safe->onRecommendBank();
                                 else if (chosen == 5 && safe->onAddSlotToBank) safe->onAddSlotToBank (index);
                             });
@@ -1201,6 +1205,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
 
     referenceSlots.onTogglePane = [this] { showReferencePane (! referencePaneOpen); };
     referenceSlots.onSelectSlot = [this] (int index) { activateReferenceSlot (index); };
+    referenceSlots.onOpenPane = [this] { showReferencePane (true); }; // v0.84
     referenceSlots.onLoadSlot = [this] (int index) { chooseReferenceFile (index); };
     referenceSlots.onRemoveSlot = [this] (int index)
     {
@@ -13977,7 +13982,9 @@ void SpectrumEditor::activateReferenceSlot (int index)
     refs.setSelectedId (index + 1, juce::dontSendNotification);
     referencePanel.refreshFromProcessor();
     referenceSlots.refresh();
-    showReferencePane (true);
+    // v0.84: al rotar entre referencias el panel NO se abre solo (si ya
+    // estaba abierto queda abierto con la nueva referencia). Solo abre
+    // al hacer click sobre la referencia que ya esta activa (arriba).
 }
 
 void SpectrumEditor::showAboutBox()
