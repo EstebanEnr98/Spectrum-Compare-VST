@@ -538,6 +538,7 @@ public:
     // v0.51: trims de medidor por canal L/R/M/S en dB (solo lectura del panel
     // VU; no alteran el audio). El editor escribe; el audio suma al publicar.
     std::atomic<float> vizVuTrim[4] { { 0.0f }, { 0.0f }, { 0.0f }, { 0.0f } };
+    std::atomic<bool>  vizVuLink { false }; // LINK: L<->R y M<->S se ajustan juntos
     // v0.53: hold de aguja calculado en el hilo de audio (pico intra-bloque,
     // retencion 5 s, caida con tau del medidor). Antes se capturaba en la UI
     // a 30 Hz y perdia picos entre frames. indices: 0-3 VU, 4-7 PPM.
