@@ -797,8 +797,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     lpFilterBtn.setClickingTogglesState (true);
     hpFilterBtn.setToggleState (processor.uiFlag (ParamIDs::monitorHpEnabled), juce::dontSendNotification);
     lpFilterBtn.setToggleState (processor.uiFlag (ParamIDs::monitorLpEnabled), juce::dontSendNotification);
-    hpFilterBtn.setTooltip (scUtf8 ("High-pass de escucha (afecta solo la salida). Arrastrar el nodo HP del grafico: horizontal = frecuencia, vertical = Q."));
-    lpFilterBtn.setTooltip (scUtf8 ("Low-pass de escucha (afecta solo la salida). Arrastrar el nodo LP del grafico: horizontal = frecuencia, vertical = Q."));
+    hpFilterBtn.setTooltip (scUtf8 ("High-pass de escucha (afecta solo la salida). Arrastrar el nodo HP del grafico: horizontal = frecuencia, vertical = Q. Doble clic en el nodo: escribir frecuencia y Q exactas."));
+    lpFilterBtn.setTooltip (scUtf8 ("Low-pass de escucha (afecta solo la salida). Arrastrar el nodo LP del grafico: horizontal = frecuencia, vertical = Q. Doble clic en el nodo: escribir frecuencia y Q exactas."));
     hpFilterBtn.onClick = [this]
     {
         processor.uiSetBool (ParamIDs::monitorHpEnabled, hpFilterBtn.getToggleState());
@@ -2960,10 +2960,14 @@ void SpectrumEditor::setLufsHistoryEnabled (bool shouldShow)
 }
 
 // v0.81: respuesta en dB de un biquad HP/LP generico con Q ajustable.
-float SpectrumEditor::monitorFilterResponseDb (bool isHighPass, float freq, float q) const
+// v0.82: BUG corregido — antes diseniaba el filtro en `freq` y lo evaluaba en
+// la misma `freq` (w = w0), asi que la curva dibujada era una recta plana en
+// el valor del corte en vez de la forma real del filtro. Ahora el diseno usa
+// cutoffFreq y la evaluacion usa analysisFreq, como corresponde.
+float SpectrumEditor::monitorFilterResponseDb (bool isHighPass, float cutoffFreq, float q, float analysisFreq) const
 {
     const float sr = processor.getSampleRate() > 0.0 ? float (processor.getSampleRate()) : 48000.0f;
-    const float w0 = 2.0f * 3.14159265358979323846f * freq / sr;
+    const float w0 = 2.0f * 3.14159265358979323846f * cutoffFreq / sr;
     const float cosw = std::cos (w0);
     const float alpha = std::sin (w0) / (2.0f * (q < 0.05f ? 0.05f : q));
     float b0, b1, b2;
@@ -2983,9 +2987,36 @@ float SpectrumEditor::monitorFilterResponseDb (bool isHighPass, float freq, floa
     }
     const float a1 = (-2.0f * cosw) / (1.0f + alpha);
     const float a2 = (1.0f - alpha) / (1.0f + alpha);
-    (void) b0; (void) b1; (void) b2; (void) a1; (void) a2;
-    // Magnitud al cuadrado via respuesta a w = 2*pi*f/sr.
-    const float w = w0;
+    // Magnitud al cuadrado evaluada en analysisFreq.
+    const float w = 2.0f * 3.14159265358979323846f * analysisFreq / sr;
+    const float cw = std::cos (w), sw = std::sin (w);
+    const float cw2 = std::cos (2.0f * w), sw2 = std::sin (2.0f * w);
+    const float nr = b0 + b1 * cw + b2 * cw2;
+    const float ni = -(b1 * sw + b2 * sw2);
+    const float dr = 1.0f + a1 * cw + a2 * cw2;
+    const float di = -(a1 * sw + a2 * sw2);
+    const float num = nr * nr + ni * ni;
+    const float den = dr * dr + di * di;
+    if (num <= 0.0f || den <= 0.0f)
+        return -240.0f;
+    return 10.0f * std::log10 (num / den);
+}
+
+// v0.82: respuesta en dB del band-pass RBJ (skirt constante) usado por la
+// audicion por banda; mismo calculo de magnitud, coeficientes de Biquad::bandPass.
+float SpectrumEditor::bandPassResponseDb (float fc, float q, float analysisFreq) const
+{
+    const float sr = processor.getSampleRate() > 0.0 ? float (processor.getSampleRate()) : 48000.0f;
+    const float w0 = 2.0f * 3.14159265358979323846f * fc / sr;
+    const float cosw = std::cos (w0);
+    const float alpha = std::sin (w0) / (2.0f * (q < 0.05f ? 0.05f : q));
+    const float a0v = 1.0f / (1.0f + alpha);
+    const float b0 = alpha * a0v;
+    const float b1 = 0.0f;
+    const float b2 = -alpha * a0v;
+    const float a1 = (-2.0f * cosw) * a0v;
+    const float a2 = (1.0f - alpha) * a0v;
+    const float w = 2.0f * 3.14159265358979323846f * analysisFreq / sr;
     const float cw = std::cos (w), sw = std::sin (w);
     const float cw2 = std::cos (2.0f * w), sw2 = std::sin (2.0f * w);
     const float nr = b0 + b1 * cw + b2 * cw2;
@@ -3006,7 +3037,7 @@ void SpectrumEditor::filterNodeScreenPos (bool isHighPass, float& px, float& py)
     const float q = isHighPass ? processor.uiFloat (ParamIDs::monitorHpQ)
                                : processor.uiFloat (ParamIDs::monitorLpQ);
     px = xForHz (f); // v0.81: xForHz/yForDb ya son coordenadas del editor
-    const float cutoffDb = monitorFilterResponseDb (isHighPass, f, q);
+    const float cutoffDb = monitorFilterResponseDb (isHighPass, f, q, f); // v0.82: evaluado en el propio corte
     py = yForDb (kFilterDrawOffsetDb + cutoffDb);
 }
 
@@ -3063,6 +3094,57 @@ void SpectrumEditor::updateFilterFromDrag (bool isHighPass, juce::Point<float> p
     repaint();
 }
 
+void SpectrumEditor::editMonitorFilterByTyping (bool isHighPass) // v0.82: doble clic en el nodo
+{
+    const float freq = isHighPass ? processor.uiFloat (ParamIDs::monitorHpFreq)
+                                  : processor.uiFloat (ParamIDs::monitorLpFreq);
+    const float q = isHighPass ? processor.uiFloat (ParamIDs::monitorHpQ)
+                               : processor.uiFloat (ParamIDs::monitorLpQ);
+
+    auto* dialog = new juce::AlertWindow (scUtf8 (isHighPass ? "Filtro HP de escucha" : "Filtro LP de escucha"),
+                                          scUtf8 ("Escriba la frecuencia (Hz) y la Q exactas. "
+                                                  "Q va de 0.3 a 8: 1.0 = suave, valores altos = pico marcado en el corte."),
+                                          juce::AlertWindow::QuestionIcon);
+    dialog->addTextEditor ("freq", juce::String (int (freq + 0.5f)), scUtf8 ("Frecuencia (Hz)"));
+    dialog->addTextEditor ("q", juce::String (q, 2), "Q");
+    dialog->addButton (scUtf8 ("Aplicar"), 1, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton (scUtf8 ("Cancelar"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    dialog->enterModalState (true,
+        juce::ModalCallbackFunction::create ([dialog, safe, isHighPass] (int result)
+        {
+            juce::String fTxt, qTxt;
+            if (result == 1)
+            {
+                fTxt = dialog->getTextEditorContents ("freq");
+                qTxt = dialog->getTextEditorContents ("q");
+            }
+            delete dialog;
+
+            if (! safe || result != 1)
+                return;
+
+            const float fVal = fTxt.getFloatValue();
+            const float qVal = qTxt.getFloatValue();
+            if (isHighPass)
+            {
+                if (fVal > 0.0f)
+                    safe->setFloatParam (ParamIDs::monitorHpFreq, juce::jlimit (10.0f, 2000.0f, fVal));
+                if (qVal > 0.0f)
+                    safe->setFloatParam (ParamIDs::monitorHpQ, juce::jlimit (0.3f, 8.0f, qVal));
+            }
+            else
+            {
+                if (fVal > 0.0f)
+                    safe->setFloatParam (ParamIDs::monitorLpFreq, juce::jlimit (100.0f, 20000.0f, fVal));
+                if (qVal > 0.0f)
+                    safe->setFloatParam (ParamIDs::monitorLpQ, juce::jlimit (0.3f, 8.0f, qVal));
+            }
+            safe->repaint();
+        }));
+}
+
 void SpectrumEditor::drawSpectrumSections (juce::Graphics& g)
 {
     static const char* labels[6] = { "ANALISIS", "MAPA", "ESCUCHA", "FILTROS (escucha)", "TONAL", "CANAL RAPIDO" };
@@ -3082,61 +3164,156 @@ void SpectrumEditor::drawSpectrumSections (juce::Graphics& g)
 
 void SpectrumEditor::drawMonitorFilterResponses (juce::Graphics& g)
 {
-    if (! graphView || ! modVisible[3] || graph.isEmpty())
+    // v0.82: curvas con forma de filtro real (relleno degradado bajo la curva
+    // tipo FabFilter + oscurecimiento de lo que queda fuera de la banda
+    // audible). Antes la respuesta dibujada era una recta (bug de evaluacion).
+    // Se dibuja tambien el band-pass de la audicion por banda cuando esta activa.
+    if (! graphView || graph.isEmpty())
         return;
-    auto drawOne = [&] (bool isHighPass)
+    const bool panelOn = modVisible[3];
+    const float left = float (graph.getX()), right = float (graph.getRight());
+    const float topY = float (graph.getY()), botY = float (graph.getBottom());
+
+    auto fmtFreq = [] (float f)
     {
-        if (! (isHighPass ? processor.uiFlag (ParamIDs::monitorHpEnabled)
-                          : processor.uiFlag (ParamIDs::monitorLpEnabled)))
-            return;
-        const float f0 = isHighPass ? processor.uiFloat (ParamIDs::monitorHpFreq)
-                                    : processor.uiFloat (ParamIDs::monitorLpFreq);
-        const float q = isHighPass ? processor.uiFloat (ParamIDs::monitorHpQ)
-                                   : processor.uiFloat (ParamIDs::monitorLpQ);
-        const float c = isHighPass ? 0xffffb84d : 0xff4dd2ff; // HP ambar / LP celeste
-        juce::Path path;
-        bool first = true;
-        for (int i = 0; i <= 96; ++i)
+        return f >= 1000.0f ? juce::String (f / 1000.0f, 2) + " kHz"
+                            : juce::String (int (f + 0.5f)) + " Hz";
+    };
+
+    auto drawShaped = [&] (auto&& dbAtHz, juce::Colour col, float nodeX, float nodeY,
+                           const juce::String& label)
+    {
+        struct Pt { float x, y, db; };
+        std::vector<Pt> pts;
+        pts.reserve (161);
+        juce::Path curve;
+        for (int i = 0; i <= 160; ++i)
         {
-            const float sx = float (graph.getX()) + float (graph.getWidth()) * float (i) / 96.0f;
+            const float sx = float (graph.getX()) + float (graph.getWidth()) * float (i) / 160.0f;
             const float hz = hzForX (sx);
-            const float db = juce::jlimit (-60.0f, 18.0f, monitorFilterResponseDb (isHighPass, hz, q));
-            const float x = sx; // v0.81: todo en coordenadas del editor (sin traslacion)
+            const float db = juce::jlimit (-60.0f, 18.0f, dbAtHz (hz));
             const float y = yForDb (kFilterDrawOffsetDb + db);
-            if (first) { path.startNewSubPath (x, y); first = false; }
-            else path.lineTo (x, y);
+            pts.push_back ({ sx, y, db });
+            if (i == 0)
+                curve.startNewSubPath (sx, y);
+            else
+                curve.lineTo (sx, y);
         }
-        g.setColour (juce::Colour (c).withAlpha (0.85f));
-        g.strokePath (path, juce::PathStrokeType (1.6f));
-        float nx, ny;
-        filterNodeScreenPos (isHighPass, nx, ny); // absolutas del editor
-        const juce::Colour nc (c);
+
+        g.saveState();
+        g.reduceClipRegion (graph.toType<int>());
+
+        // Relleno suave bajo toda la curva (degradado vertical del color).
+        juce::Path fill = curve;
+        fill.lineTo (right, botY);
+        fill.lineTo (left, botY);
+        fill.closeSubPath();
+        g.setGradientFill (juce::ColourGradient (col.withAlpha (0.30f), left, topY,
+                                                 col.withAlpha (0.03f), left, botY, false));
+        g.fillPath (fill);
+
+        // Feedback fuera de banda: oscurecer el area bajo la curva donde la
+        // respuesta cae mas de 0.5 dB (lo que el filtro deja inaudible).
+        juce::Path lobes;
+        bool inLobe = false;
+        float lobeStartX = 0.0f;
+        for (const auto& pt : pts)
+        {
+            if (pt.db < -0.5f)
+            {
+                if (! inLobe)
+                {
+                    lobes.startNewSubPath (pt.x, pt.y);
+                    lobeStartX = pt.x;
+                    inLobe = true;
+                }
+                else
+                {
+                    lobes.lineTo (pt.x, pt.y);
+                }
+            }
+            else if (inLobe)
+            {
+                lobes.lineTo (pt.x, botY);
+                lobes.lineTo (lobeStartX, botY);
+                lobes.closeSubPath();
+                inLobe = false;
+            }
+        }
+        if (inLobe)
+        {
+            lobes.lineTo (right, botY);
+            lobes.lineTo (lobeStartX, botY);
+            lobes.closeSubPath();
+        }
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0x000000).withAlpha (0.52f), left, topY,
+                                                 juce::Colour (0x000000).withAlpha (0.16f), left, botY, false));
+        g.fillPath (lobes);
+
+        g.setColour (col.withAlpha (0.95f));
+        g.strokePath (curve, juce::PathStrokeType (2.0f));
+        g.restoreState();
+
+        // Nodo (como en la captura de referencia: anillo + punto brillante).
         juce::Path ring;
-        ring.addEllipse (nx - 7.0f, ny - 7.0f, 14.0f, 14.0f);
-        g.setColour (nc.withAlpha (0.30f));
+        ring.addEllipse (nodeX - 7.0f, nodeY - 7.0f, 14.0f, 14.0f);
+        g.setColour (col.withAlpha (0.28f));
         g.fillPath (ring);
-        g.setColour (nc);
-        g.strokePath (ring, juce::PathStrokeType (1.4f));
+        g.setColour (col);
+        g.strokePath (ring, juce::PathStrokeType (1.6f));
         juce::Path dot;
-        dot.addEllipse (nx - 2.2f, ny - 2.2f, 4.4f, 4.4f);
-        g.setColour (nc.brighter (0.35f));
+        dot.addEllipse (nodeX - 3.0f, nodeY - 3.0f, 6.0f, 6.0f);
+        g.setColour (col.brighter (0.4f));
         g.fillPath (dot);
-        // Etiqueta del nodo: frecuencia + Q corrientes.
-        const juce::String label = (isHighPass ? juce::String ("HP ") : juce::String ("LP "))
-            + (f0 >= 1000.0f ? juce::String (f0 / 1000.0f, 2) + " kHz"
-                             : juce::String (int (f0 + 0.5f)) + " Hz")
-            + "  Q " + juce::String (q, 2);
+
+        // Etiqueta del nodo: tipo + frecuencia + Q corrientes.
         g.setFont (11.0f);
         const float tw = g.getCurrentFont().getStringWidth (label);
-        const float lx = juce::jlimit (float (graph.getX()) + 2.0f, float (graph.getRight()) - tw - 4.0f, nx - tw * 0.5f);
-        const float ly = juce::jlimit (float (graph.getY()) + 2.0f, float (graph.getBottom()) - 14.0f, ny - 22.0f);
+        const float lx = juce::jlimit (float (graph.getX()) + 2.0f, float (graph.getRight()) - tw - 4.0f, nodeX - tw * 0.5f);
+        const float ly = juce::jlimit (float (graph.getY()) + 2.0f, float (graph.getBottom()) - 14.0f, nodeY - 22.0f);
         g.setColour (juce::Colour (0xdd0d141b));
         g.fillRect (juce::Rectangle<float> (lx - 4.0f, ly - 1.0f, tw + 8.0f, 15.0f));
-        g.setColour (nc);
+        g.setColour (col);
         g.drawText (label, juce::Rectangle<float> (lx, ly, tw, 13.0f), juce::Justification::centredLeft);
     };
-    drawOne (true);
-    drawOne (false);
+
+    if (panelOn && processor.uiFlag (ParamIDs::monitorHpEnabled))
+    {
+        const float f0 = processor.uiFloat (ParamIDs::monitorHpFreq);
+        const float q = processor.uiFloat (ParamIDs::monitorHpQ);
+        float nx, ny;
+        filterNodeScreenPos (true, nx, ny);
+        drawShaped ([&] (float hz) { return monitorFilterResponseDb (true, f0, q, hz); },
+                    juce::Colour (0xffffb84d), nx, ny,
+                    "HP " + fmtFreq (f0) + "  Q " + juce::String (q, 2));
+    }
+
+    if (panelOn && processor.uiFlag (ParamIDs::monitorLpEnabled))
+    {
+        const float f0 = processor.uiFloat (ParamIDs::monitorLpFreq);
+        const float q = processor.uiFloat (ParamIDs::monitorLpQ);
+        float nx, ny;
+        filterNodeScreenPos (false, nx, ny);
+        drawShaped ([&] (float hz) { return monitorFilterResponseDb (false, f0, q, hz); },
+                    juce::Colour (0xff4dd2ff), nx, ny,
+                    "LP " + fmtFreq (f0) + "  Q " + juce::String (q, 2));
+    }
+
+    // v0.82: band-pass de la audicion por banda (dos secciones en cascada en
+    // el procesador -> respuesta doble en dB). fc/Q derivados de los bordes
+    // exactamente igual que en rebuildBandAuditionFilters().
+    if (bandAuditionActive())
+    {
+        const float lo = processor.bandAuditionLow();
+        const float hi = processor.bandAuditionHigh();
+        const float fc = std::sqrt (juce::jmax (1.0f, lo * hi));
+        const float q = juce::jlimit (0.20f, 8.0f, fc / juce::jmax (1.0f, hi - lo) * 0.7071f);
+        const float nx = xForHz (fc);
+        const float ny = yForDb (kFilterDrawOffsetDb + 2.0f * bandPassResponseDb (fc, q, fc));
+        drawShaped ([&] (float hz) { return 2.0f * bandPassResponseDb (fc, q, hz); },
+                    juce::Colour (0xffd67aff), nx, ny,
+                    "BP " + fmtFreq (fc) + "  Q " + juce::String (q, 2));
+    }
 }
 
 void SpectrumEditor::setTonalEnabled (bool shouldShow)
@@ -10677,6 +10854,16 @@ void SpectrumEditor::mouseDoubleClick (const juce::MouseEvent& e)
     // Double-clicking while the brush is on would otherwise create a bubble in
     // the middle of a drawing; the brush owns the plot until it is switched off.
     if (brushEnabled) return;
+
+    // v0.82: doble clic en el nodo HP/LP abre la edicion escrita (frecuencia + Q).
+    {
+        bool isHpDC = true;
+        if (hitFilterNode (e.getPosition().toFloat(), isHpDC))
+        {
+            editMonitorFilterByTyping (isHpDC);
+            return;
+        }
+    }
 
     // Double-click on an existing label edits its name and frequency span.
     if (const int hit = bubbleAt (e.position); hit >= 0)

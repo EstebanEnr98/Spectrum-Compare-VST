@@ -1041,11 +1041,13 @@ private:
     void setTonalEnabled (bool shouldShow);
     void setTonalOnly (bool shouldSolo); // v0.81
     // v0.81: respuesta HP/LP dibujada y arrastrable en el grafico.
-    float monitorFilterResponseDb (bool isHighPass, float freq, float q) const;
+    float monitorFilterResponseDb (bool isHighPass, float cutoffFreq, float q, float analysisFreq) const; // v0.82: firma corregida
     void filterNodeScreenPos (bool isHighPass, float& x, float& y) const;
     bool hitFilterNode (juce::Point<float> p, bool& isHighPass) const;
     void updateFilterFromDrag (bool isHighPass, juce::Point<float> p);
     void drawMonitorFilterResponses (juce::Graphics&);
+    float bandPassResponseDb (float fc, float q, float analysisFreq) const; // v0.82
+    void editMonitorFilterByTyping (bool isHighPass); // v0.82: doble clic en el nodo
     void drawSpectrumSections (juce::Graphics&); // v0.81
     void tonalCaptureAndPercentiles();
     void drawTonalBalance (juce::Graphics&);

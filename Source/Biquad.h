@@ -19,8 +19,8 @@ struct Biquad
     }
 
     // RBJ low-pass / high-pass used by the monitor filters and band
-    // audition helpers. v0.81: Q ajustable (default Butterworth 0.7071).
-    static Biquad lowPass (float fc, float sr, float q = 0.7071067811865476f) noexcept
+    // audition helpers. v0.82: Q ajustable (default 1.0; antes Butterworth 0.7071).
+    static Biquad lowPass (float fc, float sr, float q = 1.0f) noexcept
     {
         Biquad b;
         const float w0 = 2.0f * 3.14159265358979323846f * fc / sr;
@@ -35,7 +35,7 @@ struct Biquad
         return b;
     }
 
-    static Biquad highPass (float fc, float sr, float q = 0.7071067811865476f) noexcept
+    static Biquad highPass (float fc, float sr, float q = 1.0f) noexcept
     {
         Biquad b;
         const float w0 = 2.0f * 3.14159265358979323846f * fc / sr;

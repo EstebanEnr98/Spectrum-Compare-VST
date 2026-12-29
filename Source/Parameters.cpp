@@ -42,10 +42,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     // v0.78: monitor HP/LP (escucha).
     params.push_back (booleanSync (ParamIDs::monitorHpEnabled, false));
     params.push_back (floatSync   (ParamIDs::monitorHpFreq, 10.0f, 2000.0f, 30.0f, 1.0f)); // v0.81: rango amplio (arrastre en el grafico)
-    params.push_back (floatSync   (ParamIDs::monitorHpQ, 0.3f, 8.0f, 0.707f, 0.01f)); // v0.81
+    params.push_back (floatSync   (ParamIDs::monitorHpQ, 0.3f, 8.0f, 1.0f, 0.01f)); // v0.82: Q por defecto 1.0 (antes 0.707)
     params.push_back (booleanSync (ParamIDs::monitorLpEnabled, false));
     params.push_back (floatSync   (ParamIDs::monitorLpFreq, 100.0f, 20000.0f, 16000.0f, 10.0f)); // v0.81
-    params.push_back (floatSync   (ParamIDs::monitorLpQ, 0.3f, 8.0f, 0.707f, 0.01f)); // v0.81
+    params.push_back (floatSync   (ParamIDs::monitorLpQ, 0.3f, 8.0f, 1.0f, 0.01f)); // v0.82: Q por defecto 1.0 (antes 0.707)
     // v0.78: test del medidor VU (interno, sin audio).
     params.push_back (choiceSync  (ParamIDs::vuTestMode, { "Apagado", "Tono 1 kHz", "Rafagas 1 kHz (100 ms)", "Tono 50 Hz" }, 0));
 
