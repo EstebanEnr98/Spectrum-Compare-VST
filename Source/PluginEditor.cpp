@@ -216,21 +216,16 @@ void initBinState()
 namespace Colors
 {
     // Shared
-    const juce::Colour bg { 0xff1c2733 };
     const juce::Colour panelBg { 0xff2b2b2b };
-    const juce::Colour gridLines { 0xff3a3a3a };
     const juce::Colour textMain { 0xffd7e7df };
     const juce::Colour textDim { 0xff9bafbd };
-    const juce::Colour accent { 0xffe8a52e };
 
     // Logic mode (UltimateReference original - Logic spectrometer look)
     const juce::Colour logicBarGradTop { 0xff6da8d0 };
     const juce::Colour logicBarGradBot { 0xff6da8d0 };
     const juce::Colour logicBarEdge { 0xff6da8d0 };
-    const juce::Colour logicPeakLine { 0xffc0e5f7 };
     const juce::Colour logicHoldLine { 0xffd7edf8 };
     const juce::Colour logicOverlay { 0xffddb766 };
-    const juce::Colour logicBubble { 0x9958c9b4 };
     const juce::Colour logicPresetBar { 0x8851d8ae };
     const juce::Colour logicSepGradTop { 0xff156068 };
     const juce::Colour logicSepGradBot { 0xff153753 };
@@ -239,10 +234,8 @@ namespace Colors
     const juce::Colour trBarGradTop { 0xff00e8ff };
     const juce::Colour trBarGradBot { 0xff0069be };
     const juce::Colour trBarEdge { 0xff107783 };
-    const juce::Colour trPeakLine { 0xffc0e5f7 };
     const juce::Colour trHoldLine { 0xffd7edf8 };
     const juce::Colour trOverlay { 0xffffaa00 };
-    const juce::Colour trBubble { 0x9958c9b4 };
     const juce::Colour trPresetBar { 0x8851d8ae };
     const juce::Colour trSepGradTop { 0xff156068 };
     const juce::Colour trSepGradBot { 0xff153753 };
@@ -494,9 +487,6 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         modSplitters[i].onDrag = [this, idx] (int dy) { dragModuleBoundary (idx, dy); };
         modSplitters[i].onDragEnd = [this] { saveModSettings(); };
     }
-    darkMode = true;  // v0.43: el modo oscuro reemplaza al claro
-    vizTabBar.setDark (darkMode);
-    for (auto* c : vizPanelPtrs()) c->setDark (darkMode);
     restoreModSettings(); // v0.69: visibilidad/alturas de la ultima sesion (o migracion v0.68)
     applyModVisibility();
     setSize (1040, 780);
@@ -1525,7 +1515,7 @@ juce::Path SpectrumEditor::makeCurvePath (const float* db, int n,
 bool SpectrumEditor::shouldUseRta() const
 {
     const int id = detail.getSelectedId();
-    return rtaEnabled && id >= 3 && id <= 6;
+    return id >= 3 && id <= 6;
 }
 
 void SpectrumEditor::prepareRtaIfNeeded()
@@ -3286,16 +3276,16 @@ void SpectrumEditor::showGraphColourMenu()
 // Paint - Main rendering with Logic vs T-Racks aesthetics
 void SpectrumEditor::paintStaticSection (juce::Graphics& g)
 {
-    g.fillAll (darkMode ? VizUi::darkBg() : Colors::bg);
+    g.fillAll (VizUi::darkBg());
 
     // Top bar
     auto panel = graphView ? juce::Rectangle<int>() : getLocalBounds().removeFromBottom (255);
-    juce::ColourGradient grad (darkMode ? juce::Colour (0xff262626) : juce::Colour (0xff31465b), 0, float (panel.getY()),
-                               darkMode ? VizUi::darkBg() : juce::Colour (0xff283d50), 0, float (panel.getBottom()), false);
+    juce::ColourGradient grad (juce::Colour (0xff262626), 0, float (panel.getY()),
+                               VizUi::darkBg(), 0, float (panel.getBottom()), false);
     g.setGradientFill (grad);
     g.fillRect (panel);
 
-    g.setColour (darkMode ? VizUi::darkTop() : Colors::panelBg);
+    g.setColour (VizUi::darkTop());
     g.fillRect (0, 0, getWidth(), 44);
     g.setColour (juce::Colour (0xff425365));
     g.drawHorizontalLine (43, 0.0f, float (getWidth()));
@@ -3329,7 +3319,7 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
     if (modVisible[3]) // v0.75: sin modulo Espectro no se dibuja el mobiliario del grafico en la capa estatica (con el rect ficticio de alto 1 quedaban restos visibles en la franja superior)
     {
     // Graph background
-    g.setColour (darkMode ? VizUi::darkBg() : juce::Colour (0xff1f1e1e));
+    g.setColour (VizUi::darkBg());
     g.fillRect (graph.expanded (0, 1));
     g.setFont (12.0f);
 
@@ -3337,7 +3327,7 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
     for (float d = std::ceil (lo / 5) * 5; d <= topDb(); d += 5)
     {
         float y = yForDb (d);
-        g.setColour (darkMode ? (d == 0 ? VizUi::grid() : VizUi::gridSoft()) : (d == 0 ? juce::Colour (0xff4d4d4d) : juce::Colour (0xff3a3a3a)));
+        g.setColour (d == 0 ? VizUi::grid() : VizUi::gridSoft());
         g.drawHorizontalLine (int (y), graph.getX(), graph.getRight());
         g.setColour (juce::Colour (0xff8799a7));
         g.drawText (juce::String (int (d)), 5, int (y - 7), int (graph.getX() - 14), 14, juce::Justification::right);
@@ -3446,7 +3436,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
     // inferior en vista normal); el panel de la pestana cubre el area del grafico.
     if (! modVisible[3]) // v0.69: sin modulo Espectro no se dibuja el grafico
     {
-        g.fillAll (darkMode ? VizUi::darkBg() : Colors::bg);
+        g.fillAll (VizUi::darkBg());
         g.drawImage (staticLayer, 0, 0, getWidth(), 76, 0, 0, getWidth(), 76);
         if (! graphView)
             g.drawImage (staticLayer, 0, getHeight() - 255, getWidth(), 255, 0, getHeight() - 255, getWidth(), 255);
@@ -4725,7 +4715,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
 juce::uint64 SpectrumEditor::computeStaticLayerSig()
 {
     juce::uint64 sig = 14695981039346656037ull;   // FNV-1a offset basis
-    sig = (sig ^ (darkMode ? 1ull : 0ull)) * 1099511628211ull;             // v0.42
+    sig = (sig ^ 1ull) * 1099511628211ull;             // v0.42
     sig = (sig ^ (juce::uint64) (int) vizTab) * 1099511628211ull;          // v0.42
     auto mix = [&sig] (juce::uint64 v)
     {
@@ -9890,15 +9880,6 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
     return spectrumRect;
 }
 
-void SpectrumEditor::setDarkMode (bool d)
-{
-    juce::ignoreUnused (d);
-    darkMode = true;  // v0.43: solo oscuro
-    processor.setUiSetting ("vizDarkMode", true);
-    vizTabBar.setDark (d);
-    for (auto* c : vizPanelPtrs()) c->setDark (d);
-    repaint();
-}
 
 void SpectrumEditor::layoutVizArea()
 {

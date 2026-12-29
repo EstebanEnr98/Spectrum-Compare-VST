@@ -38,9 +38,6 @@ namespace
         if (id.containsIgnoreCase ("Mag") || id.containsIgnoreCase ("Calibration"))
             return juce::String (v, 1) + " dB";
 
-        if (id == ParamIDs::loudnessTarget)
-            return juce::String (v, 1) + " LUFS";
-
         if (id.containsIgnoreCase ("Attack") || id.containsIgnoreCase ("Release")
             || id.containsIgnoreCase ("PeakHold"))
             return juce::String (juce::roundToInt (v)) + " ms";
@@ -60,7 +57,6 @@ namespace
         else if (s.endsWithIgnoreCase ("Hz"))   { s = s.dropLastCharacters (2); }
         else if (s.endsWithIgnoreCase ("ms"))   { s = s.dropLastCharacters (2); }
         else if (s.endsWithIgnoreCase ("dB"))   { s = s.dropLastCharacters (2); }
-        else if (s.endsWithIgnoreCase ("LUFS")) { s = s.dropLastCharacters (4); }
         else if (s.endsWithIgnoreCase ("x"))    { s = s.dropLastCharacters (1); }
 
         return s.getDoubleValue() * mult;
@@ -70,20 +66,6 @@ namespace
     const Def kDefs[] =
     {
         // ---- Analyzer ----------------------------------------------------
-        { "Analyzer", ParamIDs::analyzerFFTSize,        "FFT size"        },
-        { "Analyzer", ParamIDs::analyzerFFTOverlap,     "FFT overlap"     },
-        { "Analyzer", ParamIDs::analyzerFFTWindow,      "FFT window"      },
-        { "Analyzer", ParamIDs::analyzerChannelMode,    "Channel mode"    },
-        { "Analyzer", ParamIDs::analyzerTimeMode,       "Time mode"       },
-        { "Analyzer", ParamIDs::analyzerStorePeak,      "Store peak"      },
-        { "Analyzer", ParamIDs::analyzerHold,           "Hold display"    },
-        { "Analyzer", ParamIDs::analyzerAveraging,      "Averaging"       },
-        { "Analyzer", ParamIDs::analyzerRelease,        "Release"         },
-        { "Analyzer", ParamIDs::analyzerNumBars,        "Number of bars"  },
-        { "Analyzer", ParamIDs::analyzerTilt,           "Tilt"            },
-        { "Analyzer", ParamIDs::analyzerShowCurve,      "Spectrum curve"  },
-        { "Analyzer", ParamIDs::analyzerFreqLow,        "Freq low"        },
-        { "Analyzer", ParamIDs::analyzerFreqHigh,       "Freq high"       },
         { "Analyzer", ParamIDs::analyzerMagLow,         "Range low"       },
         { "Analyzer", ParamIDs::analyzerMagHigh,        "Range high"      },
 
@@ -100,30 +82,19 @@ namespace
         { "RTA", ParamIDs::rtaFreqHigh,        "Freq high"      },
 
         // ---- Meters ------------------------------------------------------
-        { "Meters", ParamIDs::metersEnabled,  "Meters enabled" },
         { "Meters", ParamIDs::peakMeterScale, "Peak scale"     },
         { "Meters", ParamIDs::useTruePeak,    "Use true peak"  },
-        { "Meters", ParamIDs::drMeterIsMono,  "DR meter mono"  },
-        { "Meters", ParamIDs::monitoringMode, "Monitoring"     },
 
         // ---- Loudness ----------------------------------------------------
-        { "Loudness", ParamIDs::lufsMeterMode,     "LUFS meter"   },
-        { "Loudness", ParamIDs::lufsLabelMode,     "Label"        },
-        { "Loudness", ParamIDs::standardReference, "Standard"     },
-        { "Loudness", ParamIDs::targetEnabled,     "Target"       },
-        { "Loudness", ParamIDs::loudnessTarget,    "Target level" },
         { "Loudness", ParamIDs::loudnessUpdateBlocks, "Update rate"  },
-        { "Loudness", ParamIDs::lufsReset,         "Reset"        },
 
         // ---- Phase -------------------------------------------------------
-        { "Phase", ParamIDs::phaseScopeEnabled,       "Phase scope" },
         { "Phase", ParamIDs::phaseScopeDisplayMode,   "Display"     },
         { "Phase", ParamIDs::phaseScopeResolution,    "Resolution"  },
         { "Phase", ParamIDs::phaseScopePersistance,   "Persistence" },
         { "Phase", ParamIDs::phaseScopeNormalization, "Normalize"   },
 
         // ---- VU ----------------------------------------------------------
-        { "VU", ParamIDs::vuMetersEnabled,       "VU meters"      },
         { "VU", ParamIDs::vuMeterType,           "Meter type"     },
         { "VU", ParamIDs::vuMeterVuMode,         "VU mode"        },
         { "VU", ParamIDs::vuMeterRiseMs,         "Rise (ms)"      },
@@ -145,7 +116,6 @@ namespace
         { "VU", ParamIDs::vuMeterDisplayHoldInf, "Display hold inf" },
 
         // ---- Spectrogram -------------------------------------------------
-        { "Spectrogram", ParamIDs::spectrogramEnabled,     "Spectrogram"  },
         { "Spectrogram", ParamIDs::spectrogramFFTSize,     "FFT size"     },
         { "Spectrogram", ParamIDs::spectrogramFFTOverlap,  "FFT overlap"  },
         { "Spectrogram", ParamIDs::spectrogramFFTWindow,   "FFT window"   },
@@ -161,20 +131,6 @@ namespace
         using Entry = std::pair<juce::String, juce::String>;
         static const Entry entries[] =
         {
-            { ParamIDs::analyzerFFTSize, "Tamano de la ventana FFT del analizador. Mayor = mejor resolucion en graves pero respuesta mas lenta; menor = mas rapido y menos detalle abajo." },
-            { ParamIDs::analyzerFFTOverlap, "Solapamiento entre ventanas FFT consecutivas. Mayor solapamiento = curva mas suave y actualizada, a costa de mas CPU." },
-            { ParamIDs::analyzerFFTWindow, "Ventana matematica aplicada antes del FFT: cambia el balance entre resolucion en frecuencia y fuga espectral." },
-            { ParamIDs::analyzerChannelMode, "Canal que analiza el FFT principal (L, R, L+R, estereo o side, segun las opciones)." },
-            { ParamIDs::analyzerTimeMode, "Modo temporal del analizador: instantaneo, con caidas (release) o infinito (picos retenidos)." },
-            { ParamIDs::analyzerStorePeak, "Guarda el pico del analizador entre actualizaciones para una curva mas estable entre cuadros." },
-            { ParamIDs::analyzerHold, "Retencion de la marca de pico del analizador antes de que empiece a caer." },
-            { ParamIDs::analyzerAveraging, "Promediado temporal del espectro: mas promedio = curva mas estable y lenta; menos = mas viva." },
-            { ParamIDs::analyzerRelease, "Velocidad de caida del trazado del analizador despues de los picos." },
-            { ParamIDs::analyzerNumBars, "Cantidad de barras del modo normal del analizador (31, 63 o 127)." },
-            { ParamIDs::analyzerTilt, "Inclinacion visual del espectro del analizador en dB por octava (solo presentacion, no cambia el audio)." },
-            { ParamIDs::analyzerShowCurve, "Muestra u oculta la curva espectral principal del analizador." },
-            { ParamIDs::analyzerFreqLow, "Frecuencia minima del eje del analizador (borde izquierdo del grafico)." },
-            { ParamIDs::analyzerFreqHigh, "Frecuencia maxima del eje del analizador (borde derecho del grafico)." },
             { ParamIDs::analyzerMagLow, "Piso de la escala vertical del analizador en dB (nivel inferior visible)." },
             { ParamIDs::analyzerMagHigh, "Techo de la escala vertical del analizador en dB (nivel superior visible)." },
             { ParamIDs::rtaFiltersPerOct, "Resolucion del banco de filtros RTA: filtros por octava. Mas filtros = mas bandas y mas detalle por frecuencia." },
@@ -187,24 +143,13 @@ namespace
             { ParamIDs::rtaChannelMode, "Canal del RTA: suma L+R, solo L o solo R, segun las opciones." },
             { ParamIDs::rtaFreqLow, "Frecuencia minima (primera banda) del banco RTA." },
             { ParamIDs::rtaFreqHigh, "Frecuencia maxima (ultima banda) del banco RTA." },
-            { ParamIDs::metersEnabled, "Activa o desactiva los medidores de nivel del panel (pico y LUFS)." },
             { ParamIDs::peakMeterScale, "Escala y velocidad del medidor de pico (rapido o lento), segun las opciones." },
             { ParamIDs::useTruePeak, "Deteccion True Peak sobremuestreada: detecta picos entre muestras que el pico por muestra puede perder." },
-            { ParamIDs::drMeterIsMono, "El medidor DR se calcula en mono (L+R) en vez de por canal." },
-            { ParamIDs::monitoringMode, "Que senal miran los medidores (entrada, salida u otra), segun las opciones." },
-            { ParamIDs::lufsMeterMode, "Que lectura LUFS muestra el medidor (instantanea, short-term o integrada), segun las opciones." },
-            { ParamIDs::lufsLabelMode, "Texto que acompana al valor LUFS en el medidor, segun las opciones." },
-            { ParamIDs::standardReference, "Estandar de referencia LUFS para el objetivo (por ejemplo el de streaming), segun las opciones." },
-            { ParamIDs::targetEnabled, "Activa la linea de objetivo LUFS en la vista de historial." },
-            { ParamIDs::loudnessTarget, "Nivel objetivo en LUFS contra el que se comparan las lecturas y el match." },
             { ParamIDs::loudnessUpdateBlocks, "Cada cuantos bloques de audio se recalcula el LUFS: menor = mas preciso y mas CPU." },
-            { ParamIDs::lufsReset, "Reinicia la medicion LUFS integrada: la acumulacion vuelve a empezar desde cero." },
-            { ParamIDs::phaseScopeEnabled, "Activa el osciloscopio de fase XY que superpone L contra R." },
             { ParamIDs::phaseScopeDisplayMode, "Modo de dibujo del phase scope (puntos o lineas), segun las opciones." },
             { ParamIDs::phaseScopeResolution, "Resolucion del phase scope: cuantos puntos dibuja por cuadro." },
             { ParamIDs::phaseScopePersistance, "Persistencia del phase scope: cuanto tiempo quedan visibles las trazas anteriores." },
             { ParamIDs::phaseScopeNormalization, "Normaliza la amplitud del phase scope para aprovechar todo el rombo de pantalla." },
-            { ParamIDs::vuMetersEnabled, "Activa los medidores analogicos VU/PPM/RMS del panel VU." },
             { ParamIDs::vuMeterVUCalibration, "Calibracion del 0 VU en dBFS RMS sinusoidal (por defecto, 0 VU equivale a -18 dBFS)." },
             { ParamIDs::vuMeterPPMCalibration, "Calibracion del PPM en dBFS de pico: que nivel de pico marca el cero de la escala." },
             { ParamIDs::vuMeterRmsWindowMs, "Ventana movil del RMS (ms): promedia los cuadrados de las ultimas N muestras por canal (L/R/M/S independientes, en la entrada). 300 ms por defecto." },
@@ -227,7 +172,6 @@ namespace
             { ParamIDs::vuMeterHoldNeedleInf, "Con esta opcion activa, la aguja hold naranja nunca cae: queda retenida hasta reiniciar el hold (clic en un chip de modo o en el boton Hold). Por defecto apagado (captura: 5.0 s)." },
             { ParamIDs::vuMeterDisplayHoldS, "METER VALUES - DISPLAY HOLD (s): tiempo que el valor digital retenido (numero inferior izquierdo) se mantiene antes de caer hacia el actual. Independiente del hold de aguja. Por defecto 5.0 s (captura)." },
             { ParamIDs::vuMeterDisplayHoldInf, "Con esta opcion activa, el valor digital retenido nunca cae: queda hasta reiniciar el hold (clic en un chip de modo o en el boton Hold). Por defecto apagado (captura: 5.0 s)." },
-            { ParamIDs::spectrogramEnabled, "Activa la vista de espectrograma (frecuencia contra tiempo)." },
             { ParamIDs::spectrogramFFTSize, "Tamano de FFT del espectrograma: mayor = mejor resolucion en frecuencia y columnas mas anchas en tiempo." },
             { ParamIDs::spectrogramFFTOverlap, "Solapamiento de FFT del espectrograma: mas solapamiento = columnas mas finas en tiempo, a costa de mas CPU." },
             { ParamIDs::spectrogramFFTWindow, "Ventana matematica del FFT del espectrograma (resolucion contra fuga espectral)." },
@@ -294,10 +238,10 @@ namespace
         using Entry = std::pair<juce::String, juce::String>;
         static const Entry entries[] =
         {
-            { "Analyzer", "Ajustes del analizador FFT principal: ventana, canales, tiempos, rangos y escala." },
+            { "Analyzer", "Escala vertical del analizador (techo y piso en dB)." },
             { "RTA", "Ajustes del banco de filtros RTA: resolucion por octava, ataque/release, retencion y rango de bandas." },
             { "Meters", "Medidores de nivel: pico, True Peak y DR." },
-            { "Loudness", "Medicion LUFS: modos de lectura, objetivo y velocidad de actualizacion." },
+            { "Loudness", "Velocidad de actualizacion de la medicion LUFS." },
             { "Phase", "Osciloscopio de fase XY (L contra R)." },
             { "VU", "Medidores analogicos VU/PPM y su calibracion en dBFS." },
             { "Spectrogram", "Vista de espectrograma: frecuencia contra tiempo." },

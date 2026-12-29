@@ -9,8 +9,6 @@
 #include "../third_party/libebur128/ebur128.h"
 
 #include "Parameters.h"
-#include "FftAnalyzer.h"
-#include "RtaBank.h"
 
 #if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
  #include <xmmintrin.h>
@@ -37,7 +35,6 @@ private:
 #endif
 };
 #include "Spectrogram.h"
-#include "Loudness.h"
 #include "DynamicRange.h"
 #include "PhaseScope.h"
 #include "VuPpm.h"
@@ -263,8 +260,6 @@ public:
     // Loudness matching (Metric AB Match menu).
     void setLoudnessMatchMode (LoudnessMatchMode mode);
     LoudnessMatchMode loudnessMatchMode() const;
-    void setLoudnessTargetLufs (float lufs);
-    float loudnessTargetLufs() const;
     bool matchReferenceLevel (LoudnessMatchMode mode = LoudnessMatchMode::ToA);
     bool matchAllReferences (LoudnessMatchMode mode = LoudnessMatchMode::ToA);
     // Integrated LUFS of the active reference over its marked region. When the
@@ -430,11 +425,6 @@ public:
     int analysisQueueSamples() const noexcept { return fifo.getNumReady(); }
     unsigned long long analysisDroppedSamples() const noexcept { return analysisDropped.load(std::memory_order_relaxed); }
 
-    // v0.29: contadores acumulados de rebuild de config (regresion del
-    // ping-pong del snapshot fftChannel compartido; tests/config_rebuild.cpp).
-    std::atomic<int> configRebuildsAnalyzer{0};
-    std::atomic<int> configRebuildsRta{0};
-
     // UI settings persistence (ValueTree for non-APVTS settings)
     juce::ValueTree preset{"Preset"};          // Bubbles, custom presets
     juce::ValueTree uiSettings{"UiSettings"};  // Editor UI state
@@ -443,8 +433,6 @@ public:
     juce::var getUiSetting (const juce::Identifier&, const juce::var&) const;
 
     // Access to DSP objects for editor
-    FftAnalyzer& getAnalyzer() { return analyzer; }
-    RtaBank& getRta() { return rta; }
     Spectrogram& getSpectrogram() { return spectrogram; }
     // Lock del espectrograma: lo usan el hilo de consumo y el dibujo.
     std::mutex& getSpectrogramLock() { return specLock; }
@@ -467,11 +455,6 @@ public:
     int  popPhaseSamples (float* outL, float* outR, int maxN);
     // Hilo de UI: aplica la configuracion del espectrograma y procesa la FIFO.
     void drainSpectrogram();
-    Loudness& getLoudness() { return loudness; }
-    DynamicRange& getDynamicRange() { return dr; }
-    PhaseScope& getPhaseScope() { return phaseScope; }
-    VuPpm& getVuPpm() { return vuPpm; }
-    PeakMeter& getPeakMeter() { return peakMeter; }
 
     // ---- v0.42: visualizaciones (pestanas del editor) ----
     // El editor escribe vizTab/vizPpm; el audio publica los atomicos o, para
@@ -542,9 +525,7 @@ private:
     // ---- DSP Objects (MeteringClone architecture) ----
     juce::AudioProcessorValueTreeState apvts;
 
-    FftAnalyzer   analyzer;      // Shared FFT engine for both Logic and T-Racks modes
     Spectrogram   spectrogram;
-    Loudness      loudness;
     DynamicRange  dr;
     PhaseScope    phaseScope;
     VuPpm         vuPpm;
@@ -569,7 +550,6 @@ private:
     float lastRmsWindowMs = -1.0f;  // cache para no recalcular la ventana por bloque
     float lastRmsSmoothingMs = -1.0f;
     PeakMeter     peakMeter;
-    RtaBank       rta;
 
     // ---- Reference Track Handling (UltimateReference) ----
     std::atomic<unsigned long long> analysisDropped{0};
@@ -695,30 +675,12 @@ private:
     std::array<float, size * 8> fifoRawRefLeft{}, fifoRawRefRight{};
     std::array<unsigned char, size * 8> fifoMode{};
 
-    // Cached parameter snapshots to avoid unnecessary DSP reconfig
-    struct Snapshot
-    {
-        int  fftSize = -1, fftWindow = -1, fftOverlap = -1, fftChannel = -1, numBars = -1;
-        // v0.29: canal propio del RTA (fftChannel es exclusivo del
-        // analyzer; compartirlo causaba ping-pong de rebuilds por bloque).
-        int  rtaChannel = -1;
-        int  timeMode = -1, displayMode = -1;
-        float tilt = -1.0f;
-        float averaging = -1.0f, aRelease = -1.0f;
-        bool  storePeak = false, storePeakSet = false;
-        int  filtersPerOct = -1;
-        float attack = -1.0f, release = -1.0f, hold = -1.0f, overlap = -1.0f;
-        float freqLow = -1.0f, freqHigh = -1.0f;
-        float rtaTilt = -1.0f;
-    } snap;
 
     // Helper methods
     float param (const char* id) const;
     int   choice (const char* id) const;
     bool  flag (const char* id) const;
 
-    void syncConfigs (double sampleRate);
-    void syncAnalyzerConfig (double sampleRate, bool forceRebuild = false);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpectrumProcessor)
 };

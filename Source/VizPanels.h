@@ -19,10 +19,6 @@ namespace VizUi
     inline juce::Colour darkTop()      { return juce::Colour (0xff1f1e1e); }
     inline juce::Colour grid()         { return juce::Colour (0xff4d4d4d); }
     inline juce::Colour gridSoft()     { return juce::Colour (0xff484848); }
-    // Modo claro: colores actuales del grafico.
-    inline juce::Colour lightBg()      { return juce::Colour (0xff1f1e1e); }
-    inline juce::Colour lightGrid()    { return juce::Colour (0xff4d4d4d); }
-    inline juce::Colour lightGridSoft(){ return juce::Colour (0xff3a3a3a); }
     inline juce::Colour text()         { return juce::Colour (0xffc2ccd2); }
     inline juce::Colour dim()          { return juce::Colour (0xff8a959c); }
     inline juce::Colour accent()       { return juce::Colour (0xffeea63a); }
@@ -31,25 +27,21 @@ namespace VizUi
     inline juce::String fmt (float v)  { return v <= -99.0f ? juce::String ("--") : juce::String (v, 1); }
 }
 
-// Barra de pestanas + boton de modo oscuro (icono sol/luna).
+// Barra de pestanas de visualizacion (tema oscuro unico).
 class VizTabBar : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     static constexpr int kCount = 5;
-    static constexpr bool kShowDarkToggle = false;  // v0.43: solo modo oscuro
     std::function<void (VizTab)> onSelect;
-    std::function<void()> onDarkToggle;
 
     static juce::Rectangle<int> tabRect (int i)    { return { i * 34, 0, 32, 26 }; }
-    static juce::Rectangle<int> toggleRect()       { return { kCount * 34 + 10, 0, 32, 26 }; }
-    static int preferredWidth()                    { return kShowDarkToggle ? toggleRect().getRight() : kCount * 34 - 2; }
+    static int preferredWidth()                    { return kCount * 34 - 2; }
 
     void setShownState (const std::array<bool, 5>& s) { shown = s; repaint(); } // v0.69: multi-modulo
-    void setDark (bool d)       { dark = d; repaint(); }
 
     void paint (juce::Graphics& g) override
     {
-        const juce::Colour ink = dark ? juce::Colour (0xff9a9a9a) : juce::Colour (0xff9fb6c6);
+        const juce::Colour ink = juce::Colour (0xff9a9a9a);
         for (int i = 0; i < kCount; ++i)
         {
             const auto r = tabRect (i).toFloat();
@@ -64,34 +56,7 @@ public:
             drawIcon (g, i, r.reduced (6.0f), on ? VizUi::accent() : ink);
         }
 
-        if (! kShowDarkToggle) return;
-        const auto t = toggleRect().toFloat();
-        g.setColour (ink);
-        g.drawRoundedRectangle (t.reduced (0.5f), 5.0f, 1.0f);
-        const auto ic = t.reduced (7.0f);
-        if (dark)
-        {
-            // Modo oscuro activo -> el boton ofrece pasar a claro (sol).
-            g.drawEllipse (ic.reduced (3.0f), 1.2f);
-            for (int k = 0; k < 8; ++k)
-            {
-                const float a = juce::MathConstants<float>::twoPi * (float) k / 8.0f;
-                const auto c = ic.getCentre();
-                g.drawLine (c.x + 7.0f * std::cos (a), c.y + 7.0f * std::sin (a),
-                            c.x + 9.5f * std::cos (a), c.y + 9.5f * std::sin (a), 1.2f);
-            }
-        }
-        else
-        {
-            // Modo claro -> el boton ofrece pasar a oscuro (luna).
-            juce::Path moon;
-            moon.addCentredArc (ic.getCentreX(), ic.getCentreY(), ic.getWidth() * 0.5f, ic.getHeight() * 0.5f,
-                                0.0f, 0.6f, 5.7f, true);
-            moon.addCentredArc (ic.getCentreX() + 3.0f, ic.getCentreY() - 2.0f, ic.getWidth() * 0.42f,
-                                ic.getHeight() * 0.42f, 0.0f, 0.2f, 5.0f, true);
-            g.setColour (ink);
-            g.fillPath (moon);
-        }
+
     }
 
     void mouseMove (const juce::MouseEvent& e) override
@@ -107,13 +72,10 @@ public:
                 if (onSelect) onSelect ((VizTab) i);
                 return;
             }
-        if (kShowDarkToggle && toggleRect().contains (e.x, e.y) && onDarkToggle)
-            onDarkToggle();
     }
 
 private:
     std::array<bool, 5> shown { false, false, false, true, false }; // v0.69: modulos visibles
-    bool dark = false;
 
     juce::String tooltipFor (int x, int y) const
     {
@@ -121,7 +83,6 @@ private:
                                              "Spectrum Analyzer", "Spectrogram" };
         for (int i = 0; i < kCount; ++i)
             if (tabRect (i).contains (x, y)) return names[i];
-        if (toggleRect().contains (x, y)) return "Modo oscuro / claro";
         (void) y;
         return {};
     }
@@ -210,12 +171,11 @@ public:
     }
     ~VizPanelBase() override { stopTimer(); }
 
-    void setDark (bool d) { dark = d; repaint(); }
 
 protected:
-    juce::Colour bg() const       { return dark ? VizUi::darkBg() : VizUi::lightBg(); }
-    juce::Colour gridCol() const  { return dark ? VizUi::grid() : VizUi::lightGrid(); }
-    juce::Colour gridSoft() const { return dark ? VizUi::gridSoft() : VizUi::lightGridSoft(); }
+    juce::Colour bg() const       { return VizUi::darkBg(); }
+    juce::Colour gridCol() const  { return VizUi::grid(); }
+    juce::Colour gridSoft() const { return VizUi::gridSoft(); }
 
     void paintTitle (juce::Graphics& g) const
     {
@@ -227,7 +187,6 @@ protected:
 
     SpectrumProcessor& proc;
     juce::String title;
-    bool dark = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -326,7 +285,7 @@ public:
         for (int i = 0; i < 4; ++i)
         {
             const juce::Rectangle<float> box ((float) boxes.getCentreX() - 65.0f, y0 + (float) i * (boxH + gap), 130.0f, boxH);
-            g.setColour (dark ? juce::Colour (0xff2a2a2a) : juce::Colour (0xff2a2a2a));
+            g.setColour (juce::Colour (0xff2a2a2a));
             g.fillRoundedRectangle (box, 4.0f);
             g.setColour (VizUi::dim());
             g.setFont (10.0f);

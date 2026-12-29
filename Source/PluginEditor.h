@@ -884,8 +884,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
                        public juce::FileDragAndDropTarget
 {
 public:
-    static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.76";
+    static constexpr const char* kReleaseVersion = "0.77";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 182;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -1181,7 +1180,6 @@ public:
     std::array<double, 5> modHeights { 200.0, 200.0, 280.0, 360.0, 260.0 };
     double modScale = 1.0;
     int splitTop[4] { -1, -1, -1, -1 }, splitBot[4] { -1, -1, -1, -1 };
-    bool darkMode = false;
     VizTabBar vizTabBar;
     MeterPanel meterPanel { processor };
     PhasePanel phasePanel { processor };
@@ -1196,7 +1194,6 @@ public:
     void restoreModSettings();
     juce::Rectangle<float> layoutModules (juce::Rectangle<float> area);
     bool onlySpectrumModule() const { return modVisible[3] && ! (modVisible[0] || modVisible[1] || modVisible[2] || modVisible[4]); }
-    void setDarkMode (bool d);
     void layoutVizArea();
 
     // MeteringClone's recovered fractional-octave filter bank. This is the
@@ -1205,7 +1202,7 @@ public:
     RtaBank rtaLive, rtaReference;
 
     // RTA state
-    bool rtaEnabled = true, lastRtaPath = false;
+    bool lastRtaPath = false;
     int rtaConfigSignature = -1;
     double rtaConfiguredRate = 0.0;
 

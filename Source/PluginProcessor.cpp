@@ -154,15 +154,12 @@ SpectrumProcessor::~SpectrumProcessor()
 void SpectrumProcessor::releaseResources()
 {
     // Clean up any resources allocated in prepareToPlay
-    analyzer.reset();
     specClearPending.store (true);
-    loudness.reset();
     dr.reset();
     phaseScope.reset();
     vuPpm.reset();
     movingRms.reset();
     peakMeter.reset();
-    rta.reset();
 }
 
 //==============================================================================
@@ -316,9 +313,7 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     pendingPeakR.store (0);
 
     // Prepare all DSP objects
-    analyzer.prepare (currentSampleRate);
     specClearPending.store (true);
-    loudness.prepare (currentSampleRate);
     dr.prepare (currentSampleRate);
     phaseScope.prepare (currentSampleRate);
     vuPpm.prepare (currentSampleRate);
@@ -331,11 +326,7 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     lastRmsWindowMs = param (ParamIDs::vuMeterRmsWindowMs);
     lastRmsSmoothingMs = param (ParamIDs::vuMeterRmsSmoothingMs);
     peakMeter.prepare (currentSampleRate);
-    rta.prepare (currentSampleRate);
 
-    // Force full re-sync on first block
-    snap = Snapshot{};
-    syncConfigs (sampleRate.load());
 }
 
 bool SpectrumProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -359,7 +350,6 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     if (numSamples <= 0) return;
 
     ensureLatencyBuffers();
-    syncConfigs (sampleRate.load());
 
     const int numCh = buffer.getNumChannels();
     const float* l = numCh > 0 ? buffer.getReadPointer (0) : nullptr;
@@ -1935,8 +1925,6 @@ SpectrumProcessor::LoudnessMatchMode SpectrumProcessor::loudnessMatchMode() cons
 {
     return static_cast<LoudnessMatchMode> (loudnessMatchModeValue.load());
 }
-void SpectrumProcessor::setLoudnessTargetLufs (float lufs)        { loudnessTargetLufsValue.store (juce::jlimit (-40.0f, 0.0f, lufs)); }
-float SpectrumProcessor::loudnessTargetLufs() const               { return loudnessTargetLufsValue.load(); }
 
 void SpectrumProcessor::setReferenceSyncFromHost()
 {
@@ -3497,150 +3485,6 @@ bool SpectrumProcessor::flag (const char* id) const
     return param (id) > 0.5f;
 }
 
-//==============================================================================
-void SpectrumProcessor::syncConfigs (double sr)
-{
-    syncAnalyzerConfig (sr);
-
-    // ---- RTA Configuration ------------------------------------------------
-    const int   filtIdx     = choice (ParamIDs::rtaFiltersPerOct);
-    const int   rtaChanIdx  = choice (ParamIDs::rtaChannelMode);
-    const float attack      = param (ParamIDs::rtaAttackTime);
-    const float release     = param (ParamIDs::rtaReleaseTime);
-    const float holdMs      = param (ParamIDs::rtaPeakHoldTime);
-    const float overlap     = param (ParamIDs::rtaOverlapCoeff);
-    const float fLow        = param (ParamIDs::rtaFreqLow);
-    const float fHigh       = param (ParamIDs::rtaFreqHigh);
-    const int   rtaTiltIdx  = choice (ParamIDs::rtaTilt);
-
-    static const float tilts[] = { 0.0f, 3.0f, 4.5f, 6.0f, 9.0f };
-    const float tilt = tilts[juce::jlimit (0, 4, rtaTiltIdx)];
-
-    const bool rtaStructural = filtIdx != snap.filtersPerOct
-                            || overlap != snap.overlap
-                            || fLow != snap.freqLow
-                            || fHigh != snap.freqHigh
-                            || tilt != snap.rtaTilt
-                            || rtaChanIdx != snap.rtaChannel;
-
-    if (rtaStructural)
-    {
-        ++configRebuildsRta;
-        RtaBank::Config rc;
-        rc.sampleRate            = sr;
-        rc.filtersPerOct         = 3 << juce::jlimit (0, 2, filtIdx); // 3, 6, 12
-        rc.attackMs              = attack;
-        rc.releaseMs             = release;
-        rc.peakHoldMs            = holdMs;
-        rc.overlapCoeff          = overlap;
-        rc.freqLow               = fLow;
-        rc.freqHigh              = fHigh;
-        rc.tiltSlopeDbPerOct     = tilt;
-        rc.channelMode           = juce::jlimit (0, 3, rtaChanIdx);
-        rta.setConfig (rc);
-        rta.prepare (sr);
-
-        snap.filtersPerOct = filtIdx;
-        snap.overlap       = overlap;
-        snap.freqLow       = fLow;
-        snap.freqHigh      = fHigh;
-        snap.rtaTilt       = tilt;
-        snap.rtaChannel    = rtaChanIdx;
-    }
-    else if (attack != snap.attack || release != snap.release || holdMs != snap.hold)
-    {
-        rta.setBallistics (attack, release, holdMs);
-    }
-
-    snap.attack  = attack;
-    snap.release = release;
-    snap.hold    = holdMs;
-}
-
-void SpectrumProcessor::syncAnalyzerConfig (double sr, bool forceRebuild)
-{
-    const int   fftSizeIdx  = choice (ParamIDs::analyzerFFTSize);
-    const int   windowIdx   = choice (ParamIDs::analyzerFFTWindow);
-    const int   overlapIdx  = choice (ParamIDs::analyzerFFTOverlap);
-    const int   channelIdx  = choice (ParamIDs::analyzerChannelMode);
-    const int   barsIdx     = choice (ParamIDs::analyzerNumBars);
-    const int   timeMode    = choice (ParamIDs::analyzerTimeMode);
-    const int   displayMode = choice (ParamIDs::analyzerDisplayMode);
-    const float averaging   = param (ParamIDs::analyzerAveraging);
-    const float aRelease    = param (ParamIDs::analyzerRelease);
-    const bool  storePeak   = flag (ParamIDs::analyzerStorePeak);
-    const int   fftTiltIdx  = choice (ParamIDs::analyzerTilt);
-
-    static const float tilts[] = { 0.0f, 3.0f, 4.5f, 6.0f, 9.0f };
-    static const float attackMsForMode[] = { 60.0f, 20.0f, 5.0f };
-
-    const int fftSize = 1024 << juce::jlimit (0, 4, fftSizeIdx);
-    const float fftTilt = tilts[juce::jlimit (0, 4, fftTiltIdx)];
-
-    // ---- DIAGNOSTIC: Log actual config being used ----
-    DBG ("=== UltimateReference Analyzer Config ===");
-    DBG ("fftSizeIdx=" << fftSizeIdx << " (" << fftSize << ")");
-    DBG ("windowIdx=" << windowIdx << " overlapIdx=" << overlapIdx << " (" << (2 << juce::jlimit(0,3,overlapIdx)) << "x)");
-    DBG ("channelIdx=" << channelIdx << " barsIdx=" << barsIdx << " (" << (3 << juce::jlimit(0,2,barsIdx)) << "/oct)");
-    DBG ("timeMode=" << timeMode << " displayMode=" << displayMode);
-    DBG ("averaging=" << averaging << " aRelease=" << aRelease << " storePeak=" << storePeak);
-    DBG ("fftTiltIdx=" << fftTiltIdx << " tilt=" << fftTilt);
-    DBG ("fftSize=" << fftSize << " overlap=" << (2 << juce::jlimit(0,3,overlapIdx)));
-    DBG ("attackMs=" << attackMsForMode[juce::jlimit(0,2,timeMode)] << " releaseMs=" << juce::jmax(1.0f, aRelease));
-    DBG ("storePeak=" << storePeak << " averagingMs=" << juce::jmax(0.0f, averaging));
-    DBG ("===========================================");
-
-    const bool fftStructural = fftSize != snap.fftSize
-                            || windowIdx != snap.fftWindow
-                            || overlapIdx != snap.fftOverlap
-                            || channelIdx != snap.fftChannel
-                            || barsIdx != snap.numBars
-                            || fftTilt != snap.tilt
-                            || displayMode != snap.displayMode;
-
-    if (fftStructural || forceRebuild)
-    {
-        ++configRebuildsAnalyzer;
-        FftAnalyzer::Config c;
-        c.sampleRate  = sr;
-        c.fftSize     = fftSize;
-        c.windowType  = juce::jlimit (0, 4, windowIdx);
-        c.overlap     = 2 << juce::jlimit (0, 3, overlapIdx); // 2, 4, 8, 16
-        c.channelMode = juce::jlimit (0, 3, channelIdx);
-        c.numBars     = 3 << juce::jlimit (0, 2, barsIdx);    // 3, 6, 12
-        c.tiltSlope   = fftTilt;
-        c.releaseMs   = juce::jmax (1.0f, aRelease);
-        c.attackMs    = attackMsForMode[juce::jlimit (0, 2, timeMode)];
-        c.averagingMs = juce::jmax (0.0f, averaging);
-        c.storePeak   = storePeak;
-        analyzer.configure (c);
-
-
-        snap.fftSize    = fftSize;
-        snap.fftWindow  = windowIdx;
-        snap.fftOverlap = overlapIdx;
-        snap.fftChannel = channelIdx;
-        snap.numBars    = barsIdx;
-        snap.tilt       = fftTilt;
-        snap.displayMode = displayMode;
-    }
-    else if (timeMode != snap.timeMode
-          || averaging != snap.averaging
-          || aRelease != snap.aRelease
-          || storePeak != snap.storePeak)
-    {
-        // Live update: no rebuild, current spectrum stays on screen
-        analyzer.setEnvelope (attackMsForMode[juce::jlimit (0, 2, timeMode)],
-                              juce::jmax (1.0f, aRelease),
-                              juce::jmax (0.0f, averaging));
-        analyzer.setStorePeak (storePeak);
-
-        snap.timeMode  = timeMode;
-        snap.averaging = averaging;
-        snap.aRelease  = aRelease;
-        snap.storePeak = storePeak;
-    }
-}
 
 //==============================================================================
 // Espectrograma (v0.44)
