@@ -881,12 +881,29 @@ struct PresetBuilderSpec
 
 //==============================================================================
 // Main Editor (combines MeteringClone architecture + UltimateReference features)
+// v0.80: franja de sub-menu propia de un modulo (Medidor/Fase/Espectrograma),
+// ubicada justo debajo del rectangulo de ese modulo en la pila.
+class ModuleSubBar final : public juce::Component
+{
+public:
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat();
+        g.setColour (juce::Colour (0xff17191d));
+        g.fillRoundedRectangle (r, 4.0f);
+        g.setColour (juce::Colour (0xff34383f));
+        g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
+        g.setColour (juce::Colour (0xffe8a52e).withAlpha (0.55f));
+        g.fillRect (r.getX() + 6.0f, r.getY() + 1.0f, 26.0f, 2.0f);
+    }
+};
+
 class SpectrumEditor : public juce::AudioProcessorEditor,
                        private juce::Timer,
                        public juce::FileDragAndDropTarget
 {
 public:
-    static constexpr const char* kReleaseVersion = "0.79";
+    static constexpr const char* kReleaseVersion = "0.80";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 242; // v0.79: + fila EQ/Snap/M/S
     // Reffrey reference adaptation: compensate the display slope of the
@@ -1243,6 +1260,14 @@ public:
     PhasePanel phasePanel { processor };
     VuPanel vuPanel { processor };
     SpectrogramPanel spectroPanel { processor };
+    // v0.80: sub-menus visuales por modulo (debajo de su modulo en la pila).
+    ModuleSubBar meterSubBar, phaseSubBar, spectroSubBar;
+    WheelComboBox meterPreset;
+    juce::TextButton meterResetBtn{ "Reset LUFS" }, meterHistBtn{ "Hist. LUFS" };
+    juce::TextButton phaseModeBtn{ "Modo" }, phaseResetBtn{ "Reset fase" };
+    juce::TextButton spectroFftBtn{ "FFT" }, spectroWinBtn{ "Ventana" }, spectroChanBtn{ "Canal" };
+    juce::Rectangle<float> spectrumBarRect; // rect del sub-menu del Espectro (set por layoutModules)
+    int subPhaseModeIdx = -1, subSpectroFftIdx = -1, subSpectroWinIdx = -1, subSpectroChanIdx = -1;
     std::array<ModuleSplitter, 4> modSplitters;
     std::array<VizPanelBase*, 4> vizPanelPtrs();
     void applyModVisibility();
@@ -1251,6 +1276,11 @@ public:
     void saveModSettings();
     void restoreModSettings();
     juce::Rectangle<float> layoutModules (juce::Rectangle<float> area);
+    // v0.80: reservas de sub-menu por modulo dentro de la pila.
+    float submenuHeightFor (int modIdx) const;
+    float reservedSubmenuHeight() const;
+    void layoutSubBarButtons (int modIdx, juce::Rectangle<float> bar);
+    void syncSubBarLabels();
     bool onlySpectrumModule() const { return modVisible[3] && ! (modVisible[0] || modVisible[1] || modVisible[2] || modVisible[4]); }
     void layoutVizArea();
 

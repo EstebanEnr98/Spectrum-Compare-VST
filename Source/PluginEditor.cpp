@@ -492,6 +492,64 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     addAndMakeVisible (vizTabBar);
     for (auto* c : vizPanelPtrs()) addChildComponent (*c);
     vizTabBar.onSelect = [this] (VizTab t) { toggleModule (t); }; // v0.69: cada icono muestra/oculta su modulo
+
+    // v0.80: sub-menus visuales por modulo (franja bajo su modulo en la pila).
+    addAndMakeVisible (meterSubBar);
+    addAndMakeVisible (phaseSubBar);
+    addAndMakeVisible (spectroSubBar);
+    meterSubBar.addAndMakeVisible (meterPreset);
+    meterSubBar.addAndMakeVisible (meterHistBtn);
+    meterSubBar.addAndMakeVisible (meterResetBtn);
+    phaseSubBar.addAndMakeVisible (phaseModeBtn);
+    phaseSubBar.addAndMakeVisible (phaseResetBtn);
+    spectroSubBar.addAndMakeVisible (spectroFftBtn);
+    spectroSubBar.addAndMakeVisible (spectroWinBtn);
+    spectroSubBar.addAndMakeVisible (spectroChanBtn);
+
+    meterPreset.addItemList (juce::StringArray ("Personalizado", "EBU R128 (-23 LUFS)",
+                                                "ATSC A/85 (-24 LUFS)", "Streaming (-14 LUFS)",
+                                                "Podcast (-16 LUFS)"), 1);
+    meterPreset.setSelectedId (processor.uiChoice (ParamIDs::loudnessTargetPreset) + 1,
+                               juce::dontSendNotification);
+    meterPreset.setTooltip (scUtf8 ("Preset de entrega LUFS (aplica target y techo true-peak)"));
+    meterPreset.onChange = [this]
+    {
+        processor.getApvts().getParameterAsValue (ParamIDs::loudnessTargetPreset) = meterPreset.getSelectedId() - 1;
+    };
+    meterHistBtn.setClickingTogglesState (true);
+    meterHistBtn.setToggleState (lufsHistoryEnabled, juce::dontSendNotification);
+    meterHistBtn.setTooltip (scUtf8 ("Mostrar el historial LUFS de corto plazo sobre el grafico"));
+    meterHistBtn.onClick = [this] { setLufsHistoryEnabled (meterHistBtn.getToggleState()); };
+    meterResetBtn.setTooltip (scUtf8 ("Reiniciar la medicion LUFS completa"));
+    meterResetBtn.onClick = [this]
+    {
+        processor.resetLoudnessMeasurement();
+        status.setText (scUtf8 ("Medicion LUFS reiniciada"), juce::dontSendNotification);
+    };
+
+    auto cycleChoiceParam = [this] (const char* id, int count)
+    {
+        auto* par = dynamic_cast<juce::AudioParameterChoice*> (processor.getApvts().getParameter (id));
+        const int idx = par != nullptr ? par->getIndex() : 0;
+        const int next = count > 0 ? (idx + 1) % count : 0;
+        processor.getApvts().getParameterAsValue (id) = next;
+        return next;
+    };
+    phaseModeBtn.setTooltip (scUtf8 ("Modo del scope de fase (cicla: Lissajous / Polar / XY)"));
+    phaseModeBtn.onClick = [this, cycleChoiceParam] { cycleChoiceParam (ParamIDs::phaseScopeDisplayMode, 3); };
+    phaseResetBtn.setTooltip (scUtf8 ("Reiniciar el chequeo de fase/mono (correlacion, caida a mono, energia de lado)"));
+    phaseResetBtn.onClick = [this]
+    {
+        processor.requestPhaseStatsReset();
+        status.setText (scUtf8 ("Chequeo de fase reiniciado"), juce::dontSendNotification);
+    };
+    spectroFftBtn.setTooltip (scUtf8 ("Tamano FFT del espectrograma (cicla)"));
+    spectroFftBtn.onClick = [this, cycleChoiceParam] { cycleChoiceParam (ParamIDs::spectrogramFFTSize, 5); };
+    spectroWinBtn.setTooltip (scUtf8 ("Ventana del espectrograma (cicla)"));
+    spectroWinBtn.onClick = [this, cycleChoiceParam] { cycleChoiceParam (ParamIDs::spectrogramFFTWindow, 5); };
+    spectroChanBtn.setTooltip (scUtf8 ("Canal del espectrograma (cicla: L+R / L / R)"));
+    spectroChanBtn.onClick = [this, cycleChoiceParam] { cycleChoiceParam (ParamIDs::spectrogramChannelMode, 3); };
+    syncSubBarLabels();
     for (auto& sp : modSplitters)
         addAndMakeVisible (sp); // v0.69: divisores entre modulos, arriba de los paneles
     for (int i = 0; i < 4; ++i)
@@ -511,10 +569,11 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // Style combo boxes
     juce::ComboBox* comboBoxes[] = {&analyzerProfile, &mode, &hold, &refs, &genre, &element,
                                     &bands, &top, &range, &rate, &songs, &tilt, &anchor, &zoom, &detail, &channel, &axis, &graphHeight,
-                                    &plotStyle, &smoothing, &presetAdapt, &refOpacity, &hpFilter, &lpFilter};
+                                    &plotStyle, &smoothing, &presetAdapt, &refOpacity, &hpFilter, &lpFilter, &meterPreset};
     for (auto* c : comboBoxes)
     {
-        addAndMakeVisible (c);
+        if (c->getParentComponent() == nullptr) // v0.80: no reparentar hijos de sub-barras
+            addAndMakeVisible (c);
         c->setColour (juce::ComboBox::backgroundColourId, Colors::panelBg);
         c->setColour (juce::ComboBox::outlineColourId, juce::Colour (0xff475a6c));
         c->setColour (juce::ComboBox::textColourId, Colors::textMain);
@@ -528,11 +587,12 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                                &undoButton, &redoButton, &editButton, &graphMenuToggle,
                                &peakHoldButton,
                                &stereoButton, &monoButton, &sideButton, &audioMonoButton, &tonalButton,
-                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &freezeButton, &overlayButton, &deltaButton,
+                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &meterResetBtn, &meterHistBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &freezeButton, &overlayButton, &deltaButton,
                                &refEditor};
     for (auto* b : buttons)
     {
-        addAndMakeVisible (b);
+        if (b->getParentComponent() == nullptr) // v0.80: no reparentar hijos de sub-barras
+            addAndMakeVisible (b);
         b->setColour (juce::TextButton::buttonColourId, Colors::panelBg);
         b->setColour (juce::TextButton::textColourOffId, Colors::textMain);
     }
@@ -2556,7 +2616,7 @@ void SpectrumEditor::showSettingsMenu()
 //==============================================================================
 void SpectrumEditor::updateVisibility()
 {
-    const bool showGraphPanel = graphView && graphMenuExpanded;
+    const bool showGraphPanel = graphView && graphMenuExpanded && modVisible[3]; // v0.80: sub-menu junto a su modulo
 
     for (auto* c : {&analyzerProfile, &refs, &zoom})
         c->setVisible (!graphView);
@@ -2597,7 +2657,7 @@ void SpectrumEditor::updateVisibility()
     hold.setVisible (false); // v0.50: estado interno oculto; manda el boton Hold con rueda
     peakHoldButton.setVisible (!graphView || showGraphPanel);
     referenceSlots.setVisible (!graphView || showGraphPanel);
-    graphMenuToggle.setVisible (graphView);
+    graphMenuToggle.setVisible (graphView && modVisible[3]); // v0.80
     updateGraphMenuToggle();
 }
 
@@ -4427,15 +4487,17 @@ void SpectrumEditor::resized()
     if (graphView)
     {
         auto panelArea = all;
-        if (graphMenuExpanded)
-            panelArea.removeFromBottom (kGraphPanelHeight);
 
-        // v0.69: pila modular; el rect del Espectro vuelve de layoutModules
-        const auto areaFull = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (76).withTrimmedBottom (38);
+        // v0.69/v0.80: pila modular; el rect del Espectro y su sub-menu pegado
+        // debajo vuelven de layoutModules (la reserva se descuenta del area).
+        auto areaFull = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (76).withTrimmedBottom (38);
+        const float reservedGraph = reservedSubmenuHeight();
+        if (reservedGraph > 0.0f)
+            areaFull = areaFull.withHeight (juce::jmax (10.0f, areaFull.getHeight() - reservedGraph));
         graph = layoutModules (areaFull);
         if (modVisible[3])
         {
-            if (onlySpectrumModule()) // legado: % de altura cuando el Espectro es el unico modulo
+            if (onlySpectrumModule() && spectrumBarRect.isEmpty()) // legado: % de altura cuando el Espectro es el unico modulo
                 graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
             // The delta lane geometry is shared by the curve and zone-bar views.
             if (deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2))
@@ -4463,9 +4525,9 @@ void SpectrumEditor::resized()
         overlayButton.setBounds (int (graph.getX() + 101), int (graph.getBottom() - 36), 26, 26);
         deltaButton.setBounds (int (graph.getX() + 133), int (graph.getBottom() - 36), 26, 26);
  
-        if (graphMenuExpanded)
+        if (graphMenuExpanded && modVisible[3] && ! spectrumBarRect.isEmpty())
         {
-            auto panel = all.removeFromBottom (kGraphPanelHeight);
+            auto panel = spectrumBarRect.toType<int>(); // v0.80: pegado debajo del grafico
             auto arrowRow = panel.removeFromTop (18);
             graphMenuToggle.setBounds (arrowRow.getCentreX() - 11, arrowRow.getY(), 22, 18);
 
@@ -4534,7 +4596,10 @@ void SpectrumEditor::resized()
     auto bottom = all.removeFromBottom (255);
     referenceSlots.setBounds (all.removeFromBottom (32).reduced (25, 2));
     // v0.69: pila modular (igual que en graphView)
-    const auto areaFull = all.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (76).withTrimmedBottom (39);
+    auto areaFull = all.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (76).withTrimmedBottom (39);
+    const float reservedNormal = reservedSubmenuHeight(); // v0.80
+    if (reservedNormal > 0.0f)
+        areaFull = areaFull.withHeight (juce::jmax (10.0f, areaFull.getHeight() - reservedNormal));
     graph = layoutModules (areaFull);
     if (modVisible[3])
     {
@@ -7196,6 +7261,16 @@ void SpectrumEditor::timerCallback()
                 setFloatParam (ParamIDs::loudnessTruePeakCeiling, presetCeil[preset]);
             }
         }
+    }
+
+    // v0.80: sync de las sub-barras por modulo (etiquetas, historial, preset).
+    syncSubBarLabels();
+    if (meterHistBtn.getToggleState() != lufsHistoryEnabled)
+        meterHistBtn.setToggleState (lufsHistoryEnabled, juce::dontSendNotification);
+    {
+        const int presetIdx = processor.uiChoice (ParamIDs::loudnessTargetPreset);
+        if (meterPreset.getSelectedId() != presetIdx + 1)
+            meterPreset.setSelectedId (presetIdx + 1, juce::dontSendNotification);
     }
 
     // v0.78: el boton Mono (audio) sigue al flag compartido con el panel de referencia.
@@ -11452,10 +11527,101 @@ void SpectrumEditor::restoreModSettings()
         modVisible[3] = true;
 }
 
+// v0.80: sub-menus visuales por modulo. Cada modulo visible reserva una
+// franja justo debajo de su rectangulo en la pila: Medidor (preset LUFS +
+// historial + reset), Fase (modo + reset del chequeo) y Espectrograma
+// (FFT/ventana/canal). El Espectro reserva su panel clasico de controles
+// solo en graphView con el menu desplegado; el VU ya lleva sus chips
+// (VU/PPM/RMS/LINK/DWELL/FACTORY) dentro de su propio panel.
+float SpectrumEditor::submenuHeightFor (int modIdx) const
+{
+    if (modIdx < 0 || modIdx > 4 || ! modVisible[modIdx])
+        return 0.0f;
+    if (modIdx == 0 || modIdx == 1 || modIdx == 4)
+        return 26.0f;
+    if (modIdx == 3 && graphView && graphMenuExpanded)
+        return float (kGraphPanelHeight);
+    return 0.0f;
+}
+
+float SpectrumEditor::reservedSubmenuHeight() const
+{
+    float h = 0.0f;
+    for (int i = 0; i < 5; ++i)
+        h += submenuHeightFor (i);
+    return h;
+}
+
+void SpectrumEditor::layoutSubBarButtons (int modIdx, juce::Rectangle<float> bar)
+{
+    const int w = int (bar.getWidth());
+    auto put = [&] (juce::Component& c, int x, int width)
+    {
+        const int lx = juce::jlimit (0, w, x); // coords locales a la franja
+        c.setBounds (lx, 2, juce::jmax (0, juce::jmin (width, w - lx)), 22);
+    };
+    if (modIdx == 0)
+    {
+        put (meterPreset, 6, 215);
+        put (meterHistBtn, 227, 104);
+        put (meterResetBtn, 337, 116);
+    }
+    else if (modIdx == 1)
+    {
+        put (phaseModeBtn, 6, 185);
+        put (phaseResetBtn, 197, 120);
+    }
+    else if (modIdx == 4)
+    {
+        put (spectroFftBtn, 6, 150);
+        put (spectroWinBtn, 162, 185);
+        put (spectroChanBtn, 353, 140);
+    }
+}
+
+void SpectrumEditor::syncSubBarLabels()
+{
+    static const char* phaseModes[] = { "Lissajous", "Polar", "XY" };
+    static const char* fftSizes[]   = { "2048", "4096", "8192", "16384", "32768" };
+    static const char* winNames[]   = { "Hann", "Hamming", "Blackman-Harris", "Flat Top", "No window" };
+    static const char* chanNames[]  = { "L+R", "L", "R" };
+
+    const int pm = processor.uiChoice (ParamIDs::phaseScopeDisplayMode);
+    if (pm != subPhaseModeIdx)
+    {
+        subPhaseModeIdx = pm;
+        phaseModeBtn.setButtonText ("Modo: " + juce::String (phaseModes[juce::jlimit (0, 2, pm)]));
+    }
+    const int fft = processor.uiChoice (ParamIDs::spectrogramFFTSize);
+    if (fft != subSpectroFftIdx)
+    {
+        subSpectroFftIdx = fft;
+        spectroFftBtn.setButtonText ("FFT: " + juce::String (fftSizes[juce::jlimit (0, 4, fft)]));
+    }
+    const int win = processor.uiChoice (ParamIDs::spectrogramFFTWindow);
+    if (win != subSpectroWinIdx)
+    {
+        subSpectroWinIdx = win;
+        spectroWinBtn.setButtonText ("Ventana: " + juce::String (winNames[juce::jlimit (0, 4, win)]));
+    }
+    const int chn = processor.uiChoice (ParamIDs::spectrogramChannelMode);
+    if (chn != subSpectroChanIdx)
+    {
+        subSpectroChanIdx = chn;
+        spectroChanBtn.setButtonText ("Canal: " + juce::String (chanNames[juce::jlimit (0, 2, chn)]));
+    }
+}
+
 juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> area)
 {
     const auto panels = vizPanelPtrs(); // meter, phase, vu, spectro
     const int panelOfMod[5] = { 0, 1, 2, -1, 3 }; // Spectrum(3) = rect del grafico
+
+    // v0.80: las franjas de sub-menu se reubican en cada layout.
+    meterSubBar.setVisible (false);
+    phaseSubBar.setVisible (false);
+    spectroSubBar.setVisible (false);
+    spectrumBarRect = {};
 
     double sumH = 0.0;
     for (int i = 0; i < 5; ++i)
@@ -11495,7 +11661,40 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
         }
 
         prevVis = i;
-        y += h;
+
+        // v0.80: reserva el sub-menu visual justo debajo de este modulo.
+        const float subH = submenuHeightFor (i);
+        if (subH > 0.0f)
+        {
+            const juce::Rectangle<float> barR (area.getX(), y + h, area.getWidth(), subH);
+            if (i == 0)
+            {
+                meterSubBar.setBounds (barR.toType<int>());
+                meterSubBar.setVisible (true);
+                layoutSubBarButtons (0, barR);
+            }
+            else if (i == 1)
+            {
+                phaseSubBar.setBounds (barR.toType<int>());
+                phaseSubBar.setVisible (true);
+                layoutSubBarButtons (1, barR);
+            }
+            else if (i == 4)
+            {
+                spectroSubBar.setBounds (barR.toType<int>());
+                spectroSubBar.setVisible (true);
+                layoutSubBarButtons (4, barR);
+            }
+            else if (i == 3)
+            {
+                spectrumBarRect = barR;
+            }
+            y += h + subH;
+        }
+        else
+        {
+            y += h;
+        }
     }
 
     return spectrumRect;
