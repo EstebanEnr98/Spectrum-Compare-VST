@@ -557,13 +557,12 @@ public:
     // frente a la referencia, lo que en ataques rapidos se lee como 1-3 dB)
     explicit VuPanel (SpectrumProcessor& p) : VizPanelBase (p, "VU Meter", 60)
     {
-        // v0.78: trims L/R/M/S + LINK persistidos (uiSettings de la sesion).
+        // v0.78: trims L/R/M/S persistidos (uiSettings de la sesion).
         for (int k = 0; k < 4; ++k)
         {
             const float t = float (double (proc.getUiSetting (juce::String ("vuTrim") + juce::String (k), 0.0)));
             proc.vizVuTrim[k].store (juce::jlimit (-24.0f, 24.0f, t), std::memory_order_relaxed);
         }
-        proc.vizVuLink.store (bool (proc.getUiSetting ("vuLink", false)), std::memory_order_relaxed);
     }
 
     void timerCallback() override
@@ -625,15 +624,6 @@ public:
                 }
             }
 
-            // v0.51: LINK (L<->R y M<->S juntos) como el de VUMT
-            if (e.x >= 172 && e.x < 222)
-            {
-                const bool nv = ! proc.vizVuLink.load (std::memory_order_relaxed);
-                proc.vizVuLink.store (nv, std::memory_order_relaxed);
-                proc.setUiSetting ("vuLink", nv); // v0.78: persistir
-                repaint();
-                return;
-            }
 
 
             int mode = -1;
@@ -762,7 +752,7 @@ public:
         {
         g.setColour (VizUi::text());
         g.setFont (14.0f);
-        g.drawText (title, juce::Rectangle<float> (292.0f, 6.0f, 170.0f, 18.0f),
+        g.drawText (title, juce::Rectangle<float> (242.0f, 6.0f, 170.0f, 18.0f),
                     juce::Justification::centredLeft, false);
         }
         const int mode = effectiveMode(); // 0 VU, 1 PPM, 2 RMS (segun Meter Type)
@@ -781,23 +771,15 @@ public:
             g.drawText (chipNames[c], chips[c], juce::Justification::centred, false);
         }
 
-        // Chip LINK (v0.51): ajusta L+R y M+S en par
-        {
-            const bool link = proc.vizVuLink.load (std::memory_order_relaxed);
-            const juce::Rectangle<float> chipLink (172.0f, 6.0f, 50.0f, 22.0f);
-            g.setColour (link ? juce::Colour (0xff4b3b1f) : juce::Colour (0xff222222));
-            g.fillRoundedRectangle (chipLink, 4.0f);
-            g.setColour (link ? VizUi::accent() : VizUi::dim());
-            g.drawText ("LINK", chipLink, juce::Justification::centred, false);
-        }
-
+        // v0.84: chip LINK eliminado (en VUMT linkea ganancias L/R; aca no
+        // hay gain que linkear, solo trims individuales por arrastre).
 
         // Leyenda de la aguja hold (naranja)
         g.setColour (juce::Colour (0xffffa61e));
-        g.drawLine (228.0f, 17.0f, 242.0f, 17.0f, 1.6f);
+        g.drawLine (178.0f, 17.0f, 192.0f, 17.0f, 1.6f);
         g.setColour (VizUi::dim());
         g.setFont (10.0f);
-        g.drawText ("hold", juce::Rectangle<float> (245.0f, 8.0f, 42.0f, 18.0f),
+        g.drawText ("hold", juce::Rectangle<float> (195.0f, 8.0f, 42.0f, 18.0f),
                     juce::Justification::centredLeft, false);
 
         // v0.53: calibracion REAL del parametro (antes texto fijo -18 dBFS
@@ -1211,29 +1193,14 @@ private:
         return proc.vizVuTrim[k].load (std::memory_order_relaxed);
     }
 
-    // Aplica un trim (dB, clamp +-24). Con LINK: L<->R y M<->S en par.
+    // Aplica un trim (dB, clamp +-24) a UN canal. v0.84: sin LINK (venia de
+    // VUMT, donde linkea ganancias L/R; aca no hay gain que linkear).
     void adjustTrimTo (int k, float newTrimDb)
     {
         newTrimDb = juce::jlimit (-24.0f, 24.0f, newTrimDb);
+        proc.vizVuTrim[k].store (newTrimDb, std::memory_order_relaxed);
 
-        const bool link = proc.vizVuLink.load (std::memory_order_relaxed);
-
-        if (link && (k == 0 || k == 1))
-        {
-            proc.vizVuTrim[0].store (newTrimDb, std::memory_order_relaxed);
-            proc.vizVuTrim[1].store (newTrimDb, std::memory_order_relaxed);
-        }
-        else if (link)
-        {
-            proc.vizVuTrim[2].store (newTrimDb, std::memory_order_relaxed);
-            proc.vizVuTrim[3].store (newTrimDb, std::memory_order_relaxed);
-        }
-        else
-        {
-            proc.vizVuTrim[k].store (newTrimDb, std::memory_order_relaxed);
-        }
-
-        // v0.78: persistir trims (con LINK, el par tambien queda guardado).
+        // v0.78: persistir trims.
         for (int c = 0; c < 4; ++c)
             proc.setUiSetting (juce::String ("vuTrim") + juce::String (c),
                                double (proc.vizVuTrim[c].load (std::memory_order_relaxed)));
