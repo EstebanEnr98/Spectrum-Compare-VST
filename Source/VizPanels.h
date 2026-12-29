@@ -613,6 +613,7 @@ public:
             // v0.68: clic en el indicador de esquina de un modulo = soltar su latch de clip
             for (int k = 0; k < 4; ++k)
             {
+                if (isMinimized()) break; // v0.84: en minimizado no hay indicadores
                 const auto cell = gaugeCell (k);
                 if (e.x >= cell.getRight() - 26.0f && e.x < cell.getRight() - 2.0f
                     && e.y >= cell.getY() + 4.0f && e.y < cell.getY() + 28.0f)
@@ -661,6 +662,9 @@ public:
 
             return;
         }
+
+        if (isMinimized())
+            return; // v0.84: sin gauges no hay trim por arrastre
 
         // v0.51: arrastre vertical sobre un gauge = trim de ese canal
         const int k = gaugeAt (e.position);
@@ -738,6 +742,13 @@ public:
     void paint (juce::Graphics& g) override
     {
         g.fillAll (bg());
+        // v0.84: modo minimizado (panel bajo/apilado o ventana angosta):
+        // sin agujas ni arcos; solo etiqueta del modo + numero por canal.
+        if (isMinimized())
+        {
+            paintMinimized (g);
+            return;
+        }
         // v0.84: titulo a la izquierda tras los chips (el titulo centrado de
         // la base quedaba tapado en paneles angostos). Sin chip FACTORY:
         // no hay presets que restaurar.
@@ -850,6 +861,86 @@ private:
         const int mode = effectiveMode();
         return mode == 2 ? proc.vizVuRmsDispHeld[k].load (std::memory_order_relaxed)
                          : proc.vizVuDispHeld[(mode == 1 ? 4 : 0) + k].load (std::memory_order_relaxed);
+    }
+
+    // v0.84: minimizado = alto de panel bajo (apilado) o celda muy angosta:
+    // los diales pierden legibilidad, asi que se dibuja solo el numero.
+    bool isMinimized() const
+    {
+        return getHeight() < 320.0f || gaugeCell (0).getWidth() < 160.0f;
+    }
+
+    // v0.84: modo minimizado: chips de modo arriba y, en el cuerpo, la
+    // etiqueta del modo (VU/PPM/RMS) + un numero grande por canal (L/R/M/S)
+    // con su hold retenido en naranja si hay espacio.
+    void paintMinimized (juce::Graphics& g)
+    {
+        const int mode = effectiveMode(); // 0 VU, 1 PPM, 2 RMS
+        const char* chipNames[3] = { "VU", "PPM", "RMS" };
+
+        g.setFont (12.0f);
+        for (int c = 0; c < 3; ++c)
+        {
+            const juce::Rectangle<float> chip (8.0f + float (c) * 54.0f, 6.0f, 50.0f, 22.0f);
+            g.setColour (mode == c ? juce::Colour (0xff4b3b1f) : juce::Colour (0xff222222));
+            g.fillRoundedRectangle (chip, 4.0f);
+            g.setColour (mode == c ? VizUi::accent() : VizUi::dim());
+            g.drawText (chipNames[c], chip, juce::Justification::centred, false);
+        }
+
+        const float bodyY = 40.0f;
+        const float areaX = 58.0f;
+        const float areaW = float (getWidth()) - areaX - 14.0f;
+        const float areaH = float (getHeight()) - bodyY - 8.0f;
+        if (areaW <= 0.0f || areaH <= 0.0f)
+            return;
+
+        // Etiqueta del modo a la izquierda del cuerpo ("VU", "PPM", "RMS").
+        g.setColour (VizUi::accent());
+        g.setFont (juce::Font (juce::jlimit (13.0f, 17.0f, areaH * 0.14f)).boldened());
+        g.drawText (chipNames[mode],
+                    juce::Rectangle<float> (14.0f, bodyY, 40.0f, areaH),
+                    juce::Justification::centredLeft, false);
+
+        const float colW = areaW / 4.0f;
+        const float valFs = juce::jlimit (20.0f, 44.0f, areaH * 0.40f);
+        const float letFs = juce::jlimit (12.0f, 15.0f, areaH * 0.12f);
+        const char* names[4] = { "L", "R", "M", "S" };
+        const float cy = bodyY + areaH * 0.5f;
+
+        for (int k = 0; k < 4; ++k)
+        {
+            const float cx = areaX + colW * (float (k) + 0.5f);
+            const float value = mode == 0 ? proc.vizVuVal[k].load (std::memory_order_relaxed)
+                                          : valueAt (k);
+            const float hv = heldDispAt (k);
+
+            if (k > 0)
+            {
+                g.setColour (juce::Colour (0xff2c2c2c));
+                g.drawVerticalLine (int (areaX + colW * float (k)), bodyY + 6.0f, bodyY + areaH - 6.0f);
+            }
+
+            g.setColour (VizUi::dim());
+            g.setFont (juce::Font (letFs).boldened());
+            g.drawText (names[k], juce::Rectangle<float> (cx - colW * 0.5f, bodyY + 2.0f, colW, letFs + 2.0f),
+                        juce::Justification::centred, false);
+
+            g.setColour (value >= 0.0f ? juce::Colour (0xffe0342b) : VizUi::text());
+            g.setFont (juce::Font (valFs).boldened());
+            g.drawText (juce::String (value, 1),
+                        juce::Rectangle<float> (cx - colW * 0.5f, cy - valFs * 0.62f, colW, valFs * 1.24f),
+                        juce::Justification::centred, false);
+
+            if (hv > -99.0f && areaH > 110.0f)
+            {
+                g.setColour (juce::Colour (0xffffa61e));
+                g.setFont (12.0f);
+                g.drawText (juce::String (hv, 1),
+                            juce::Rectangle<float> (cx - colW * 0.5f, cy + valFs * 0.72f, colW, 14.0f),
+                            juce::Justification::centred, false);
+            }
+        }
     }
 
     // v0.51: layout compartido pintura/mouse de los 4 gauges
