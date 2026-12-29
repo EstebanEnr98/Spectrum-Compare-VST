@@ -44,6 +44,7 @@ void VuPpm::reset()
         winSum[k] = 0.0;      // v0.62
         outState1[k] = 0.0;   // v0.62
         outState2[k] = 0.0;   // v0.62
+        outState3[k] = 0.0;   // v0.72
         needleOut[k] = 0.0;   // v0.62
         vuPeakDbfs[k] = 0.0;     // v0.66
         peakHoldCnt[k] = 0.0;    // v0.67
@@ -96,7 +97,11 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
                 // (media movil de |x|^p): su cola en tension tras una
                 // rafaga cae rapido, como la aguja de referencia (con la
                 // exponencial tau10ms la rafaga de 20 ms leia ~4 dB alto).
-                const double ap = std::pow (double (std::fabs (s[k])), double (pNormP));
+                // v0.72: en modo medido el detector es rectificado
+                // promedio (p=1) calibrado por pico de seno (pi/2);
+                // fuera de ese modo sigue el P-norm elegible.
+                const double ap = measuredMode ? double (std::fabs (s[k]))
+                                               : std::pow (double (std::fabs (s[k])), double (pNormP));
                 double meanP;
                 if (measuredMode && detWinN > 0 && winRing.size() == (size_t) 4 * (size_t) detWinN)
                 {
@@ -110,7 +115,8 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
                     powEnvP[k] = vuC * powEnvP[k] + (1.0 - vuC) * ap;
                     meanP = powEnvP[k];
                 }
-                target = std::pow (std::max (0.0, meanP), 1.0 / double (pNormP)) * double (pNormCal);
+                target = measuredMode ? meanP * 1.5707963267948966 // pi/2 (v0.72: cal. por pico)
+                                      : std::pow (std::max (0.0, meanP), 1.0 / double (pNormP)) * double (pNormCal);
             }
             else
             {
@@ -172,6 +178,12 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
                 {
                     outState2[k] = double (outCoef2) * outState2[k] + (1.0 - double (outCoef2)) * bal;
                     bal = outState2[k];
+                }
+                if (outPole3AtkMs > 0.5f) // v0.72: tercer polo (solo modo medido)
+                {
+                    const double c3 = bal > outState3[k] ? double (outCoef3Atk) : double (outCoef3Rel);
+                    outState3[k] = c3 * outState3[k] + (1.0 - c3) * bal;
+                    bal = outState3[k];
                 }
             }
             needleOut[k] = bal;
@@ -275,9 +287,11 @@ void VuPpm::setSpecBallistics (double riseMs, double fallMs, double overshootPct
     outPolesOn = measuredMode;
     if (measuredMode)
     {
-        vuOmegaAtk = 42.4401; vuZetaAtk = 0.641;
-        vuOmegaRel = 45.8112; vuZetaRel = 0.1703;
-        outPole1AtkMs = 28.3054f; outPole1RelMs = 57.8185f; outPole2Ms = 19.6381f;
+        // v0.72: constantes del ajuste conjunto (ver VuPpm.h)
+        vuOmegaAtk = 47.9996; vuZetaAtk = 0.7002;
+        vuOmegaRel = 44.3555; vuZetaRel = 0.2858;
+        outPole1AtkMs = 30.7067f; outPole1RelMs = 29.0578f; outPole2Ms = 23.5795f;
+        outPole3AtkMs = 46.3714f; outPole3RelMs = 44.7445f;
         detWinMs = 5.0;
         detWinN = std::max (1, (int) std::round (detWinMs / 1000.0 * sr));
         winRing.assign ((size_t) 4 * (size_t) detWinN, 0.0);
@@ -286,12 +300,14 @@ void VuPpm::setSpecBallistics (double riseMs, double fallMs, double overshootPct
             winSum[k] = 0.0;
             outState1[k] = 0.0;
             outState2[k] = 0.0;
+            outState3[k] = 0.0; // v0.72
         }
         winIdx = 0;
         updateOutCoefs();
         return;
     }
     outPole1AtkMs = outPole1RelMs = outPole2Ms = 0.0f;
+    outPole3AtkMs = outPole3RelMs = 0.0f; // v0.72
     updateOutCoefs();
 
     constexpr double kPi = 3.141592653589793;
@@ -359,4 +375,6 @@ void VuPpm::updateOutCoefs() noexcept
     outCoef1Atk = outPole1AtkMs > 0.5f ? (float) std::exp (-1.0 / (((double) outPole1AtkMs / 1000.0) * sr)) : 0.0f;
     outCoef1Rel = outPole1RelMs > 0.5f ? (float) std::exp (-1.0 / (((double) outPole1RelMs / 1000.0) * sr)) : 0.0f;
     outCoef2    = outPole2Ms    > 0.5f ? (float) std::exp (-1.0 / (((double) outPole2Ms    / 1000.0) * sr)) : 0.0f;
+    outCoef3Atk = outPole3AtkMs > 0.5f ? (float) std::exp (-1.0 / (((double) outPole3AtkMs / 1000.0) * sr)) : 0.0f; // v0.72
+    outCoef3Rel = outPole3RelMs > 0.5f ? (float) std::exp (-1.0 / (((double) outPole3RelMs / 1000.0) * sr)) : 0.0f; // v0.72
 }

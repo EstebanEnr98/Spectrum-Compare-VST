@@ -215,8 +215,15 @@ private:
     float peakCoef = 0.0f;     // release de la envolvente de pico
     float peakEnv[4] { 0.0f, 0.0f, 0.0f, 0.0f };
     double ballEnv[4] { 0.0, 0.0, 0.0, 0.0 }; // potencia para modo integrador
-    // v0.62: modo medido (VU-mode 3): detector P-norm de ventana
-    // rectangular (anillo de |x|^p) + polos de salida tras el resorte.
+    // v0.62: modo medido (VU-mode 3). v0.72: recalibracion completa
+    // (vu-tests 1-23): detector rectificado promedio con ventana
+    // rectangular de 5 ms (anillo de |x|) calibrado por PICO de seno
+    // (0 VU = pico del seno en CAL; un seno sostenido a -18 dBFS RMS
+    // lee +3.0 como VUMT en todo el rango 20 Hz-10 kHz) + resorte
+    // asimetrico y TRES polos de salida. Ajuste conjunto sobre
+    // seno/ruido/rafagas/pulsos 2-100 ms/kick/snare/graves: error
+    // tipico <=0.2 dB (aproximacion identificada, no el codigo
+    // interno de VUMT).
     bool   measuredMode = false;
     bool   outPolesOn = false;
     double detWinMs = 5.0;
@@ -226,6 +233,7 @@ private:
     int    winIdx = 0;
     double outState1[4] { 0.0, 0.0, 0.0, 0.0 };
     double outState2[4] { 0.0, 0.0, 0.0, 0.0 };
+    double outState3[4] { 0.0, 0.0, 0.0, 0.0 }; // v0.72
     double needleOut[4] { 0.0, 0.0, 0.0, 0.0 };
     double vuPeakDbfs[4] { 0.0, 0.0, 0.0, 0.0 }; // v0.66: pico (numero derecho, dBFS)
     double peakHoldCnt[4] { 0.0, 0.0, 0.0, 0.0 }; // v0.67: retencion del pico antes de decaer
@@ -233,7 +241,9 @@ private:
     float  valueReleaseMs = 0.0f;
     float  valueReleaseCoef = 0.0f;
     float  outPole1AtkMs = 0.0f, outPole1RelMs = 0.0f, outPole2Ms = 0.0f;
+    float  outPole3AtkMs = 0.0f, outPole3RelMs = 0.0f; // v0.72
     float  outCoef1Atk = 0.0f, outCoef1Rel = 0.0f, outCoef2 = 0.0f;
+    float  outCoef3Atk = 0.0f, outCoef3Rel = 0.0f; // v0.72
     void   updateOutCoefs() noexcept;
     // v0.58: VU-mode Ideal (integrador con RISE/FALLBACK propios) y preset
     // PPM por tipo de medidor (DIN/BBC/EBU/Nordic).
