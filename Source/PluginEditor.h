@@ -225,6 +225,7 @@ struct ModuleHandle : public juce::Component
 struct ModuleResizeHandle : public juce::Component
 {
     int modIdx = -1;
+    int mode = 0; // 0 esquina (ancho+alto), 1 borde derecho (ancho), 2 borde inferior (alto)
     std::function<void (int, int, int)> onResize;
     std::function<void (int)> onDragEnd;
     int lastSX = 0, lastSY = 0;
@@ -234,12 +235,15 @@ struct ModuleResizeHandle : public juce::Component
 
     void paint (juce::Graphics& g) override
     {
+        if (mode != 0)
+            return; // tiras de borde invisibles (solo cursor)
         const float w = float (getWidth()), h = float (getHeight());
         g.setColour (juce::Colour (0xb81a1815));
         g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 4.0f);
         g.setColour (juce::Colour (0xffffb84d));
         g.drawLine (3.0f, h - 3.0f, w - 3.0f, 3.0f, 1.6f);
-        g.drawLine (8.0f, h - 3.0f, w - 3.0f, 8.0f, 1.6f);
+        g.drawLine (9.0f, h - 3.0f, w - 3.0f, 9.0f, 1.6f);
+        g.drawLine (15.0f, h - 3.0f, w - 3.0f, 15.0f, 1.6f);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -252,8 +256,10 @@ struct ModuleResizeHandle : public juce::Component
     {
         if (! dragging) return;
         const int sx = e.getScreenX(), sy = e.getScreenY();
-        const int dx = sx - lastSX, dy = sy - lastSY;
+        int dx = sx - lastSX, dy = sy - lastSY;
         lastSX = sx; lastSY = sy;
+        if (mode == 1) dy = 0;        // borde derecho: solo ancho
+        else if (mode == 2) dx = 0;   // borde inferior: solo alto
         if ((dx != 0 || dy != 0) && onResize) onResize (modIdx, dx, dy);
     }
 
@@ -1493,6 +1499,7 @@ public:
     // lock independiente por modulo y manijas (mover / lock / resize).
     std::array<ModuleHandle, 5> modHandles;
     std::array<ModuleResizeHandle, 5> modResizeHandles;
+    std::array<ModuleResizeHandle, 5> modEdgeHandlesH, modEdgeHandlesV; // v0.84: tiras resize (Espectro)
     std::array<juce::Rectangle<float>, 5> modRectsNorm { { { 0.0f, 0.0f, 1.0f, 0.2f }, { 0.0f, 0.2f, 1.0f, 0.2f },
                                                           { 0.0f, 0.4f, 1.0f, 0.3f }, { 0.0f, 0.7f, 1.0f, 0.3f },
                                                           { 0.0f, 0.0f, 1.0f, 0.25f } } };

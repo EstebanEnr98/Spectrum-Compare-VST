@@ -584,6 +584,16 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         modResizeHandles[i].modIdx = idx;
         modResizeHandles[i].onResize = [this] (int m, int dx, int dy) { resizeModuleBy (m, dx, dy); };
         modResizeHandles[i].onDragEnd = [this] (int) { saveModSettings(); };
+        addAndMakeVisible (modEdgeHandlesH[i]);
+        addAndMakeVisible (modEdgeHandlesV[i]);
+        modEdgeHandlesH[i].modIdx = idx; modEdgeHandlesH[i].mode = 1;
+        modEdgeHandlesH[i].setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+        modEdgeHandlesH[i].onResize = [this] (int m, int dx, int dy) { resizeModuleBy (m, dx, dy); };
+        modEdgeHandlesH[i].onDragEnd = [this] (int) { saveModSettings(); };
+        modEdgeHandlesV[i].modIdx = idx; modEdgeHandlesV[i].mode = 2;
+        modEdgeHandlesV[i].setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+        modEdgeHandlesV[i].onResize = [this] (int m, int dx, int dy) { resizeModuleBy (m, dx, dy); };
+        modEdgeHandlesV[i].onDragEnd = [this] (int) { saveModSettings(); };
     }
 
     restoreModSettings(); // v0.69: visibilidad/alturas de la ultima sesion (o migracion v0.68)
@@ -14662,6 +14672,8 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
         {
             modHandles[i].setVisible (false);
             modResizeHandles[i].setVisible (false);
+            modEdgeHandlesH[i].setVisible (false);
+            modEdgeHandlesV[i].setVisible (false);
             if (! modVisible[i])
                 continue;
 
@@ -14715,9 +14727,21 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
             modHandles[i].setVisible (true);
             modHandles[i].toFront (false);
             modHandles[i].repaint();
-            modResizeHandles[i].setBounds (int (r.getRight()) - 16, int (r.getBottom()) - 16, 16, 16);
+            modResizeHandles[i].setBounds (int (r.getRight()) - 29, int (r.getBottom()) - 29, 26, 26);
             modResizeHandles[i].setVisible (! modLocked[i]);
             modResizeHandles[i].toFront (false);
+
+            // v0.84: tiras de resize en los bordes del Espectro (la manija de
+            // esquina sola era dificil de agarrar a pantalla completa).
+            if (i == 3 && ! modLocked[i])
+            {
+                modEdgeHandlesH[i].setBounds (int (r.getRight()) - 8, int (r.getY()) + 36, 8, int (r.getHeight()) - 64);
+                modEdgeHandlesH[i].setVisible (true);
+                modEdgeHandlesH[i].toFront (false);
+                modEdgeHandlesV[i].setBounds (int (r.getX()), int (r.getBottom()) - 8, int (r.getWidth()) - 28, 8);
+                modEdgeHandlesV[i].setVisible (true);
+                modEdgeHandlesV[i].toFront (false);
+            }
         }
 
         return spectrumGraph.isEmpty() ? spectrumGraph : spectrumGraph.withTrimmedBottom (26.0f);
@@ -14727,6 +14751,10 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
     {
         modHandles[i].setVisible (false);
         modResizeHandles[i].setVisible (false);
+        modHandles[i].setVisible (false);
+        modResizeHandles[i].setVisible (false);
+        modEdgeHandlesH[i].setVisible (false);
+        modEdgeHandlesV[i].setVisible (false);
     }
 
     double sumH = 0.0;
