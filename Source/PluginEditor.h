@@ -224,7 +224,7 @@ public:
 class GraphActionButton : public juce::TextButton
 {
 public:
-    enum Kind { snowflake, overlay, delta };
+    enum Kind { snowflake, overlay, delta, threads };
     explicit GraphActionButton (Kind k) : kind (k) {}
     std::function<void()> onRightClick;
     void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isRightButtonDown()) { if (onRightClick) onRightClick(); } else juce::TextButton::mouseDown (e); }
@@ -261,6 +261,23 @@ public:
             p.addRoundedRectangle (-4.0f, -4.0f, 12.0f, 8.0f, 4.0f);
             p.applyTransform (juce::AffineTransform::rotation (-juce::MathConstants<float>::pi / 4.0f).translated (x, y));
             g.strokePath (p, juce::PathStrokeType (1.6f));
+        }
+        else if (kind == threads)
+        {
+            // Barritas con la linea que une las puntas (los "hilos" del grafico).
+            const float bw = 3.2f, gap = 2.2f;
+            const float hs[4] = { 0.55f, 0.85f, 0.65f, 0.95f };
+            float bx = x - (4.0f * bw + 3.0f * gap) * 0.5f;
+            juce::Path lp;
+            for (int i = 0; i < 4; ++i)
+            {
+                const float h = 14.0f * hs[i];
+                g.fillRect (bx, y + 7.0f - h, bw, h);
+                if (i == 0) lp.startNewSubPath (bx + bw * 0.5f, y + 7.0f - h);
+                else        lp.lineTo (bx + bw * 0.5f, y + 7.0f - h);
+                bx += bw + gap;
+            }
+            g.strokePath (lp, juce::PathStrokeType (1.4f));
         }
         else
         {
@@ -885,7 +902,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.75";
+    static constexpr const char* kReleaseVersion = "0.76";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 182;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -1281,7 +1298,7 @@ public:
     ABButton ab;
     GraphViewButton graphOnly;
     SettingsIconButton settings;
-    GraphActionButton freezeButton{GraphActionButton::snowflake}, overlayButton{GraphActionButton::overlay}, deltaButton{GraphActionButton::delta};
+    GraphActionButton freezeButton{GraphActionButton::snowflake}, overlayButton{GraphActionButton::overlay}, deltaButton{GraphActionButton::delta}, threadsButton{GraphActionButton::threads};
     BrushIconButton brushButton;
     // Link toggle (chain icon): when on, mix A and reference B are drawn
     // together; when off, only the selected A/B curve is drawn.

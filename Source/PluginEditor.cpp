@@ -524,7 +524,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                                &presetPrev, &presetNext, &presetActions, &saveButton, &favoriteButton,
                                &undoButton, &redoButton, &editButton, &graphMenuToggle,
                                &peakHoldButton,
-                               &stereoButton, &monoButton, &sideButton, &freezeButton, &overlayButton, &deltaButton,
+                               &stereoButton, &monoButton, &sideButton, &freezeButton, &overlayButton, &deltaButton, &threadsButton,
                                &refEditor};
     for (auto* b : buttons)
     {
@@ -867,6 +867,21 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     deltaButton.setToggleState (deltaCurveEnabled, juce::dontSendNotification);
     deltaButton.onClick = [this] { setDeltaCurveEnabled (! deltaCurveEnabled); };
     deltaButton.onRightClick = [this] { showDeltaViewMenu(); };
+
+    // v0.76: hilos = lineas que unen las puntas de las barras en estilo Barras (mezcla y referencia).
+    threadsButton.setTitle (scUtf8 ("Líneas"));
+    threadsButton.setTooltip (scUtf8 ("Líneas sobre las barras (hilos): unen las puntas con la curva RMS de la mezcla y de la referencia. Apagado: solo barras. Solo aplica al estilo Barras."));
+    threadsButton.setToggleState (bool (processor.getUiSetting ("barThreads", true)), juce::dontSendNotification);
+    threadsButton.setVisible (modVisible[3]); // v0.76: respeta el estado guardado del modulo Espectro al abrir
+    threadsButton.onClick = [this]
+    {
+        const bool on = ! bool (processor.getUiSetting ("barThreads", true));
+        processor.setUiSetting ("barThreads", on);
+        threadsButton.setToggleState (on, juce::dontSendNotification);
+        status.setText (on ? scUtf8 ("Líneas sobre las barras: activas") : scUtf8 ("Líneas sobre las barras: desactivadas"),
+                        juce::dontSendNotification);
+        repaint();
+    };
 
     deltaCurveEnabled = bool (processor.getUiSetting ("deltaCurveEnabled", false));
     referenceAverageEnabled = bool (processor.getUiSetting ("referenceAverageEnabled", false));
@@ -2978,6 +2993,7 @@ void SpectrumEditor::resized()
         ab.setBounds (int (graph.getX() + 7), int (graph.getBottom() - 38), 88, 30);
         overlayButton.setBounds (int (graph.getX() + 101), int (graph.getBottom() - 36), 26, 26);
         deltaButton.setBounds (int (graph.getX() + 133), int (graph.getBottom() - 36), 26, 26);
+        threadsButton.setBounds (int (graph.getX() + 165), int (graph.getBottom() - 36), 26, 26); // v0.76
 
         if (graphMenuExpanded)
         {
@@ -3062,10 +3078,11 @@ void SpectrumEditor::resized()
     load.setBounds (r1.removeFromLeft (135).reduced (2));
     refs.setBounds (r1.removeFromLeft (155).reduced (2));
     refEditor.setBounds (r1.removeFromLeft (62).reduced (2));
-    auto abArea = r1.removeFromLeft (172);
+    auto abArea = r1.removeFromLeft (204); // v0.76: +32 para el boton de lineas
     ab.setBounds (abArea.removeFromLeft (100).reduced (2));
     overlayButton.setBounds (abArea.removeFromLeft (32).reduced (1));
     deltaButton.setBounds (abArea.removeFromLeft (32).reduced (1));
+    threadsButton.setBounds (abArea.removeFromLeft (32).reduced (1)); // v0.76
     analyzerProfile.setBounds (r1.removeFromLeft (125).reduced (2));
     status.setBounds (r1.reduced (5, 0));
 
@@ -3482,6 +3499,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
     getBandLayout (count, firstBand, divisions);
     float slot = graph.getWidth() / count;
     int md = mode.getSelectedId();
+    const bool barThreads = static_cast<bool> (processor.getUiSetting ("barThreads", true)); // v0.76: hilos sobre las barras
 
     const float tiltDbPerOct = tiltSlope();
     std::vector<juce::Rectangle<float>> meteringBars;
@@ -3720,7 +3738,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
 
         // In bar styles the RMS line rides on top of the bars. In line/fill
         // styles it was already stroked above.
-        if (barsStyle && showRms)
+        if (barsStyle && showRms && barThreads) // v0.76
         {
             juce::Path rmsPath = makeCurvePath (rmsCurve.data(), n, centres, viewLo, viewHi, tiltDbPerOct);
             g.setColour (barGradTop.brighter (0.55f).withAlpha (0.95f));
@@ -3796,7 +3814,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
                 }
             }
 
-            if (both && ! rmsOverlay.isEmpty())
+            if (both && barThreads && ! rmsOverlay.isEmpty()) // v0.76
             {
                 g.setColour (barGradTop.brighter (0.55f).withAlpha (0.95f));
                 g.strokePath (rmsOverlay, juce::PathStrokeType (1.4f));
@@ -3939,13 +3957,13 @@ void SpectrumEditor::paint (juce::Graphics& g)
                     }
                 }
 
-                if (showRms)
+                if (barThreads && showRms) // v0.76
                 {
                     juce::Path path = makeCurvePath (refRms.data(), n, centres, viewLo, viewHi, tiltDbPerOct);
                     g.setColour (overlayCol.withAlpha (0.95f));
                     g.strokePath (path, juce::PathStrokeType (1.5f));
                 }
-                else if (showPeak)
+                else if (barThreads && showPeak) // v0.76
                 {
                     juce::Path path = makeCurvePath (refPeak.data(), n, centres, viewLo, viewHi, tiltDbPerOct);
                     g.setColour (overlayCol.withAlpha (0.8f));
@@ -9769,6 +9787,7 @@ void SpectrumEditor::applyModVisibility()
     ab.setVisible (modVisible[3]);
     overlayButton.setVisible (modVisible[3]);
     deltaButton.setVisible (modVisible[3]);
+    threadsButton.setVisible (modVisible[3]); // v0.76
     brushButton.setVisible (modVisible[3]);
     repaint();
 }
