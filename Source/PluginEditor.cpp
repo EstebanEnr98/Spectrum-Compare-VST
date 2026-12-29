@@ -3488,7 +3488,7 @@ void SpectrumEditor::showMonitorFilterBox() // v0.83
 
 void SpectrumEditor::drawSpectrumSections (juce::Graphics& g)
 {
-    static const char* labels[6] = { "ANALISIS", "MAPA", "ESCUCHA", "FILTROS (escucha)", "TONAL", "CANAL RAPIDO" };
+    static const char* labels[6] = { "ANALISIS", "MAPA", "CANAL", "FILTROS", "TONAL", "" }; // v0.83: sin ESCUCHA; derecha unificada en CANAL
     for (int i = 0; i < 6; ++i)
     {
         const auto& r = spectrumSectionRects[i];
@@ -7272,6 +7272,10 @@ void SpectrumEditor::resized()
             for (int rI = 0; rI < 2; ++rI)
                 for (int cI = 0; cI < 3; ++cI)
                     spectrumSectionRects[rI * 3 + cI] = secRect (rI, cI).toFloat();
+            // v0.83: la columna derecha es UNA caja alta "CANAL" (canal+opacidad
+            // arriba, M/S/Stereo abajo); la entrada [5] queda vacia y no se dibuja.
+            spectrumSectionRects[2].setHeight (2.0f * float (secH + secGap) - float (secGap));
+            spectrumSectionRects[5] = {};
 
             // v0.83 (fix): ajuste responsivo — si el total preferido supera el
             // ancho de la seccion, los items se achican en proporcion (con
@@ -7715,12 +7719,14 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
     std::vector<float> ticks;
     if (graphZoomActive())
         ticks = viewTickFrequencies (viewLo, viewHi);
-    else if (shouldUseRta() && zoom.getSelectedId() == 1)
-        ticks = {20.f, 30.f, 50.f, 70.f, 100.f, 200.f, 300.f, 500.f, 700.f, 1000.f, 2000.f, 3000.f, 5000.f, 7000.f, 10000.f, 20000.f};
-    else if (axis.getSelectedId() == 2)
-        ticks = {20.f, 30.f, 50.f, 70.f, 100.f, 200.f, 300.f, 500.f, 700.f, 1000.f, 2000.f, 3000.f, 5000.f, 7000.f, 10000.f, 20000.f};
     else if (zoom.getSelectedId() == 1)
-        ticks = {16.f, 31.25f, 62.5f, 125.f, 250.f, 500.f, 1000.f, 2000.f, 4000.f, 8000.f, 16000.f};
+        // v0.83 (fix): en el zoom completo las frecuencias originales son la
+        // lista por octavas (16, 31, 62, 125, 250, 500, 1k...16k). La lista
+        // densa 20/30/50/70... queda solo para el estilo de eje "T-RackS";
+        // antes una condicion de RTA la imponia siempre y pisaba el estilo.
+        ticks = (axis.getSelectedId() == 2)
+            ? std::vector<float> {20.f, 30.f, 50.f, 70.f, 100.f, 200.f, 300.f, 500.f, 700.f, 1000.f, 2000.f, 3000.f, 5000.f, 7000.f, 10000.f, 20000.f}
+            : std::vector<float> {16.f, 31.25f, 62.5f, 125.f, 250.f, 500.f, 1000.f, 2000.f, 4000.f, 8000.f, 16000.f};
     else
         ticks = {16.f, 20.f, 31.25f, 40.f, 50.f, 62.5f, 80.f, 100.f, 125.f, 160.f, 200.f, 250.f, 315.f, 400.f, 500.f};
 
@@ -14506,7 +14512,10 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
         }
     }
 
-    return spectrumRect;
+    // v0.83 (fix): franja propia para las etiquetas del eje X dentro del
+    // modulo; antes se dibujaban graph.getBottom()+8 y se montaban sobre la
+    // barra inferior (la pildora del menu tapaba la etiqueta central).
+    return spectrumRect.isEmpty() ? spectrumRect : spectrumRect.withTrimmedBottom (26.0f);
 }
 
 

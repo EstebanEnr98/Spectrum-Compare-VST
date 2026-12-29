@@ -910,7 +910,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
                        public juce::FileDragAndDropTarget
 {
 public:
-    static constexpr const char* kReleaseVersion = "0.83"; // v0.83
+    static constexpr const char* kReleaseVersion = "0.84"; // v0.84
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 190; // v0.81: panel en 3 secciones + ganancias + slots
     // Reffrey reference adaptation: compensate the display slope of the
