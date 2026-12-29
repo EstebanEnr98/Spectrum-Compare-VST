@@ -596,6 +596,11 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         modEdgeHandlesV[i].onDragEnd = [this] (int) { saveModSettings(); };
     }
 
+    layoutChooser.templates = layoutTemplateDefs(); // v0.84: selector Snap
+    layoutChooser.onPick = [this] (int t) { applyLayoutTemplate (t); };
+    addAndMakeVisible (layoutChooser);
+    layoutChooser.setVisible (false);
+
     restoreModSettings(); // v0.69: visibilidad/alturas de la ultima sesion (o migracion v0.68)
     applyModVisibility();
     setSize (1040, 780);
@@ -2536,6 +2541,7 @@ void SpectrumEditor::showSettingsMenu()
     menu.addItem (15025, scUtf8 ("Panel de filtros de escucha…"), true, false); // v0.83
     menu.addItem (15026, scUtf8 ("Restablecer layout de módulos"), true, false); // v0.84
     menu.addItem (15027, scUtf8 ("Layout libre 2D"), true, modFreeLayout); // v0.84
+    menu.addItem (15028, scUtf8 ("Elegir layout…"), true, false); // v0.84
     menu.addItem (15012, scUtf8 ("Informe QC (HTML)..."));
     menu.addItem (15013, scUtf8 ("Informe QC (PDF)..."));
 
@@ -2782,6 +2788,11 @@ void SpectrumEditor::showSettingsMenu()
             safe->modFreeLayout = ! safe->modFreeLayout;
             safe->saveModSettings();
             safe->resized();
+            return;
+        }
+        if (choice == 15028) // v0.84: deselecciona todo y muestra el selector
+        {
+            safe->showLayoutChooser();
             return;
         }
         if (choice == 15024) // v0.82
@@ -14326,14 +14337,7 @@ void SpectrumEditor::toggleModule (VizTab t)
     if (idx < 0 || idx > 4)
         return;
 
-    bool anyOther = false;
-    for (int i = 0; i < 5; ++i)
-        if (i != idx && modVisible[i])
-            anyOther = true;
-
-    if (modVisible[idx] && ! anyOther)
-        return; // siempre queda al menos un modulo visible
-
+    // v0.84: se puede deseleccionar todo (el area muestra el selector de layout).
     modVisible[idx] = ! modVisible[idx];
     saveModSettings();
     applyModVisibility();
@@ -14397,8 +14401,7 @@ void SpectrumEditor::restoreModSettings()
         any = any || modVisible[i];
     }
 
-    if (! any)
-        modVisible[3] = true;
+    (void) any; // v0.84: sin modulos visibles se muestra el selector de layout al abrir
 
     // v0.84: rects/locks del layout libre; sin datos guardados, la pila
     // clasica (segun visibilidad y alturas) es el punto de partida.
@@ -14651,6 +14654,84 @@ void SpectrumEditor::defaultModuleRects()
     }
 }
 
+//==============================================================================
+// v0.84: plantillas de layout estilo Snap (Windows 11). Indices de modulo:
+// 0 Meter, 1 Phase, 2 VU, 3 Espectro, 4 Spectrogram.
+const std::array<LayoutTemplateDef, 6>& SpectrumEditor::layoutTemplateDefs() const
+{
+    static const std::array<LayoutTemplateDef, 6> defs = []
+    {
+        std::array<LayoutTemplateDef, 6> d {};
+        auto R = [] (float x, float y, float w, float h) { return juce::Rectangle<float> (x, y, w, h); };
+
+        d[0].name = "Espectro solo";
+        d[0].vis = { false, false, false, true, false };
+        d[0].rects[3] = R (0.0f, 0.0f, 1.0f, 1.0f);
+
+        d[1].name = "Espectro + VU";
+        d[1].vis = { false, false, true, true, false };
+        d[1].rects[3] = R (0.0f, 0.0f, 1.0f, 0.66f);
+        d[1].rects[2] = R (0.0f, 0.66f, 1.0f, 0.34f);
+
+        d[2].name = "Espectro | VU";
+        d[2].vis = { false, false, true, true, false };
+        d[2].rects[3] = R (0.0f, 0.0f, 0.62f, 1.0f);
+        d[2].rects[2] = R (0.62f, 0.0f, 0.38f, 1.0f);
+
+        d[3].name = "Espectro + Meter + VU";
+        d[3].vis = { true, false, true, true, false };
+        d[3].rects[3] = R (0.0f, 0.0f, 1.0f, 0.54f);
+        d[3].rects[0] = R (0.0f, 0.54f, 1.0f, 0.19f);
+        d[3].rects[2] = R (0.0f, 0.73f, 1.0f, 0.27f);
+
+        d[4].name = "Espectro + columna";
+        d[4].vis = { true, true, true, true, false };
+        d[4].rects[3] = R (0.0f, 0.0f, 0.6f, 1.0f);
+        d[4].rects[0] = R (0.6f, 0.0f, 0.4f, 0.33f);
+        d[4].rects[2] = R (0.6f, 0.33f, 0.4f, 0.34f);
+        d[4].rects[1] = R (0.6f, 0.67f, 0.4f, 0.33f);
+
+        d[5].name = "Todos (pila)";
+        d[5].vis = { true, true, true, true, true };
+        d[5].rects[0] = R (0.0f, 0.0f, 1.0f, 0.18f);
+        d[5].rects[1] = R (0.0f, 0.18f, 1.0f, 0.18f);
+        d[5].rects[2] = R (0.0f, 0.36f, 1.0f, 0.27f);
+        d[5].rects[4] = R (0.0f, 0.63f, 1.0f, 0.17f);
+        d[5].rects[3] = R (0.0f, 0.80f, 1.0f, 0.20f);
+
+        return d;
+    }();
+    return defs;
+}
+
+void SpectrumEditor::applyLayoutTemplate (int t)
+{
+    const auto& defs = layoutTemplateDefs();
+    if (t < 0 || t >= int (defs.size()))
+        return;
+
+    const auto& d = defs[size_t (t)];
+    modFreeLayout = true; // las plantillas son posiciones libres
+    for (int i = 0; i < 5; ++i)
+    {
+        modVisible[i] = d.vis[size_t (i)];
+        if (d.vis[size_t (i)])
+            modRectsNorm[size_t (i)] = d.rects[size_t (i)];
+    }
+    saveModSettings();
+    applyModVisibility();
+    resized();
+}
+
+void SpectrumEditor::showLayoutChooser()
+{
+    for (int i = 0; i < 5; ++i)
+        modVisible[i] = false;
+    saveModSettings();
+    applyModVisibility();
+    resized(); // layoutModules muestra el selector sin modulos
+}
+
 juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> area)
 {
     const auto panels = vizPanelPtrs(); // meter, phase, vu, spectro
@@ -14663,6 +14744,18 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
     spectrumBarRect = {};
 
     lastVizArea = area;
+
+    {
+        int visCountAll = 0;
+        for (int i = 0; i < 5; ++i)
+            visCountAll += modVisible[i] ? 1 : 0;
+        layoutChooser.setVisible (visCountAll == 0); // v0.84: selector estilo Snap
+        if (visCountAll == 0)
+        {
+            layoutChooser.setBounds (area.toType<int>());
+            layoutChooser.toFront (false);
+        }
+    }
 
     if (modFreeLayout)
     {

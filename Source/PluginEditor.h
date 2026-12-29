@@ -270,6 +270,129 @@ struct ModuleResizeHandle : public juce::Component
     }
 };
 
+// v0.84: plantilla de layout estilo Snap (Windows 11): visibilidad y rects
+// normalizados por modulo (indices 0 Meter, 1 Phase, 2 VU, 3 Espectro, 4 Spectrogram).
+struct LayoutTemplateDef
+{
+    const char* name = "";
+    std::array<juce::Rectangle<float>, 5> rects {};
+    std::array<bool, 5> vis {};
+};
+
+// v0.84: selector de layout cuando no hay ningun modulo visible (como el
+// menu Snap de Windows 11): grilla de miniaturas; click aplica la plantilla.
+struct LayoutChooser : public juce::Component
+{
+    std::array<LayoutTemplateDef, 6> templates {};
+    std::function<void (int)> onPick;
+    int hoverIdx = -1;
+
+    juce::Rectangle<int> thumbRect (int i) const
+    {
+        const int margin = 16, gap = 14, cols = 3;
+        const int panelW = juce::jmin (780, getWidth() - 24);
+        const int thumbW = (panelW - 2 * margin - (cols - 1) * gap) / cols;
+        const int thumbH = int (float (thumbW) * 0.60f);
+        const int panelH = 46 + 2 * (thumbH + 24) + 30;
+        const int px = juce::jmax (8, (getWidth() - panelW) / 2);
+        const int py = juce::jmax (8, (getHeight() - panelH) / 2);
+        return { px + margin + (i % cols) * (thumbW + gap),
+                 py + 46 + (i / cols) * (thumbH + 24), thumbW, thumbH };
+    }
+
+    int hitThumb (int x, int y) const
+    {
+        for (int i = 0; i < 6; ++i)
+            if (templates[size_t (i)].name[0] != 0 && thumbRect (i).contains (x, y))
+                return i;
+        return -1;
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (0xff1a1815));
+        const int panelW = juce::jmin (780, getWidth() - 24);
+        const int thumbW = (panelW - 32 - 28) / 3;
+        const int thumbH = int (float (thumbW) * 0.60f);
+        const int panelH = 46 + 2 * (thumbH + 24) + 30;
+        const juce::Rectangle<int> panel (juce::jmax (8, (getWidth() - panelW) / 2),
+                                          juce::jmax (8, (getHeight() - panelH) / 2), panelW, panelH);
+        g.setColour (juce::Colour (0xff211d18));
+        g.fillRoundedRectangle (panel.toFloat(), 10.0f);
+        g.setColour (juce::Colour (0xff4a4234));
+        g.drawRoundedRectangle (panel.toFloat().reduced (0.5f), 10.0f, 1.0f);
+
+        g.setColour (juce::Colour (0xffece5d3));
+        g.setFont (15.0f);
+        g.drawText ("Sin módulos visibles — elegí un layout",
+                    juce::Rectangle<int> (panel.getX(), panel.getY() + 8, panelW, 22),
+                    juce::Justification::centred, false);
+
+        for (int i = 0; i < 6; ++i)
+        {
+            const auto& def = templates[size_t (i)];
+            if (def.name[0] == 0) continue;
+            const auto tr = thumbRect (i);
+            const bool hov = i == hoverIdx;
+            g.setColour (juce::Colour (0xff141311));
+            g.fillRoundedRectangle (tr.toFloat(), 6.0f);
+            for (int m = 0; m < 5; ++m)
+            {
+                if (! def.vis[size_t (m)]) continue;
+                const auto nr = def.rects[size_t (m)];
+                const juce::Rectangle<float> cell (tr.getX() + 5.0f + nr.getX() * float (tr.getWidth() - 10),
+                                                   tr.getY() + 5.0f + nr.getY() * float (tr.getHeight() - 10),
+                                                   nr.getWidth() * float (tr.getWidth() - 10),
+                                                   nr.getHeight() * float (tr.getHeight() - 10));
+                if (m == 3)
+                {
+                    g.setColour (juce::Colour (0xff4b3b1f));
+                    g.fillRoundedRectangle (cell, 3.0f);
+                    g.setColour (juce::Colour (0xffffb84d));
+                    g.drawRoundedRectangle (cell, 3.0f, 1.2f);
+                }
+                else
+                {
+                    g.setColour (juce::Colour (0xff2c2822));
+                    g.fillRoundedRectangle (cell, 3.0f);
+                    g.setColour (juce::Colour (0xff6b6252));
+                    g.drawRoundedRectangle (cell, 3.0f, 1.0f);
+                }
+            }
+            g.setColour (hov ? juce::Colour (0xffffb84d) : juce::Colour (0xffa89f8d));
+            g.setFont (11.5f);
+            g.drawText (juce::String (def.name),
+                        juce::Rectangle<int> (tr.getX(), tr.getBottom() + 3, tr.getWidth(), 16),
+                        juce::Justification::centred, false);
+            if (hov)
+            {
+                g.setColour (juce::Colour (0xffffb84d));
+                g.drawRoundedRectangle (tr.toFloat().expanded (2.0f), 7.0f, 1.6f);
+            }
+        }
+
+        g.setColour (juce::Colour (0xffa89f8d));
+        g.setFont (11.5f);
+        g.drawText ("Click en un layout para aplicarlo · después podés mover y bloquear cada módulo desde su manija",
+                    juce::Rectangle<int> (panel.getX(), panel.getBottom() - 24, panelW, 16),
+                    juce::Justification::centred, false);
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const int h = hitThumb (e.x, e.y);
+        if (h != hoverIdx) { hoverIdx = h; repaint(); }
+        setMouseCursor (h >= 0 ? juce::MouseCursor (juce::MouseCursor::PointingHandCursor)
+                               : juce::MouseCursor (juce::MouseCursor::NormalCursor));
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        const int h = hitThumb (e.x, e.y);
+        if (h >= 0 && onPick) onPick (h);
+    }
+};
+
 class GraphViewButton : public juce::TextButton
 {
 public:
@@ -1513,6 +1636,10 @@ public:
     void toggleModuleLock (int idx);
     void resetModuleLayout();
     void defaultModuleRects();
+    void applyLayoutTemplate (int t);
+    void showLayoutChooser();
+    const std::array<LayoutTemplateDef, 6>& layoutTemplateDefs() const;
+    LayoutChooser layoutChooser;
     std::array<VizPanelBase*, 4> vizPanelPtrs();
     void applyModVisibility();
     void toggleModule (VizTab t);
