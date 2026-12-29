@@ -1035,7 +1035,7 @@ private:
         // v0.68: indicador Peak/Clip del modulo en la esquina superior
         // derecha (cuadrado como en VUMT): naranja = peak, rojo = clip
         {
-            const juce::Rectangle<float> sq (r.getRight() - 22.0f, r.getY() + 8.0f, 14.0f, 14.0f);
+            const juce::Rectangle<float> sq (r.getRight() - 17.0f, r.getY() + 6.0f, 9.0f, 9.0f); // v0.71: mas chico, como VUMT
             g.setColour (clipOn ? juce::Colour (0xffff2020) // v0.70: rojo puro, sin borde/sombra
                                 : pkOn ? juce::Colour (0xffffa61e)
                                        : juce::Colour (0xff3a3a3a));
