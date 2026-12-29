@@ -600,7 +600,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                                &undoButton, &redoButton, &editButton, &graphMenuToggle,
                                &peakHoldButton,
                                &stereoButton, &monoButton, &sideButton, &audioMonoButton, &hpFilterBtn, &lpFilterBtn, &tonalButton, &tonalOnlyButton,
-                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &meterResetBtn, &meterHistBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &freezeButton, &overlayButton, &deltaButton,
+                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &meterResetBtn, &meterHistBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &freezeButton, &overlayButton, &deltaButton,
                                &refEditor};
     for (auto* b : buttons)
     {
@@ -874,6 +874,10 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     sideQuickButton.setToggleState (channel.getSelectedId() == 5, juce::dontSendNotification);
     sideQuickButton.setTooltip (scUtf8 ("Analizar el canal Side (L-R)/2 de mezcla y referencia"));
     sideQuickButton.onClick = [this] { this->channel.setSelectedId (5, juce::sendNotificationSync); };
+    stereoQuickButton.setClickingTogglesState (true); // v0.82: vuelta a Stereo (potencia L/R, id 4)
+    stereoQuickButton.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
+    stereoQuickButton.setTooltip (scUtf8 ("Analizar en Stereo (potencia L/R): vuelve desde Mid/Side"));
+    stereoQuickButton.onClick = [this] { this->channel.setSelectedId (4, juce::sendNotificationSync); };
 
     lastTargetPreset = processor.uiChoice (ParamIDs::loudnessTargetPreset);
 
@@ -2492,6 +2496,7 @@ void SpectrumEditor::showSettingsMenu()
     menu.addItem (15019, scUtf8 ("Copiar curva EQ sugerida"));
     menu.addItem (15020, scUtf8 ("Canal Mid (L+R)/2"), true, channel.getSelectedId() == 1);
     menu.addItem (15021, scUtf8 ("Canal Side (L-R)/2"), true, channel.getSelectedId() == 5);
+    menu.addItem (15024, scUtf8 ("Canal Stereo (potencia L/R)"), true, channel.getSelectedId() == 4); // v0.82
     menu.addItem (15012, scUtf8 ("Informe QC (HTML)..."));
     menu.addItem (15013, scUtf8 ("Informe QC (PDF)..."));
 
@@ -2696,6 +2701,11 @@ void SpectrumEditor::showSettingsMenu()
             safe->channel.setSelectedId (5, juce::sendNotificationSync);
             return;
         }
+        if (choice == 15024) // v0.82
+        {
+            safe->channel.setSelectedId (4, juce::sendNotificationSync);
+            return;
+        }
 
         if (choice == 15001)
         {
@@ -2773,6 +2783,7 @@ void SpectrumEditor::updateVisibility()
     snapButton.setVisible (!graphView || showGraphPanel);     // v0.79
     midQuickButton.setVisible (graphView && showGraphPanel);  // v0.79 (vista normal: botones M/S existentes)
     sideQuickButton.setVisible (graphView && showGraphPanel); // v0.79
+    stereoQuickButton.setVisible (graphView && showGraphPanel); // v0.82
     for (auto* s : { &menuGainA, &menuGainB, &menuGainTrack })
         s->setVisible (showGraphPanel);
 
@@ -3026,7 +3037,7 @@ void SpectrumEditor::updateFilterFromDrag (bool isHighPass, juce::Point<float> p
 
 void SpectrumEditor::drawSpectrumSections (juce::Graphics& g)
 {
-    static const char* labels[6] = { "ANALISIS", "MAPA", "ESCUCHA", "FILTROS (escucha)", "TONAL", "M/S RAPIDO" };
+    static const char* labels[6] = { "ANALISIS", "MAPA", "ESCUCHA", "FILTROS (escucha)", "TONAL", "CANAL RAPIDO" };
     for (int i = 0; i < 6; ++i)
     {
         const auto& r = spectrumSectionRects[i];
@@ -3109,6 +3120,8 @@ void SpectrumEditor::setTonalEnabled (bool shouldShow)
     {
         tonalMixHist.clear();
         tonalRefHist.clear();
+        tonalCentres.clear(); // v0.82
+        tonalBandCount = 0; // v0.82
         tonalLastCaptureMs = 0;
         tonalLastPercentileMs = 0;
         tonalValidBands = 0;
@@ -3396,8 +3409,31 @@ void SpectrumEditor::tonalCaptureAndPercentiles()
         return;
     if (n != tonalBandCount)
     {
-        tonalMixHist.clear();
-        tonalRefHist.clear();
+        // v0.82: no perder el historial si el layout de bandas es el mismo.
+        // Minimizar/restaurar la ventana (o cambiar de canal) resetea las
+        // bandas y reconstruye los mismos centros: ahi el historial vale.
+        // Solo se limpia si el layout cambio de verdad (otro detalle/RTA).
+        bool sameLayout = int (tonalCentres.size()) == n;
+        if (sameLayout)
+        {
+            const auto& cents = rtaLive.getBandCentersHz();
+            for (int i = 0; i < n; ++i)
+            {
+                const float a = tonalCentres[size_t (i)], b = cents[size_t (i)];
+                if (a <= 0.0f || std::abs (b - a) / a > 0.02f)
+                {
+                    sameLayout = false;
+                    break;
+                }
+            }
+        }
+        if (! sameLayout)
+        {
+            tonalMixHist.clear();
+            tonalRefHist.clear();
+            tonalCentres.assign (rtaLive.getBandCentersHz().begin(),
+                                 rtaLive.getBandCentersHz().begin() + n);
+        }
         tonalBandCount = n;
         tonalLastPercentileMs = 0;
     }
@@ -3414,10 +3450,22 @@ void SpectrumEditor::tonalCaptureAndPercentiles()
             mixSnap[size_t (i)] = bandSmoothed[size_t (i)];
             refSnap[size_t (i)] = referenceBandSmoothed[size_t (i)];
         }
-        tonalMixHist.push_back (mixSnap);
-        while (tonalMixHist.size() > 600)
-            tonalMixHist.pop_front();
-        if (processor.hasLoadedReference())
+        // v0.82: no capturar bandas muertas (recien reseteadas, todo -120)
+        // para no envenenar los percentiles tras minimizar/restaurar o ante
+        // un reset de bandas: esa ventana de refill se descarta.
+        float mixMax = -120.0f, refMax = -120.0f;
+        for (int i = 0; i < n; ++i)
+        {
+            mixMax = juce::jmax (mixMax, mixSnap[size_t (i)]);
+            refMax = juce::jmax (refMax, refSnap[size_t (i)]);
+        }
+        if (mixMax > -100.0f)
+        {
+            tonalMixHist.push_back (mixSnap);
+            while (tonalMixHist.size() > 600)
+                tonalMixHist.pop_front();
+        }
+        if (processor.hasLoadedReference() && refMax > -100.0f)
         {
             tonalRefHist.push_back (refSnap);
             while (tonalRefHist.size() > 600)
@@ -5975,7 +6023,7 @@ void SpectrumEditor::resized()
             placeInSection (secRect (0, 2), { { &channel, 186 }, { &refOpacity, 118 } });
             placeInSection (secRect (1, 0), { { &hpFilterBtn, 64 }, { &lpFilterBtn, 64 }, { &audioMonoButton, 118 } });
             placeInSection (secRect (1, 1), { { &tonalButton, 62 }, { &tonalOnlyButton, 88 }, { &eqButton, 84 }, { &snapButton, 72 } }); // v0.81: + Solo tonal
-            placeInSection (secRect (1, 2), { { &midQuickButton, 104 }, { &sideQuickButton, 104 } });
+            placeInSection (secRect (1, 2), { { &midQuickButton, 76 }, { &sideQuickButton, 76 }, { &stereoQuickButton, 92 } }); // v0.82: + Stereo
 
             panel.removeFromTop (2 * secH + secGap + 2);
 
@@ -8715,6 +8763,8 @@ void SpectrumEditor::timerCallback()
         midQuickButton.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
     if (sideQuickButton.getToggleState() != (channel.getSelectedId() == 5))
         sideQuickButton.setToggleState (channel.getSelectedId() == 5, juce::dontSendNotification);
+    if (stereoQuickButton.getToggleState() != (channel.getSelectedId() == 4)) // v0.82
+        stereoQuickButton.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
 
     // v0.78: timeline QC alineado (1 muestra/s).
     {

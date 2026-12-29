@@ -1104,6 +1104,7 @@ private:
     std::array<float, 512> tonalMixP10{}, tonalMixP50{}, tonalMixP90{};
     std::array<float, 512> tonalRefP10{}, tonalRefP50{}, tonalRefP90{};
     int tonalBandCount = 0, tonalValidBands = 0;
+    std::vector<float> tonalCentres; // v0.82: layout con el que se capturo el historial tonal
     float tonalMixOffsetDb = 0.0f, tonalRefOffsetDb = 0.0f;
     bool tonalHaveRef = false;
     juce::int64 tonalLastCaptureMs = 0, tonalLastPercentileMs = 0;
@@ -1451,7 +1452,7 @@ public:
                      stereoButton{scUtf8 ("Estéreo")}, monoButton{"Mono"}, sideButton{"Side"},
                      audioMonoButton{scUtf8 ("Mono (audio)")}, tonalButton{"Tonal"}, tonalOnlyButton{scUtf8 ("Solo tonal")}, // v0.81
                      eqButton{scUtf8 ("EQ sug.")}, snapButton{"Snap"},
-                     midQuickButton{"M (Mid)"}, sideQuickButton{"S (Side)"}; // v0.78/v0.79
+                     midQuickButton{"M (Mid)"}, sideQuickButton{"S (Side)"}, stereoQuickButton{"Stereo"}; // v0.78/v0.79, v0.82 stereo rapido
     SaveIconButton saveButton;
     ABButton ab;
     GraphViewButton graphOnly;
