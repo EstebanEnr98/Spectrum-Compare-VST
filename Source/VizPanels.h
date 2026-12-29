@@ -39,6 +39,8 @@ public:
 
     void setShownState (const std::array<bool, 5>& s) { shown = s; repaint(); } // v0.69: multi-modulo
 
+    void setNamesEnabled (bool v) { namesEnabled = v; } // v0.84: sin tooltips con mas de un modulo
+
     void paint (juce::Graphics& g) override
     {
         const juce::Colour ink = juce::Colour (0xff9a9a9a);
@@ -76,9 +78,11 @@ public:
 
 private:
     std::array<bool, 5> shown { false, false, false, true, false }; // v0.69: modulos visibles
+    bool namesEnabled = true; // v0.84
 
     juce::String tooltipFor (int x, int y) const
     {
+        if (! namesEnabled) return {}; // v0.84: sin nombres con mas de un modulo visible
         static const char* names[kCount] = { "Meter", "Phase Scope", "VU Meter",
                                              "Spectrum Analyzer", "Spectrogram" };
         for (int i = 0; i < kCount; ++i)
@@ -179,6 +183,7 @@ protected:
 
     void paintTitle (juce::Graphics& g) const
     {
+        if (hideTitle) return; // v0.84: sin titulo con mas de un modulo visible
         g.setColour (VizUi::text());
         g.setFont (14.0f);
         g.drawText (title, juce::Rectangle<float> (0.0f, 6.0f, (float) getWidth(), 18.0f),
@@ -187,7 +192,12 @@ protected:
 
     SpectrumProcessor& proc;
     juce::String title;
+    bool hideTitle = false; // v0.84: lo pone el editor segun modVisible
+public:
+    void setHideTitle (bool v) { hideTitle = v; }
+protected:
 };
+
 
 // ---------------------------------------------------------------------------
 // METER: barras L/R (peak dBFS), lecturas PEAK / RMS / LUFS I / DR y barra
@@ -737,10 +747,14 @@ public:
         g.fillAll (bg());
         // v0.84: titulo a la izquierda tras los chips; el titulo centrado de
         // la base quedaba tapado por el chip FACTORY en paneles angostos.
+        // Con mas de un modulo visible no se dibuja (mismo criterio que la base).
+        if (! hideTitle)
+        {
         g.setColour (VizUi::text());
         g.setFont (14.0f);
         g.drawText (title, juce::Rectangle<float> (370.0f, 6.0f, 170.0f, 18.0f),
                     juce::Justification::centredLeft, false);
+        }
         const int mode = effectiveMode(); // 0 VU, 1 PPM, 2 RMS (segun Meter Type)
 
         // Selector VU / PPM / RMS

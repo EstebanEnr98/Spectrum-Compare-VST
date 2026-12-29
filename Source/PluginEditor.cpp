@@ -14257,6 +14257,17 @@ void SpectrumEditor::applyModVisibility()
     panels[3]->setVisible (modVisible[4]);
     vizTabBar.setShownState (modVisible);
 
+    // v0.84: con mas de un modulo visible se quitan los textos de titulo de
+    // los paneles (p. ej. "VU Meter", "Spectrum Analyzer") y los nombres de
+    // la tab bar; en solitario se mantienen.
+    int visCount = 0;
+    for (int i = 0; i < 5; ++i)
+        visCount += modVisible[i] ? 1 : 0;
+    const bool multiMod = visCount > 1;
+    for (auto* panel : panels)
+        panel->setHideTitle (multiMod);
+    vizTabBar.setNamesEnabled (! multiMod);
+
     // vizTab legacy (compatibilidad): primer modulo visible
     int firstVis = 3;
     for (int i = 0; i < 5; ++i)
