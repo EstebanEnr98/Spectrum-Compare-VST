@@ -97,11 +97,11 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
                 // (media movil de |x|^p): su cola en tension tras una
                 // rafaga cae rapido, como la aguja de referencia (con la
                 // exponencial tau10ms la rafaga de 20 ms leia ~4 dB alto).
-                // v0.72: en modo medido el detector es rectificado
-                // promedio (p=1) calibrado por pico de seno (pi/2);
-                // fuera de ese modo sigue el P-norm elegible.
-                const double ap = measuredMode ? double (std::fabs (s[k]))
-                                               : std::pow (double (std::fabs (s[k])), double (pNormP));
+                // v0.72/73: en modo medido el detector es casi
+                // rectificado promedio (p=0.975) calibrado por pico de
+                // seno; fuera de ese modo sigue el P-norm elegible.
+                const double pEff = measuredMode ? double (measuredDetP) : double (pNormP);
+                const double ap = std::pow (double (std::fabs (s[k])), pEff);
                 double meanP;
                 if (measuredMode && detWinN > 0 && winRing.size() == (size_t) 4 * (size_t) detWinN)
                 {
@@ -115,8 +115,8 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
                     powEnvP[k] = vuC * powEnvP[k] + (1.0 - vuC) * ap;
                     meanP = powEnvP[k];
                 }
-                target = measuredMode ? meanP * 1.5707963267948966 // pi/2 (v0.72: cal. por pico)
-                                      : std::pow (std::max (0.0, meanP), 1.0 / double (pNormP)) * double (pNormCal);
+                target = std::pow (std::max (0.0, meanP), 1.0 / pEff)
+                       * double (measuredMode ? measuredDetCal : pNormCal); // v0.73
             }
             else
             {
@@ -287,12 +287,18 @@ void VuPpm::setSpecBallistics (double riseMs, double fallMs, double overshootPct
     outPolesOn = measuredMode;
     if (measuredMode)
     {
-        // v0.72: constantes del ajuste conjunto (ver VuPpm.h)
-        vuOmegaAtk = 47.9996; vuZetaAtk = 0.7002;
-        vuOmegaRel = 44.3555; vuZetaRel = 0.2858;
-        outPole1AtkMs = 30.7067f; outPole1RelMs = 29.0578f; outPole2Ms = 23.5795f;
-        outPole3AtkMs = 46.3714f; outPole3RelMs = 44.7445f;
-        detWinMs = 5.0;
+        // v0.72/73: constantes del ajuste conjunto (ver VuPpm.h)
+        vuOmegaAtk = 46.5561; vuZetaAtk = 0.669;
+        vuOmegaRel = 44.7968; vuZetaRel = 0.3186;
+        outPole1AtkMs = 32.2644f; outPole1RelMs = 27.7733f; outPole2Ms = 23.6974f;
+        outPole3AtkMs = 45.9077f; outPole3RelMs = 42.3258f;
+        measuredDetP = 0.975f;
+        {
+            const double mp = std::tgamma (0.5 * (double (measuredDetP) + 1.0))
+                            / (std::sqrt (3.141592653589793) * std::tgamma (0.5 * (double (measuredDetP) + 2.0)));
+            measuredDetCal = float (1.0 / std::pow (mp, 1.0 / double (measuredDetP))); // cal. por pico
+        }
+        detWinMs = 13.25;
         detWinN = std::max (1, (int) std::round (detWinMs / 1000.0 * sr));
         winRing.assign ((size_t) 4 * (size_t) detWinN, 0.0);
         for (int k = 0; k < 4; ++k)

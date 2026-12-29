@@ -216,16 +216,18 @@ private:
     float peakEnv[4] { 0.0f, 0.0f, 0.0f, 0.0f };
     double ballEnv[4] { 0.0, 0.0, 0.0, 0.0 }; // potencia para modo integrador
     // v0.62: modo medido (VU-mode 3). v0.72: recalibracion completa
-    // (vu-tests 1-23): detector rectificado promedio con ventana
-    // rectangular de 5 ms (anillo de |x|) calibrado por PICO de seno
-    // (0 VU = pico del seno en CAL; un seno sostenido a -18 dBFS RMS
-    // lee +3.0 como VUMT en todo el rango 20 Hz-10 kHz) + resorte
-    // asimetrico y TRES polos de salida. Ajuste conjunto sobre
-    // seno/ruido/rafagas/pulsos 2-100 ms/kick/snare/graves: error
-    // tipico <=0.2 dB (aproximacion identificada, no el codigo
-    // interno de VUMT).
+    // (vu-tests 1-23): detector casi-rectificado (p=0.975) con ventana
+    // rectangular calibrado por PICO de seno (0 VU = pico del seno en
+    // CAL; un seno sostenido a -18 dBFS RMS lee +3.0 como VUMT en todo
+    // el rango 20 Hz-10 kHz) + resorte asimetrico y TRES polos de
+    // salida. v0.73: ajuste fino a frecuencia completa (ventana
+    // 13.25 ms): error maximo <=0.14 dB sobre seno/ruido/rafagas/
+    // pulsos 2-100 ms/kick/snare/graves (aproximacion identificada,
+    // no el codigo interno de VUMT).
     bool   measuredMode = false;
     bool   outPolesOn = false;
+    float  measuredDetP = 0.975f;   // v0.73: exponente del detector medido
+    float  measuredDetCal = 1.57f;  // v0.73: cal. por pico (se recalcula en setSpecBallistics)
     double detWinMs = 5.0;
     int    detWinN = 0;
     std::vector<double> winRing;  // 4 canales x detWinN muestras de |x|^p
