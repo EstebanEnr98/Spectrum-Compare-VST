@@ -44,7 +44,7 @@ public:
     static juce::Rectangle<int> toggleRect()       { return { kCount * 34 + 10, 0, 32, 26 }; }
     static int preferredWidth()                    { return kShowDarkToggle ? toggleRect().getRight() : kCount * 34 - 2; }
 
-    void setSelected (VizTab t) { selected = t; repaint(); }
+    void setShownState (const std::array<bool, 5>& s) { shown = s; repaint(); } // v0.69: multi-modulo
     void setDark (bool d)       { dark = d; repaint(); }
 
     void paint (juce::Graphics& g) override
@@ -53,7 +53,7 @@ public:
         for (int i = 0; i < kCount; ++i)
         {
             const auto r = tabRect (i).toFloat();
-            const bool on = (int) selected == i;
+            const bool on = shown[i]; // v0.69: multi-modulo
             if (on)
             {
                 g.setColour (juce::Colour (0xff3a3020));
@@ -112,7 +112,7 @@ public:
     }
 
 private:
-    VizTab selected = VizTab::spectrum;
+    std::array<bool, 5> shown { false, false, false, true, false }; // v0.69: modulos visibles
     bool dark = false;
 
     juce::String tooltipFor (int x, int y) const
@@ -1017,9 +1017,9 @@ private:
             g.setColour (clipOn ? juce::Colour (0xffff3131)
                                 : pkOn ? juce::Colour (0xffffa61e)
                                        : juce::Colour (0xff3a3a3a));
-            g.fillRoundedRectangle (sq, 3.0f);
+            g.fillEllipse (sq); // v0.69: circular
             g.setColour (VizUi::dim());
-            g.drawRoundedRectangle (sq, 3.0f, 1.0f);
+            g.drawEllipse (sq, 1.0f);
         }
     }
 

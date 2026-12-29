@@ -485,12 +485,20 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // v0.42: pestanas de visualizacion y modo oscuro (preferencia guardada).
     addAndMakeVisible (vizTabBar);
     for (auto* c : vizPanelPtrs()) addChildComponent (*c);
-    vizTabBar.onSelect = [this] (VizTab t) { setVizTab (t); };
+    vizTabBar.onSelect = [this] (VizTab t) { toggleModule (t); }; // v0.69: cada icono muestra/oculta su modulo
+    for (auto& sp : modSplitters)
+        addAndMakeVisible (sp); // v0.69: divisores entre modulos, arriba de los paneles
+    for (int i = 0; i < 4; ++i)
+    {
+        const int idx = i;
+        modSplitters[i].onDrag = [this, idx] (int dy) { dragModuleBoundary (idx, dy); };
+        modSplitters[i].onDragEnd = [this] { saveModSettings(); };
+    }
     darkMode = true;  // v0.43: el modo oscuro reemplaza al claro
     vizTabBar.setDark (darkMode);
     for (auto* c : vizPanelPtrs()) c->setDark (darkMode);
-    // v0.68: arranca en la ultima pestana usada (se guarda en el proyecto)
-    applyVizTab (static_cast<VizTab> (juce::jlimit (0, 4, int (processor.getUiSetting ("vizTab", (int) VizTab::spectrum)))));
+    restoreModSettings(); // v0.69: visibilidad/alturas de la ultima sesion (o migracion v0.68)
+    applyModVisibility();
     setSize (1040, 780);
     setResizable (true, true);
     setResizeLimits (800, 650, 1800, 1200);
@@ -2938,17 +2946,28 @@ void SpectrumEditor::resized()
         if (graphMenuExpanded)
             panelArea.removeFromBottom (kGraphPanelHeight);
 
-        graph = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (76).withTrimmedBottom (38);
-        graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
-        // The delta lane geometry is shared by the curve and zone-bar views.
-        if (deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2))
+        // v0.69: pila modular; el rect del Espectro vuelve de layoutModules
+        const auto areaFull = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (76).withTrimmedBottom (38);
+        graph = layoutModules (areaFull);
+        if (modVisible[3])
         {
-            const float laneH = juce::jmax (56.0f, graph.getHeight() * 0.30f);
-            deltaLane = graph.withTrimmedTop (graph.getHeight() - laneH);
-            graph = graph.withHeight (graph.getHeight() - laneH);
+            if (onlySpectrumModule()) // legado: % de altura cuando el Espectro es el unico modulo
+                graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
+            // The delta lane geometry is shared by the curve and zone-bar views.
+            if (deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2))
+            {
+                const float laneH = juce::jmax (56.0f, graph.getHeight() * 0.30f);
+                deltaLane = graph.withTrimmedTop (graph.getHeight() - laneH);
+                graph = graph.withHeight (graph.getHeight() - laneH);
+            }
+            else
+            {
+                deltaLane = {};
+            }
         }
         else
         {
+            graph = juce::Rectangle<float> (areaFull.getX(), areaFull.getY(), areaFull.getWidth(), 1.0f);
             deltaLane = {};
         }
         // The brush sits in the top-right corner of the plot (top-left while
@@ -3012,16 +3031,27 @@ void SpectrumEditor::resized()
 
     auto bottom = all.removeFromBottom (255);
     referenceSlots.setBounds (all.removeFromBottom (32).reduced (25, 2));
-    graph = all.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (76).withTrimmedBottom (39);
-    graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
-    if (deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2))
+    // v0.69: pila modular (igual que en graphView)
+    const auto areaFull = all.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (76).withTrimmedBottom (39);
+    graph = layoutModules (areaFull);
+    if (modVisible[3])
     {
-        const float laneH = juce::jmax (56.0f, graph.getHeight() * 0.30f);
-        deltaLane = graph.withTrimmedTop (graph.getHeight() - laneH);
-        graph = graph.withHeight (graph.getHeight() - laneH);
+        if (onlySpectrumModule())
+            graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
+        if (deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2))
+        {
+            const float laneH = juce::jmax (56.0f, graph.getHeight() * 0.30f);
+            deltaLane = graph.withTrimmedTop (graph.getHeight() - laneH);
+            graph = graph.withHeight (graph.getHeight() - laneH);
+        }
+        else
+        {
+            deltaLane = {};
+        }
     }
     else
     {
+        graph = juce::Rectangle<float> (areaFull.getX(), areaFull.getY(), areaFull.getWidth(), 1.0f);
         deltaLane = {};
     }
     const int brushX = bandViewEnabled ? int (graph.getX()) + 6 : int (graph.getRight()) - 36;
@@ -3429,7 +3459,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
     }
     // v0.42: en las otras pestanas solo se dibuja la barra superior (y la
     // inferior en vista normal); el panel de la pestana cubre el area del grafico.
-    if (vizTab != VizTab::spectrum)
+    if (! modVisible[3]) // v0.69: sin modulo Espectro no se dibuja el grafico
     {
         g.fillAll (darkMode ? VizUi::darkBg() : Colors::bg);
         g.drawImage (staticLayer, 0, 0, getWidth(), 76, 0, 0, getWidth(), 76);
@@ -9713,34 +9743,149 @@ std::array<VizPanelBase*, 4> SpectrumEditor::vizPanelPtrs()
     return { &meterPanel, &phasePanel, &vuPanel, &spectroPanel };
 }
 
-void SpectrumEditor::applyVizTab (VizTab t)
+// v0.69: modulos simultaneos tipo Metering (ver VU + Espectro a la vez).
+// Orden de pila: Meter, Phase, VU, Spectrogram, Spectrum (el grafico).
+void SpectrumEditor::applyModVisibility()
 {
-    vizTab = t;
-    processor.vizTab.store ((int) t, std::memory_order_relaxed);
-    vizTabBar.setSelected (t);
+    const auto panels = vizPanelPtrs(); // meter, phase, vu, spectro
+    panels[0]->setVisible (modVisible[0]);
+    panels[1]->setVisible (modVisible[1]);
+    panels[2]->setVisible (modVisible[2]);
+    panels[3]->setVisible (modVisible[4]);
+    vizTabBar.setShownState (modVisible);
 
-    // Meter=0, Phase=1, VU=2, Spectrogram=3 en el array de paneles.
-    const int panelIndex = t == VizTab::meter ? 0 : t == VizTab::phase ? 1 : t == VizTab::vu ? 2
-                         : t == VizTab::spectrogram ? 3 : -1;
-    const auto panels = vizPanelPtrs();
-    for (int i = 0; i < 4; ++i)
-        panels[(size_t) i]->setVisible (i == panelIndex);
+    // vizTab legacy (compatibilidad): primer modulo visible
+    int firstVis = 3;
+    for (int i = 0; i < 5; ++i)
+        if (modVisible[i]) { firstVis = i; break; }
+    vizTab = static_cast<VizTab> (firstVis);
+    processor.vizTab.store (firstVis, std::memory_order_relaxed);
 
-    // Controles del analizador que viven sobre el grafico: solo en su pestana.
-    const bool spectrum = t == VizTab::spectrum;
-    ab.setVisible (spectrum);
-    overlayButton.setVisible (spectrum);
-    deltaButton.setVisible (spectrum);
-    brushButton.setVisible (spectrum);
+    // Controles del analizador que viven sobre el grafico: solo con Espectro visible.
+    ab.setVisible (modVisible[3]);
+    overlayButton.setVisible (modVisible[3]);
+    deltaButton.setVisible (modVisible[3]);
+    brushButton.setVisible (modVisible[3]);
     repaint();
 }
 
-void SpectrumEditor::setVizTab (VizTab t)
+void SpectrumEditor::toggleModule (VizTab t)
 {
-    processor.setUiSetting ("vizTab", (int) t); // v0.68: persistir para la proxima apertura
-    applyVizTab (t);
+    const int idx = (int) t;
+    if (idx < 0 || idx > 4)
+        return;
+
+    bool anyOther = false;
+    for (int i = 0; i < 5; ++i)
+        if (i != idx && modVisible[i])
+            anyOther = true;
+
+    if (modVisible[idx] && ! anyOther)
+        return; // siempre queda al menos un modulo visible
+
+    modVisible[idx] = ! modVisible[idx];
+    saveModSettings();
+    applyModVisibility();
     resized();
-    repaint();
+}
+
+void SpectrumEditor::dragModuleBoundary (int which, int dy)
+{
+    const int top = splitTop[which], bot = splitBot[which];
+    if (top < 0 || bot < 0 || modScale <= 0.0)
+        return;
+
+    const double dh = double (dy) / modScale;
+    const double newTop = juce::jmax (60.0, modHeights[top] + dh);
+    const double applied = newTop - modHeights[top];
+    modHeights[top] = newTop;
+    modHeights[bot] = juce::jmax (60.0, modHeights[bot] - applied);
+    resized();
+}
+
+void SpectrumEditor::saveModSettings()
+{
+    for (int i = 0; i < 5; ++i)
+    {
+        processor.setUiSetting (juce::String ("vizModVis") + juce::String (i), modVisible[i]);
+        processor.setUiSetting (juce::String ("vizModH") + juce::String (i), modHeights[i]);
+    }
+}
+
+void SpectrumEditor::restoreModSettings()
+{
+    const bool hasMod = ! processor.getUiSetting ("vizModVis3", juce::var()).isVoid();
+
+    if (! hasMod)
+    {
+        // Migracion v0.68: se guardaba una sola pestana ("vizTab")
+        const int oldTab = juce::jlimit (0, 4, int (processor.getUiSetting ("vizTab", 3)));
+        for (int i = 0; i < 5; ++i)
+            modVisible[i] = (i == oldTab);
+        return;
+    }
+
+    bool any = false;
+    for (int i = 0; i < 5; ++i)
+    {
+        modVisible[i] = bool (processor.getUiSetting (juce::String ("vizModVis") + juce::String (i), false));
+        const double h = double (processor.getUiSetting (juce::String ("vizModH") + juce::String (i), modHeights[i]));
+        if (h > 40.0)
+            modHeights[i] = h;
+        any = any || modVisible[i];
+    }
+
+    if (! any)
+        modVisible[3] = true;
+}
+
+juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> area)
+{
+    const auto panels = vizPanelPtrs(); // meter, phase, vu, spectro
+    const int panelOfMod[5] = { 0, 1, 2, -1, 3 }; // Spectrum(3) = rect del grafico
+
+    double sumH = 0.0;
+    for (int i = 0; i < 5; ++i)
+        if (modVisible[i])
+            sumH += modHeights[i];
+
+    modScale = sumH > 1.0 ? double (area.getHeight()) / sumH : 1.0;
+
+    for (auto& sp : modSplitters)
+        sp.setVisible (false);
+
+    juce::Rectangle<float> spectrumRect;
+    float y = area.getY();
+    int prevVis = -1, splitIdx = 0;
+
+    for (int i = 0; i < 5; ++i)
+    {
+        if (! modVisible[i])
+            continue;
+
+        const float h = float (modHeights[i] * modScale);
+        const juce::Rectangle<float> r (area.getX(), y, area.getWidth(), h);
+
+        if (panelOfMod[i] >= 0)
+            panels[panelOfMod[i]]->setBounds (r.toType<int>());
+        else
+            spectrumRect = r;
+
+        if (prevVis >= 0 && splitIdx < 4)
+        {
+            splitTop[splitIdx] = prevVis;
+            splitBot[splitIdx] = i;
+            auto& sp = modSplitters[splitIdx];
+            sp.setBounds (area.getX(), int (y) - 4, area.getWidth(), 8);
+            sp.setVisible (true);
+            ++splitIdx;
+        }
+
+        prevVis = i;
+        y += h;
+    }
+
+    return spectrumRect;
 }
 
 void SpectrumEditor::setDarkMode (bool d)
@@ -9755,9 +9900,8 @@ void SpectrumEditor::setDarkMode (bool d)
 
 void SpectrumEditor::layoutVizArea()
 {
-    const int bottom = juce::jmax (80, int (graph.getBottom()));
-    const juce::Rectangle<int> area (8, 76, juce::jmax (1, getWidth() - (meterCollapsed ? 24 : 100)), juce::jmax (1, bottom - 76));
-    for (auto* c : vizPanelPtrs()) c->setBounds (area);
+    // v0.69: los modulos los ubica layoutModules() durante resized();
+    // aca solo queda la barra de iconos de modulos.
     const int tabW = VizTabBar::preferredWidth();
     vizTabBar.setBounds (juce::jmax (0, (getWidth() - tabW) / 2), 46, tabW, 26);
 }

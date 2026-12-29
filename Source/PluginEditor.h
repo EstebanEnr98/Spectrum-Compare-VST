@@ -110,6 +110,37 @@ public:
     }
 };
 
+// v0.69: divisor arrastrable entre dos modulos del area de visualizacion
+// (re-dimensiona alturas; coordenadas de pantalla para no saltar al moverlo).
+struct ModuleSplitter : public juce::Component
+{
+    std::function<void (int)> onDrag;
+    std::function<void()> onDragEnd;
+    int lastScreenY = 0;
+
+    ModuleSplitter() { setMouseCursor (juce::MouseCursor::UpDownResizeCursor); }
+
+    void paint (juce::Graphics& g) override
+    {
+        const float cy = getHeight() * 0.5f;
+        g.setColour (juce::Colour (0xff555555));
+        g.drawLine (getWidth() * 0.5f - 18.0f, cy, getWidth() * 0.5f + 18.0f, cy, 2.0f);
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override { lastScreenY = e.getScreenY(); }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        const int sy = e.getScreenY();
+        const int dy = sy - lastScreenY;
+        lastScreenY = sy;
+        if (dy != 0 && onDrag)
+            onDrag (dy);
+    }
+
+    void mouseUp (const juce::MouseEvent&) override { if (onDragEnd) onDragEnd(); }
+};
+
 class GraphViewButton : public juce::TextButton
 {
 public:
@@ -854,7 +885,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 {
 public:
     static constexpr const char* kUiVersion = "SC 0.9.0";
-    static constexpr const char* kReleaseVersion = "0.68";
+    static constexpr const char* kReleaseVersion = "0.69";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 182;
     // Reffrey reference adaptation: compensate the display slope of the
@@ -1143,16 +1174,28 @@ public:
     void setMeterStyle (int style);
 
     // v0.42: pestanas de visualizacion (Meter / Phase / VU / Spectrum / Spectrogram) y modo oscuro.
-    VizTab vizTab = VizTab::spectrum;
+    // v0.69: modulos simultaneos tipo Metering: varios visibles a la vez,
+    // cada uno reescalable con divisores y ocultable; se persiste todo.
+    VizTab vizTab = VizTab::spectrum; // primer modulo visible (compatibilidad)
+    std::array<bool, 5> modVisible { false, false, false, true, false }; // Meter/Phase/VU/Spectrum/Spectrogram
+    std::array<double, 5> modHeights { 200.0, 200.0, 280.0, 360.0, 260.0 };
+    double modScale = 1.0;
+    int splitTop[4] { -1, -1, -1, -1 }, splitBot[4] { -1, -1, -1, -1 };
     bool darkMode = false;
     VizTabBar vizTabBar;
     MeterPanel meterPanel { processor };
     PhasePanel phasePanel { processor };
     VuPanel vuPanel { processor };
     SpectrogramPanel spectroPanel { processor };
+    std::array<ModuleSplitter, 4> modSplitters;
     std::array<VizPanelBase*, 4> vizPanelPtrs();
-    void applyVizTab (VizTab t);
-    void setVizTab (VizTab t);
+    void applyModVisibility();
+    void toggleModule (VizTab t);
+    void dragModuleBoundary (int which, int dy);
+    void saveModSettings();
+    void restoreModSettings();
+    juce::Rectangle<float> layoutModules (juce::Rectangle<float> area);
+    bool onlySpectrumModule() const { return modVisible[3] && ! (modVisible[0] || modVisible[1] || modVisible[2] || modVisible[4]); }
     void setDarkMode (bool d);
     void layoutVizArea();
 
