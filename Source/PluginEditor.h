@@ -1,5 +1,10 @@
 #pragma once
 
+#include <atomic>
+#include <mutex>
+#include <thread>
+#include <vector>
+
 #include "WheelComboBox.h"
 
 #include "PluginProcessor.h"
@@ -176,6 +181,8 @@ public:
     std::function<void (int)> onLoadSlot;
     std::function<void (int)> onRemoveSlot;
     std::function<void()> onTogglePane;
+    std::function<void()> onRecommendBank; // v0.82
+    std::function<void (int)> onAddSlotToBank; // v0.82
 
     void refresh();
     void setPaneOpen (bool open) { paneOpen = open; repaint(); }
@@ -903,7 +910,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
                        public juce::FileDragAndDropTarget
 {
 public:
-    static constexpr const char* kReleaseVersion = "0.81";
+    static constexpr const char* kReleaseVersion = "0.82";
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 190; // v0.81: panel en 3 secciones + ganancias + slots
     // Reffrey reference adaptation: compensate the display slope of the
@@ -1047,6 +1054,29 @@ private:
     void setEqAvgIdx (int idx); // v0.81: promedio temporal EQ sug.
     void setEqDeadIdx (int idx); // v0.81: zona muerta EQ sug.
     void setEqWideZone (bool wide); // v0.81: zona ancha ±1 oct
+    // v0.82: banco de referencias + recomendador.
+    struct BankEntry; // definicion completa junto a los miembros EQ
+    void loadRefBank();
+    void saveRefBank();
+    static bool analyseBankFile (const juce::File&, BankEntry& out);
+    void startBankImport (std::vector<juce::File> files);
+    void finishBankImport();
+    void chooseBankFiles();
+    void chooseBankFolder();
+    void clearRefBank();
+    void addSlotReferenceToBank (int slot);
+    void showRefBankTable();
+    void showBankRecommendations();
+    void showBankRankingMenu();
+    bool buildMixProfile (BankEntry& mix) const;
+    void loadBankEntry (int bankIndex);
+    static int bankPitchClass (float freq); // v0.82
+    static void bankKeyFromChroma (const double chroma[12], int& tonic, int& mode, float& confidence);
+    static juce::String bankKeyName (int tonic, int mode);
+    static juce::String bankFreqLabel (float freq);
+    static void bankFindPeak (const std::vector<float>& centres, const std::vector<float>& db,
+                              float lo, float hi, float& freqOut, float& relOut, float broadbandAvgDb);
+    static float bankEntryScore (const BankEntry& cand, const BankEntry& mix, float scores[5]);
     void computeEqSuggest();
     void drawEqSuggest (juce::Graphics&);
     void captureSnapshot();
@@ -1104,6 +1134,35 @@ private:
     int eqAvgIdx = 2; // 15 s por defecto
     int eqDeadIdx = 1; // 1 dB por defecto
     bool eqWideZone = true;
+    // v0.82: banco de referencias. Cada entrada se analiza offline al
+    // importarla (espectro por octavas, picos graves/agudos, key y BPM
+    // estimados) y se persiste en ReferenceBank.json junto a los presets.
+    struct BankEntry
+    {
+        juce::String name, path;
+        double durationSec = 0.0;
+        float octaveDb[10] = {};
+        bool octaveValid = false;
+        float lowPeakHz = 0.0f, lowPeakRelDb = -120.0f;
+        float highPeakHz = 0.0f, highPeakRelDb = -120.0f;
+        int keyTonic = -1; // 0=Do .. 11=Si
+        int keyMode = -1;  // 0 mayor, 1 menor
+        float keyConfidence = 0.0f;
+        float bpm = 0.0f;
+        float bpmConfidence = 0.0f;
+    };
+
+    std::vector<BankEntry> refBank;
+    std::vector<int> bankRanking;       // ultimo orden recomendado (indices a refBank)
+    std::vector<int> bankRankingScores; // puntaje 0..100 alineado con bankRanking
+    std::thread bankThread;
+    std::atomic<bool> bankImportRunning{false};
+    std::atomic<bool> bankImportAbort{false};
+    std::atomic<int> bankImportDone{0};
+    bool bankImportActive = false;
+    int bankImportTotal = 0;
+    std::mutex bankMutex;
+    std::vector<BankEntry> bankImportResults;
     bool snapEnabled = false;
     bool snapValid = false;
     bool snapHaveRef = false;

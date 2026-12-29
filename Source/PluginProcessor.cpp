@@ -2210,6 +2210,11 @@ double SpectrumProcessor::referenceBpm() const
     return host > 1.0 ? host : 120.0;
 }
 
+double SpectrumProcessor::hostBpm() const // v0.82
+{
+    return hostBpmValue.load();
+}
+
 bool SpectrumProcessor::referenceHasTempo() const
 {
     const juce::ScopedLock lock (refsLock);
@@ -3544,6 +3549,14 @@ juce::String SpectrumProcessor::referenceName (int index) const
     const juce::ScopedLock lock (refsLock);
     return (index >= 0 && index < int (references.size()) && references[size_t (index)] != nullptr)
         ? references[size_t (index)]->name
+        : juce::String();
+}
+
+juce::String SpectrumProcessor::referencePath (int index) const // v0.82
+{
+    const juce::ScopedLock lock (refsLock);
+    return (index >= 0 && index < int (references.size()) && references[size_t (index)] != nullptr)
+        ? references[size_t (index)]->path
         : juce::String();
 }
 

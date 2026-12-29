@@ -186,6 +186,7 @@ public:
     // True when at least one slot holds a decoded reference (holes do not count).
     bool hasLoadedReference() const;
     juce::String referenceName (int index) const;
+    juce::String referencePath (int index) const; // v0.82: ruta del archivo del slot
     juce::String activeReferenceName() const;
     int activeReferenceIndex() const;
     std::array<float, bins> referenceSpectrum() const;
@@ -216,6 +217,7 @@ public:
     // Tempo used to quantize cue points onto the beat grid. When the loaded
     // reference has no explicit BPM, the host tempo is used, then 120 BPM.
     double referenceBpm() const;
+    double hostBpm() const; // v0.82: tempo del host (0 si no hay playhead)
     bool referenceHasTempo() const;
     double referenceBarSeconds() const;
     void   setReferenceBpm (double bpm);

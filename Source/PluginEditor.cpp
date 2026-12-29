@@ -360,6 +360,9 @@ void ReferenceSlotBar::mouseDown (const juce::MouseEvent& e)
         if (loaded)
             menu.addItem (2, juce::String (juce::CharPointer_UTF8 ("Quitar de la ranura")));
         menu.addItem (3, juce::String (juce::CharPointer_UTF8 ("Abrir panel de referencia")));
+        menu.addItem (4, scUtf8 ("Recomendar desde el banco...")); // v0.82
+        if (loaded)
+            menu.addItem (5, scUtf8 ("Agregar esta referencia al banco")); // v0.82
 
         juce::Component::SafePointer<ReferenceSlotBar> safe (this);
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
@@ -369,6 +372,8 @@ void ReferenceSlotBar::mouseDown (const juce::MouseEvent& e)
                                 if (chosen == 1 && safe->onLoadSlot) safe->onLoadSlot (index);
                                 else if (chosen == 2 && safe->onRemoveSlot) safe->onRemoveSlot (index);
                                 else if (chosen == 3 && safe->onSelectSlot) safe->onSelectSlot (index);
+                                else if (chosen == 4 && safe->onRecommendBank) safe->onRecommendBank();
+                                else if (chosen == 5 && safe->onAddSlotToBank) safe->onAddSlotToBank (index);
                             });
         return;
     }
@@ -1163,6 +1168,9 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
             referenceSlots.refresh();
         }
     };
+    referenceSlots.onRecommendBank = [this] { showBankRecommendations(); }; // v0.82
+    referenceSlots.onAddSlotToBank = [this] (int index) { addSlotReferenceToBank (index); }; // v0.82
+    loadRefBank(); // v0.82
 
     // Restore the reference transport preferences.
     processor.setReferenceLoop (bool (processor.getUiSetting ("refLoop", true)));
@@ -1486,6 +1494,9 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
 
 SpectrumEditor::~SpectrumEditor()
 {
+    bankImportAbort.store (true); // v0.82
+    if (bankThread.joinable())
+        bankThread.join();
     processor.vizTab.store (3);   // v0.42: no seguir analizando al cerrar
     setLookAndFeel (nullptr);
 }
@@ -2455,6 +2466,27 @@ void SpectrumEditor::showSettingsMenu()
         menu.addSubMenu (scUtf8 ("EQ sug.: zona muerta"), deadMenu);
     }
     menu.addItem (15023, scUtf8 ("EQ sug.: comparar por zona ancha (±1 oct)"), true, eqWideZone); // v0.81
+    { // v0.82: banco de referencias
+        juce::PopupMenu bankMenu;
+        bankMenu.addItem (15201, scUtf8 ("Agregar archivos al banco..."));
+        bankMenu.addItem (15202, scUtf8 ("Agregar carpeta al banco..."));
+        bankMenu.addItem (15203, scUtf8 ("Recomendar para mi mezcla..."));
+        bankMenu.addItem (15204, scUtf8 ("Ver banco (analisis)"));
+        juce::PopupMenu removeMenu;
+        if (refBank.empty())
+        {
+            removeMenu.addItem (0, scUtf8 ("(banco vacio)"), false);
+        }
+        else
+        {
+            for (int i = 0; i < int (refBank.size()); ++i)
+                removeMenu.addItem (15400 + i, refBank[size_t (i)].name.substring (0, 48));
+        }
+        bankMenu.addSubMenu (scUtf8 ("Quitar del banco"), removeMenu);
+        bankMenu.addSeparator();
+        bankMenu.addItem (15206, scUtf8 ("Vaciar el banco"), ! refBank.empty());
+        menu.addSubMenu (scUtf8 ("Banco de referencias"), bankMenu);
+    }
     menu.addItem (15017, scUtf8 ("Capturar snapshot de curvas"));
     menu.addItem (15018, scUtf8 ("Mostrar snapshot"), true, snapEnabled);
     menu.addItem (15019, scUtf8 ("Copiar curva EQ sugerida"));
@@ -2598,6 +2630,45 @@ void SpectrumEditor::showSettingsMenu()
         if (choice == 15023) // v0.81
         {
             safe->setEqWideZone (! safe->eqWideZone);
+            return;
+        }
+        if (choice == 15201) // v0.82
+        {
+            safe->chooseBankFiles();
+            return;
+        }
+        if (choice == 15202) // v0.82
+        {
+            safe->chooseBankFolder();
+            return;
+        }
+        if (choice == 15203) // v0.82
+        {
+            safe->showBankRecommendations();
+            return;
+        }
+        if (choice == 15204) // v0.82
+        {
+            safe->showRefBankTable();
+            return;
+        }
+        if (choice == 15206) // v0.82
+        {
+            safe->clearRefBank();
+            return;
+        }
+        if (choice >= 15400) // v0.82: quitar del banco
+        {
+            const int idx = choice - 15400;
+            if (idx >= 0 && idx < int (safe->refBank.size()))
+            {
+                const auto removedName = safe->refBank[size_t (idx)].name;
+                safe->refBank.erase (safe->refBank.begin() + idx);
+                safe->saveRefBank();
+                safe->status.setText (scUtf8 ("Banco: quitada: ") + removedName,
+                                      juce::dontSendNotification);
+                safe->repaint();
+            }
             return;
         }
         if (choice == 15017)
@@ -4367,6 +4438,1008 @@ void SpectrumEditor::setEqWideZone (bool wide) // v0.81
                          : scUtf8 ("EQ sug.: comparacion por octava (±1/2 oct)"),
                     juce::dontSendNotification);
 }
+//==============================================================================
+// v0.82: banco de referencias. Analisis offline por archivo (sin tocar los
+// slots): espectro promedio por octavas y en bandas finas (para picos
+// graves/agudos), cromagrama -> key (Krumhansl-Schmuckler) y flujo de
+// onset -> autocorrelacion -> BPM. Todo en el hilo de importacion; el hilo
+// de mensajes solo lee resultados ya terminados.
+
+int SpectrumEditor::bankPitchClass (float freq)
+{
+    const double midi = 69.0 + 12.0 * std::log2 (double (freq) / 440.0);
+    int pc = int (std::round (midi)) % 12;
+    return pc < 0 ? pc + 12 : pc;
+}
+
+void SpectrumEditor::bankKeyFromChroma (const double chromaIn[12], int& tonicOut, int& modeOut,
+                                        float& confidenceOut)
+{
+    tonicOut = -1;
+    modeOut = -1;
+    confidenceOut = 0.0f;
+    static const double majorProfile[12] = { 6.35, 2.23, 3.48, 2.33, 4.38, 4.09,
+                                             2.53, 5.19, 2.39, 3.66, 2.29, 2.88 };
+    static const double minorProfile[12] = { 6.33, 2.68, 3.52, 5.38, 2.60, 3.35,
+                                             4.53, 2.54, 3.17, 2.69, 3.34, 3.17 };
+    double chroma[12] = {};
+    double sum = 0.0;
+    for (int i = 0; i < 12; ++i)
+    {
+        chroma[i] = juce::jmax (0.0, chromaIn[i]);
+        sum += chroma[i];
+    }
+    if (sum <= 0.0)
+        return;
+    for (int i = 0; i < 12; ++i)
+        chroma[i] /= sum;
+
+    auto correlation = [&] (const double* profile, int tonic)
+    {
+        double mp = 0.0, mc = 0.0;
+        for (int i = 0; i < 12; ++i)
+        {
+            mp += profile[i] / 12.0;
+            mc += chroma[i];
+        }
+        mc /= 12.0;
+        double num = 0.0, dp = 0.0, dc = 0.0;
+        for (int pc = 0; pc < 12; ++pc)
+        {
+            const double pv = profile[((pc - tonic) % 12 + 12) % 12] - mp;
+            const double cv = chroma[pc] - mc;
+            num += pv * cv;
+            dp += pv * pv;
+            dc += cv * cv;
+        }
+        return (dp > 0.0 && dc > 0.0) ? num / std::sqrt (dp * dc) : 0.0;
+    };
+
+    double best = -2.0, second = -2.0;
+    int bestTonic = -1, bestMode = -1;
+    for (int mode = 0; mode < 2; ++mode)
+    {
+        const double* profile = mode == 0 ? majorProfile : minorProfile;
+        for (int tonic = 0; tonic < 12; ++tonic)
+        {
+            const double c = correlation (profile, tonic);
+            if (c > best)
+            {
+                second = best;
+                best = c;
+                bestTonic = tonic;
+                bestMode = mode;
+            }
+            else if (c > second)
+            {
+                second = c;
+            }
+        }
+    }
+    tonicOut = bestTonic;
+    modeOut = bestMode;
+    const float margin = second > -1.5 ? juce::jlimit (0.0f, 1.0f, float ((best - second) * 2.0)) : 0.0f;
+    confidenceOut = juce::jlimit (0.0f, 1.0f, 0.5f * juce::jmax (0.0f, float (best)) + 0.5f * margin);
+}
+
+juce::String SpectrumEditor::bankKeyName (int tonic, int mode)
+{
+    if (tonic < 0 || tonic > 11)
+        return juce::String ("--");
+    static const char* names[12] = { "Do", "Do#", "Re", "Re#", "Mi", "Fa",
+                                     "Fa#", "Sol", "Sol#", "La", "La#", "Si" };
+    return juce::String (names[tonic]) + (mode == 1 ? " menor" : " mayor");
+}
+
+juce::String SpectrumEditor::bankFreqLabel (float freq)
+{
+    if (freq <= 0.0f)
+        return juce::String ("--");
+    if (freq >= 1000.0f)
+        return juce::String (freq / 1000.0f, 1) + " kHz";
+    return juce::String (int (freq + 0.5f)) + " Hz";
+}
+
+void SpectrumEditor::bankFindPeak (const std::vector<float>& centres, const std::vector<float>& db,
+                                   float lo, float hi, float& freqOut, float& relOut,
+                                   float broadbandAvgDb)
+{
+    freqOut = 0.0f;
+    relOut = -120.0f;
+    const int n = juce::jmin (int (centres.size()), int (db.size()));
+    int best = -1;
+    float bestV = -1.0e30f;
+    for (int i = 0; i < n; ++i)
+    {
+        if (centres[size_t (i)] >= lo && centres[size_t (i)] <= hi && db[size_t (i)] > bestV)
+        {
+            bestV = db[size_t (i)];
+            best = i;
+        }
+    }
+    if (best < 0)
+        return;
+
+    float freq = centres[size_t (best)];
+    if (best > 0 && best + 1 < n && centres[size_t (best - 1)] > 0.0f && centres[size_t (best + 1)] > 0.0f)
+    {
+        const float y0 = db[size_t (best - 1)], y1 = db[size_t (best)], y2 = db[size_t (best + 1)];
+        const float den = y0 - 2.0f * y1 + y2;
+        if (std::abs (den) > 1.0e-9f)
+        {
+            const float off = juce::jlimit (-1.0f, 1.0f, 0.5f * (y0 - y2) / den);
+            const float spacing = 0.5f * float (std::log2 (double (centres[size_t (best + 1)])
+                                                            / double (centres[size_t (best - 1)])));
+            freq = float (double (freq) * std::pow (2.0, double (off * spacing)));
+        }
+    }
+    freqOut = freq;
+    relOut = bestV - broadbandAvgDb;
+}
+
+float SpectrumEditor::bankEntryScore (const BankEntry& cand, const BankEntry& mix, float scores[5])
+{
+    for (int i = 0; i < 5; ++i)
+        scores[i] = -1.0f;
+
+    static const float centres10[10] = { 31.5f, 63.0f, 125.0f, 250.0f, 500.0f,
+                                         1000.0f, 2000.0f, 4000.0f, 8000.0f, 16000.0f };
+    auto broadbandDbOf = [&] (const BankEntry& e)
+    {
+        double p = 0.0;
+        for (int k = 0; k < 10; ++k)
+            if (centres10[k] >= 100.0f && centres10[k] <= 10000.0f)
+                p += std::pow (10.0, double (e.octaveDb[k]) / 10.0);
+        return float (10.0 * std::log10 (p + 1.0e-12));
+    };
+
+    // Tono: distancia RMS entre perfiles por octava, nivelados en banda ancha.
+    if (cand.octaveValid && mix.octaveValid)
+    {
+        const float bbC = broadbandDbOf (cand), bbM = broadbandDbOf (mix);
+        double acc = 0.0;
+        int cnt = 0;
+        for (int k = 0; k < 10; ++k)
+        {
+            if (cand.octaveDb[k] <= -100.0f || mix.octaveDb[k] <= -100.0f)
+                continue;
+            const double d = double (cand.octaveDb[k] - bbC) - double (mix.octaveDb[k] - bbM);
+            acc += d * d;
+            ++cnt;
+        }
+        if (cnt >= 5)
+        {
+            const float rms = float (std::sqrt (acc / double (cnt)));
+            scores[0] = juce::jlimit (0.0f, 1.0f, 1.0f - rms * 0.16f) * 100.0f;
+        }
+    }
+
+    auto peakScore = [] (float mixHz, float mixRel, float candHz, float candRel)
+    {
+        if (mixHz <= 0.0f || candHz <= 0.0f)
+            return -1.0f;
+        const float fScore = float (std::exp (-2.0 * std::abs (std::log2 (double (mixHz) / double (candHz)))));
+        const float lScore = float (std::exp (-std::abs (double (mixRel - candRel)) / 5.0));
+        return (0.65f * fScore + 0.35f * lScore) * 100.0f;
+    };
+    scores[1] = peakScore (mix.lowPeakHz, mix.lowPeakRelDb, cand.lowPeakHz, cand.lowPeakRelDb);
+    scores[2] = peakScore (mix.highPeakHz, mix.highPeakRelDb, cand.highPeakHz, cand.highPeakRelDb);
+
+    // Key: distancia en el circulo de quintas sobre la tonica mayor relativa
+    // (misma armadura = 1.0, incluye relativo mayor/menor; quintas = 0.78...).
+    if (mix.keyTonic >= 0 && cand.keyTonic >= 0 && mix.keyConfidence > 0.08f)
+    {
+        static const int fifths[12] = { 0, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10, 5 };
+        auto fifthsOf = [&] (int tonic, int mode)
+        {
+            int relMajor = tonic + (mode == 1 ? 3 : 0);
+            relMajor = ((relMajor % 12) + 12) % 12;
+            return fifths[relMajor];
+        };
+        int d = std::abs (fifthsOf (mix.keyTonic, mix.keyMode) - fifthsOf (cand.keyTonic, cand.keyMode));
+        d = juce::jmin (d, 12 - d);
+        float sc = juce::jmax (0.05f, 1.0f - 0.22f * float (d));
+        if (d == 0)
+            sc = 1.0f;
+        scores[3] = sc * 100.0f;
+    }
+
+    // BPM: razon de tempos plegada a la octava (mitad/doble cuentan cerca).
+    if (mix.bpm > 1.0f && cand.bpm > 1.0f)
+    {
+        double r = double (cand.bpm) / double (mix.bpm);
+        while (r > 1.41421356)
+            r *= 0.5;
+        while (r < 0.70710678)
+            r *= 2.0;
+        const float sc = float (std::exp (-std::abs (std::log2 (r)) * 3.5))
+                         * (0.7f + 0.3f * cand.bpmConfidence);
+        scores[4] = juce::jlimit (0.0f, 1.0f, sc) * 100.0f;
+    }
+
+    static const float weights[5] = { 0.50f, 0.15f, 0.15f, 0.10f, 0.10f };
+    float wsum = 0.0f, total = 0.0f;
+    for (int i = 0; i < 5; ++i)
+    {
+        if (scores[i] >= 0.0f)
+        {
+            total += weights[i] * scores[i];
+            wsum += weights[i];
+        }
+    }
+    return wsum > 0.0f ? total / wsum : 0.0f;
+}
+
+bool SpectrumEditor::analyseBankFile (const juce::File& file, BankEntry& out)
+{
+    out = BankEntry();
+    out.name = file.getFileNameWithoutExtension();
+    out.path = file.getFullPathName();
+
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+    if (! reader || reader->lengthInSamples < 2 || reader->numChannels == 0 || reader->sampleRate <= 0)
+        return false;
+
+    const double sr = reader->sampleRate;
+    out.durationSec = double (reader->lengthInSamples) / sr;
+
+    // Extracto de hasta 75 s corrido un 30 % (el centro del tema, sin intro
+    // ni outro): alcanza para espectro/key/BPM sin leer temas enteros.
+    const juce::int64 maxSamples = juce::int64 (sr * 75.0);
+    const juce::int64 take = juce::jmin (reader->lengthInSamples, maxSamples);
+    juce::int64 startPos = 0;
+    if (reader->lengthInSamples > take)
+        startPos = juce::int64 (double (reader->lengthInSamples - take) * 0.30);
+
+    juce::AudioBuffer<float> buf (int (std::min (2u, reader->numChannels)), int (take));
+    if (! reader->read (&buf, 0, int (take), startPos, true, true))
+        return false;
+
+    std::vector<float> mono;
+    mono.resize (size_t (take));
+    const int chs = buf.getNumChannels();
+    for (juce::int64 i = 0; i < take; ++i)
+    {
+        float x = buf.getSample (0, int (i));
+        if (chs > 1)
+            x = 0.5f * (x + buf.getSample (1, int (i)));
+        mono[size_t (i)] = x;
+    }
+
+    // ---- Espectro promedio + cromagrama (FFT 8192, solape 50 %) ----
+    const int fftSize = sr >= 22050.0 ? 8192 : 4096;
+    const int fftOrder = sr >= 22050.0 ? 13 : 12;
+    const int hop = fftSize / 2;
+    const int bins = fftSize / 2;
+    juce::dsp::FFT fft (fftOrder);
+    juce::dsp::WindowingFunction<float> window (size_t (fftSize), juce::dsp::WindowingFunction<float>::hann);
+    std::vector<double> powerAcc (size_t (bins), 0.0);
+    double chroma[12] = {};
+    std::array<float, 16384> data {};
+    const double binHz = sr / double (fftSize);
+
+    for (juce::int64 pos = 0; pos + fftSize <= take; pos += hop)
+    {
+        data.fill (0.0f);
+        float peak = 0.0f;
+        for (int i = 0; i < fftSize; ++i)
+        {
+            const float x = mono[size_t (pos + i)];
+            data[size_t (i)] = x;
+            peak = juce::jmax (peak, std::abs (x));
+        }
+        if (peak < 1.0e-7f)
+            continue;
+        window.multiplyWithWindowingTable (data.data(), size_t (fftSize));
+        fft.performFrequencyOnlyForwardTransform (data.data());
+        for (int b = 1; b < bins; ++b)
+        {
+            const double mag = std::abs (double (data[size_t (b)]));
+            powerAcc[size_t (b)] += mag * mag;
+            const double f = double (b) * binHz;
+            if (f >= 55.0 && f <= 4000.0)
+                chroma[bankPitchClass (float (f))] += mag;
+        }
+    }
+
+    // Bandas finas de 1/12 de octava (16 Hz a Nyquist), suavizadas.
+    std::vector<float> fineCentres, fineDb;
+    const double halfSemi = std::pow (2.0, 1.0 / 24.0);
+    for (int i = 0; i < 140; ++i)
+    {
+        const double c = 16.0 * std::pow (2.0, double (i) / 12.0);
+        if (c > sr * 0.5)
+            break;
+        double p = 0.0;
+        const int b0 = juce::jmax (1, int (std::floor (c / halfSemi / binHz)));
+        const int b1 = juce::jmin (bins - 1, int (std::ceil (c * halfSemi / binHz)));
+        for (int b = b0; b <= b1; ++b)
+            p += powerAcc[size_t (b)];
+        fineCentres.push_back (float (c));
+        fineDb.push_back (float (10.0 * std::log10 (p + 1.0e-12)));
+    }
+    {
+        std::vector<float> sm = fineDb;
+        static const float w[5] = { 1.0f, 2.0f, 3.0f, 2.0f, 1.0f };
+        for (int i = 0; i < int (fineDb.size()); ++i)
+        {
+            float acc = 0.0f, ws = 0.0f;
+            for (int k = -2; k <= 2; ++k)
+            {
+                const int idx = i + k;
+                if (idx < 0 || idx >= int (fineDb.size()))
+                    continue;
+                acc += w[k + 2] * fineDb[size_t (idx)];
+                ws += w[k + 2];
+            }
+            if (ws > 0.0f)
+                sm[size_t (i)] = acc / ws;
+        }
+        fineDb.swap (sm);
+    }
+
+    double bbSum = 0.0;
+    int bbCnt = 0;
+    for (size_t i = 0; i < fineCentres.size(); ++i)
+    {
+        if (fineCentres[i] >= 100.0f && fineCentres[i] <= 10000.0f)
+        {
+            bbSum += std::pow (10.0, double (fineDb[i]) / 10.0);
+            ++bbCnt;
+        }
+    }
+    const float bbAvgDb = bbCnt > 0 ? float (10.0 * std::log10 (bbSum / double (bbCnt) + 1.0e-12)) : -120.0f;
+
+    const float sqrt2 = 1.41421356f;
+    for (int k = 0; k < 10; ++k)
+    {
+        double p = 0.0;
+        for (size_t i = 0; i < fineCentres.size(); ++i)
+            if (fineCentres[i] >= eqCentres[k] / sqrt2 && fineCentres[i] < eqCentres[k] * sqrt2)
+                p += std::pow (10.0, double (fineDb[i]) / 10.0);
+        out.octaveDb[k] = float (10.0 * std::log10 (p + 1.0e-12));
+    }
+    out.octaveValid = bbCnt >= 4;
+
+    bankFindPeak (fineCentres, fineDb, 20.0f, 250.0f, out.lowPeakHz, out.lowPeakRelDb, bbAvgDb);
+    bankFindPeak (fineCentres, fineDb, 3000.0f, 17000.0f, out.highPeakHz, out.highPeakRelDb, bbAvgDb);
+    bankKeyFromChroma (chroma, out.keyTonic, out.keyMode, out.keyConfidence);
+
+    // ---- BPM: flujo espectral (FFT 2048, hop 512) + autocorrelacion ----
+    {
+        const int fft2 = 2048, hop2 = 512, bins2 = fft2 / 2;
+        juce::dsp::FFT fftB (11);
+        juce::dsp::WindowingFunction<float> win2 (size_t (fft2), juce::dsp::WindowingFunction<float>::hann);
+        std::array<float, 4096> d2 {};
+        std::vector<float> prevMag (size_t (bins2), 0.0f);
+        std::vector<float> env;
+        const double binHz2 = sr / double (fft2);
+        const int binLo = juce::jmax (1, int (20.0 / binHz2));
+        const int binHi = juce::jmin (bins2 - 1, int (8000.0 / binHz2));
+
+        for (juce::int64 pos = 0; pos + fft2 <= take; pos += hop2)
+        {
+            d2.fill (0.0f);
+            for (int i = 0; i < fft2; ++i)
+                d2[size_t (i)] = mono[size_t (pos + i)];
+            win2.multiplyWithWindowingTable (d2.data(), size_t (fft2));
+            fftB.performFrequencyOnlyForwardTransform (d2.data());
+            float flux = 0.0f;
+            for (int b = binLo; b <= binHi; ++b)
+            {
+                const float mag = std::abs (d2[size_t (b)]);
+                flux += juce::jmax (0.0f, mag - prevMag[size_t (b)]);
+                prevMag[size_t (b)] = mag;
+            }
+            env.push_back (flux);
+        }
+
+        const double envRate = sr / double (hop2);
+        const int nEnv = int (env.size());
+        if (nEnv > int (envRate * 3.0))
+        {
+            double mean = 0.0;
+            for (float v : env)
+                mean += double (v);
+            mean /= double (nEnv);
+            for (float& v : env)
+                v = float (double (v) - mean);
+
+            const int lagMin = juce::jmax (2, int (envRate * 60.0 / 240.0));
+            const int lagMax = juce::jmax (lagMin + 1, int (envRate * 60.0 / 40.0));
+            const int lagCap = juce::jmin (nEnv - 1, lagMax * 2);
+            std::vector<double> ac (size_t (lagCap + 1), 0.0);
+            double e0 = 0.0;
+            for (float v : env)
+                e0 += double (v) * double (v);
+            if (e0 > 0.0)
+            {
+                for (int lag = 0; lag <= lagCap; ++lag)
+                {
+                    double acc = 0.0;
+                    for (int i = 0; i + lag < nEnv; ++i)
+                        acc += double (env[size_t (i)]) * double (env[size_t (i + lag)]);
+                    ac[size_t (lag)] = acc / e0;
+                }
+
+                int peakLag = lagMin;
+                for (int lag = lagMin; lag <= lagMax; ++lag)
+                    if (ac[size_t (lag)] > ac[size_t (peakLag)])
+                        peakLag = lag;
+
+                double lagRef = double (peakLag);
+                if (peakLag > 0 && peakLag + 1 <= lagCap)
+                {
+                    const double y0 = ac[size_t (peakLag - 1)], y1 = ac[size_t (peakLag)], y2 = ac[size_t (peakLag + 1)];
+                    const double den = y0 - 2.0 * y1 + y2;
+                    if (std::abs (den) > 1.0e-12)
+                        lagRef += juce::jlimit (-1.0, 1.0, 0.5 * (y0 - y2) / den);
+                }
+
+                auto acAt = [&] (double lag)
+                {
+                    const double l = juce::jlimit (0.0, double (lagCap), lag);
+                    const int lo = int (std::floor (l));
+                    const int hi = juce::jmin (lagCap, lo + 1);
+                    const double fr = l - double (lo);
+                    return ac[size_t (lo)] * (1.0 - fr) + ac[size_t (hi)] * fr;
+                };
+
+                const double bpm0 = 60.0 * envRate / juce::jmax (1.0, lagRef);
+                double bestScore = -1.0, bestBpm = 0.0, bestAc = 0.0;
+                static const double mults[3] = { 0.5, 1.0, 2.0 };
+                for (double m : mults)
+                {
+                    const double bpmC = bpm0 * m;
+                    if (bpmC < 40.0 || bpmC > 240.0)
+                        continue;
+                    const double acC = acAt (60.0 * envRate / bpmC);
+                    const double pref = (bpmC >= 65.0 && bpmC <= 180.0) ? 1.0 : 0.9;
+                    const double score = acC * pref;
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        bestBpm = bpmC;
+                        bestAc = acC;
+                    }
+                }
+                if (bestBpm > 0.0)
+                {
+                    out.bpm = float (bestBpm);
+                    out.bpmConfidence = juce::jlimit (0.0f, 1.0f, float (bestAc) * 1.6f);
+                }
+            }
+        }
+    }
+
+    return out.octaveValid || out.lowPeakHz > 0.0f || out.keyTonic >= 0;
+}
+
+bool SpectrumEditor::buildMixProfile (BankEntry& mix) const
+{
+    mix = BankEntry();
+    mix.name = "Mezcla";
+
+    std::vector<float> centres, values;
+    const auto& rtaCentres = rtaLive.getBandCentersHz();
+    if (tonalValidBands > 0 && tonalBandCount >= 8 && ! rtaCentres.empty())
+    {
+        const int n = std::min ({ 512, tonalBandCount, int (rtaCentres.size()) });
+        for (int i = 0; i < n; ++i)
+        {
+            centres.push_back (rtaCentres[size_t (i)]);
+            values.push_back (tonalMixP50[size_t (i)]);
+        }
+    }
+    else if (shouldUseRta() && int (bandSmoothed.size()) >= 8 && ! rtaCentres.empty())
+    {
+        const int n = std::min ({ 512, int (rtaCentres.size()), int (bandSmoothed.size()) });
+        for (int i = 0; i < n; ++i)
+        {
+            centres.push_back (rtaCentres[size_t (i)]);
+            values.push_back (bandSmoothed[size_t (i)]);
+        }
+    }
+    else
+    {
+        return false;
+    }
+
+    const float sqrt2 = 1.41421356f;
+    int validOct = 0;
+    for (int k = 0; k < 10; ++k)
+    {
+        double p = 0.0;
+        int cnt = 0;
+        for (size_t i = 0; i < centres.size(); ++i)
+        {
+            if (centres[i] >= eqCentres[k] / sqrt2 && centres[i] < eqCentres[k] * sqrt2
+                && values[i] > -100.0f)
+            {
+                p += std::pow (10.0, double (values[i]) / 10.0);
+                ++cnt;
+            }
+        }
+        mix.octaveDb[k] = float (10.0 * std::log10 (p + 1.0e-12));
+        if (cnt >= 1 && p > 0.0)
+            ++validOct;
+    }
+    mix.octaveValid = validOct >= 5;
+
+    double bbSum = 0.0;
+    int bbCnt = 0;
+    for (size_t i = 0; i < centres.size(); ++i)
+    {
+        if (centres[i] >= 100.0f && centres[i] <= 10000.0f && values[i] > -100.0f)
+        {
+            bbSum += std::pow (10.0, double (values[i]) / 10.0);
+            ++bbCnt;
+        }
+    }
+    const float bbAvgDb = bbCnt > 0 ? float (10.0 * std::log10 (bbSum / double (bbCnt) + 1.0e-12)) : -120.0f;
+
+    std::vector<float> smoothed = values;
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        std::vector<float> sm = smoothed;
+        for (int i = 0; i < int (smoothed.size()); ++i)
+        {
+            float acc = smoothed[size_t (i)] * 2.0f;
+            float ws = 2.0f;
+            if (i > 0) { acc += smoothed[size_t (i - 1)]; ws += 1.0f; }
+            if (i + 1 < int (smoothed.size())) { acc += smoothed[size_t (i + 1)]; ws += 1.0f; }
+            sm[size_t (i)] = acc / ws;
+        }
+        smoothed.swap (sm);
+    }
+
+    bankFindPeak (centres, smoothed, 20.0f, 250.0f, mix.lowPeakHz, mix.lowPeakRelDb, bbAvgDb);
+    bankFindPeak (centres, smoothed, 3000.0f, 17000.0f, mix.highPeakHz, mix.highPeakRelDb, bbAvgDb);
+
+    double chroma[12] = {};
+    for (size_t i = 0; i < centres.size(); ++i)
+    {
+        if (centres[i] >= 55.0f && centres[i] <= 4000.0f && values[i] > -100.0f)
+            chroma[bankPitchClass (centres[i])] += std::pow (10.0, double (values[i]) / 10.0);
+    }
+    bankKeyFromChroma (chroma, mix.keyTonic, mix.keyMode, mix.keyConfidence);
+
+    mix.bpm = float (processor.hostBpm());
+    return mix.octaveValid || mix.lowPeakHz > 0.0f;
+}
+void SpectrumEditor::loadRefBank() // v0.82
+{
+    refBank.clear();
+    const auto file = getUltimateReferenceDataDir().getChildFile ("ReferenceBank.json");
+    if (! file.existsAsFile())
+        return;
+    if (auto parsed = juce::JSON::parse (file.loadFileAsString()))
+    {
+        if (auto* arr = parsed.getArray())
+        {
+            for (const auto& item : *arr)
+            {
+                auto* obj = item.getDynamicObject();
+                if (obj == nullptr)
+                    continue;
+                BankEntry e;
+                e.name = obj->getProperty ("name").toString();
+                e.path = obj->getProperty ("path").toString();
+                if (e.path.isEmpty())
+                    continue;
+                e.durationSec = double (obj->getProperty ("durationSec"));
+                e.octaveValid = bool (obj->getProperty ("octaveValid"));
+                e.lowPeakHz = float (double (obj->getProperty ("lowPeakHz")));
+                e.lowPeakRelDb = float (double (obj->getProperty ("lowPeakRelDb")));
+                e.highPeakHz = float (double (obj->getProperty ("highPeakHz")));
+                e.highPeakRelDb = float (double (obj->getProperty ("highPeakRelDb")));
+                e.keyTonic = int (obj->getProperty ("keyTonic"));
+                e.keyMode = int (obj->getProperty ("keyMode"));
+                e.keyConfidence = float (double (obj->getProperty ("keyConfidence")));
+                e.bpm = float (double (obj->getProperty ("bpm")));
+                e.bpmConfidence = float (double (obj->getProperty ("bpmConfidence")));
+                if (auto* oct = obj->getProperty ("octaveDb").getArray())
+                    for (int k = 0; k < 10 && k < oct->size(); ++k)
+                        e.octaveDb[k] = float (double (oct->getUnchecked (k)));
+                refBank.push_back (e);
+            }
+        }
+    }
+}
+
+void SpectrumEditor::saveRefBank() // v0.82
+{
+    juce::Array<juce::var> arr;
+    for (const auto& e : refBank)
+    {
+        auto* obj = new juce::DynamicObject();
+        obj->setProperty ("name", e.name);
+        obj->setProperty ("path", e.path);
+        obj->setProperty ("durationSec", e.durationSec);
+        obj->setProperty ("octaveValid", e.octaveValid);
+        juce::Array<juce::var> oct;
+        for (int k = 0; k < 10; ++k)
+            oct.add (juce::var (double (e.octaveDb[k])));
+        obj->setProperty ("octaveDb", juce::var (oct));
+        obj->setProperty ("lowPeakHz", double (e.lowPeakHz));
+        obj->setProperty ("lowPeakRelDb", double (e.lowPeakRelDb));
+        obj->setProperty ("highPeakHz", double (e.highPeakHz));
+        obj->setProperty ("highPeakRelDb", double (e.highPeakRelDb));
+        obj->setProperty ("keyTonic", e.keyTonic);
+        obj->setProperty ("keyMode", e.keyMode);
+        obj->setProperty ("keyConfidence", double (e.keyConfidence));
+        obj->setProperty ("bpm", double (e.bpm));
+        obj->setProperty ("bpmConfidence", double (e.bpmConfidence));
+        arr.add (juce::var (obj));
+    }
+
+    auto dir = getUltimateReferenceDataDir();
+    dir.createDirectory();
+    dir.getChildFile ("ReferenceBank.json")
+        .replaceWithText (juce::JSON::toString (juce::var (arr)));
+}
+
+void SpectrumEditor::startBankImport (std::vector<juce::File> files) // v0.82
+{
+    if (bankImportActive)
+    {
+        status.setText (scUtf8 ("Banco: ya hay una importacion en curso..."),
+                        juce::dontSendNotification);
+        return;
+    }
+
+    std::vector<juce::File> todo;
+    for (const auto& f : files)
+    {
+        if (! f.existsAsFile())
+            continue;
+        bool dup = false;
+        for (const auto& e : refBank)
+            if (e.path.equalsIgnoreCase (f.getFullPathName()))
+                dup = true;
+        for (const auto& t : todo)
+            if (t.getFullPathName().equalsIgnoreCase (f.getFullPathName()))
+                dup = true;
+        if (! dup)
+            todo.push_back (f);
+    }
+
+    if (todo.empty())
+    {
+        status.setText (scUtf8 ("Banco: esos temas ya estan en el banco (o no se encontraron)"),
+                        juce::dontSendNotification);
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock (bankMutex);
+        bankImportResults.clear();
+    }
+    bankImportDone.store (0);
+    bankImportTotal = int (todo.size());
+    bankImportAbort.store (false);
+    bankImportRunning.store (true);
+    bankImportActive = true;
+
+    bankThread = std::thread ([this, todo]()
+    {
+        for (const auto& f : todo)
+        {
+            if (bankImportAbort.load())
+                break;
+            BankEntry e;
+            if (analyseBankFile (f, e))
+            {
+                std::lock_guard<std::mutex> lock (bankMutex);
+                bankImportResults.push_back (e);
+            }
+            bankImportDone.fetch_add (1);
+        }
+        bankImportRunning.store (false);
+    });
+
+    status.setText (scUtf8 ("Banco: analizando 0/") + juce::String (bankImportTotal) + "...",
+                    juce::dontSendNotification);
+}
+
+void SpectrumEditor::finishBankImport() // v0.82 (hilo de mensajes)
+{
+    std::vector<BankEntry> results;
+    {
+        std::lock_guard<std::mutex> lock (bankMutex);
+        results.swap (bankImportResults);
+    }
+    const bool aborted = bankImportAbort.load();
+    bankImportAbort.store (false);
+
+    int added = 0;
+    for (const auto& r : results)
+    {
+        bool dup = false;
+        for (const auto& e : refBank)
+            if (e.path.equalsIgnoreCase (r.path))
+                dup = true;
+        if (! dup)
+        {
+            refBank.push_back (r);
+            ++added;
+        }
+    }
+    saveRefBank();
+
+    const int failed = bankImportTotal - int (results.size());
+    juce::String msg = scUtf8 ("Banco: +") + juce::String (added) + scUtf8 (" temas (total ")
+                       + juce::String (int (refBank.size())) + ")";
+    if (failed > 0)
+        msg += scUtf8 (" · omitidos: ") + juce::String (failed)
+               + scUtf8 (" (formato no soportado o ilegible)");
+    if (aborted)
+        msg += scUtf8 (" · importacion cancelada");
+    status.setText (msg, juce::dontSendNotification);
+}
+
+void SpectrumEditor::chooseBankFiles() // v0.82
+{
+    auto chooser = std::make_shared<juce::FileChooser> (
+        scUtf8 ("Agregar archivos al banco de referencias"), juce::File(),
+        "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode
+                              | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::canSelectMultipleItems,
+                          [safe, chooser] (const juce::FileChooser& fc)
+    {
+        if (! safe)
+            return;
+        std::vector<juce::File> files;
+        for (const auto& f : fc.getResults())
+            files.push_back (f);
+        if (! files.empty())
+            safe->startBankImport (files);
+    });
+}
+
+void SpectrumEditor::chooseBankFolder() // v0.82
+{
+    auto chooser = std::make_shared<juce::FileChooser> (
+        scUtf8 ("Agregar una carpeta al banco de referencias (busca adentro)"), juce::File(), "");
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode
+                              | juce::FileBrowserComponent::canSelectDirectories,
+                          [safe, chooser] (const juce::FileChooser& fc)
+    {
+        if (! safe)
+            return;
+        const auto folder = fc.getResult();
+        if (! folder.isDirectory())
+            return;
+        static const char* exts[] = { ".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg" };
+        std::vector<juce::File> files;
+        for (const auto& f : folder.findChildFiles (juce::File::findFiles, true, "*.*"))
+        {
+            const auto ext = f.getFileExtension().toLowerCase();
+            for (const char* e : exts)
+                if (ext == e)
+                    files.push_back (f);
+        }
+        if (files.empty())
+        {
+            safe->status.setText (scUtf8 ("Banco: no se encontro audio en esa carpeta"),
+                                  juce::dontSendNotification);
+            return;
+        }
+        safe->startBankImport (files);
+    });
+}
+
+void SpectrumEditor::clearRefBank() // v0.82
+{
+    refBank.clear();
+    bankRanking.clear();
+    bankRankingScores.clear();
+    saveRefBank();
+    status.setText (scUtf8 ("Banco de referencias vaciado"), juce::dontSendNotification);
+}
+
+void SpectrumEditor::addSlotReferenceToBank (int slot) // v0.82
+{
+    const auto path = processor.referencePath (slot);
+    if (path.isEmpty())
+    {
+        status.setText (scUtf8 ("Esa ranura no tiene una referencia cargada"),
+                        juce::dontSendNotification);
+        return;
+    }
+    startBankImport ({ juce::File (path) });
+}
+
+void SpectrumEditor::loadBankEntry (int bankIndex) // v0.82
+{
+    if (bankIndex < 0 || bankIndex >= int (refBank.size()))
+        return;
+    const auto& e = refBank[size_t (bankIndex)];
+    const juce::File f (e.path);
+    if (! f.existsAsFile())
+    {
+        status.setText (scUtf8 ("Banco: no se encontro el archivo: ") + e.name,
+                        juce::dontSendNotification);
+        return;
+    }
+
+    juce::String err;
+    const int slot = processor.activeReferenceIndex();
+    const bool ok = slot >= 0 ? processor.loadReferenceIntoSlot (f, slot, err)
+                              : processor.loadReference (f, err);
+    if (! ok)
+    {
+        status.setText (scUtf8 ("Banco: ") + err, juce::dontSendNotification);
+        return;
+    }
+    if (e.bpm > 1.0f)
+        processor.setReferenceBpm (e.bpm);
+
+    status.setText (scUtf8 ("Banco: cargada \"") + e.name + scUtf8 ("\"")
+                        + (slot >= 0 ? juce::String (" en la ranura ") + juce::String (slot + 1)
+                                     : juce::String()),
+                    juce::dontSendNotification);
+    repaint();
+}
+
+void SpectrumEditor::showRefBankTable() // v0.82
+{
+    if (refBank.empty())
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                                scUtf8 ("Banco de referencias"),
+                                                scUtf8 ("El banco esta vacio. Agrega archivos o una carpeta desde el menu del engranaje (Banco de referencias)."));
+        return;
+    }
+
+    juce::String text;
+    text << scUtf8 ("Banco de referencias (") << juce::String (int (refBank.size())) << scUtf8 (")\n\n");
+    const int shown = juce::jmin (int (refBank.size()), 60);
+    for (int i = 0; i < shown; ++i)
+    {
+        const auto& e = refBank[size_t (i)];
+        const juce::String dur = juce::String (int (e.durationSec) / 60) + ":"
+            + (int (e.durationSec) % 60 < 10 ? "0" : "") + juce::String (int (e.durationSec) % 60);
+        text << juce::String (i + 1) << ". " << e.name.substring (0, 42) << "\n"
+             << "   " << scUtf8 ("Key: ") << bankKeyName (e.keyTonic, e.keyMode)
+             << " · BPM: " << (e.bpm > 1.0f ? juce::String (e.bpm, 1) : juce::String ("--"))
+             << " · " << scUtf8 ("pico graves: ") << bankFreqLabel (e.lowPeakHz)
+             << " · " << scUtf8 ("pico agudos: ") << bankFreqLabel (e.highPeakHz)
+             << " · " << dur << "\n";
+    }
+    if (int (refBank.size()) > shown)
+        text << "... " << scUtf8 ("y ") << juce::String (int (refBank.size()) - shown) << scUtf8 (" mas\n");
+    text << "\n" << scUtf8 ("Key y BPM se estiman automaticamente al importar (no siempre "
+                            "aciertan en temas ambiguos). El analisis usa un extracto "
+                            "central de hasta 75 s.");
+
+    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                            scUtf8 ("Banco de referencias"), text);
+}
+
+void SpectrumEditor::showBankRankingMenu() // v0.82
+{
+    juce::PopupMenu menu;
+    const int shown = std::min ({ 12, int (bankRanking.size()), int (bankRankingScores.size()) });
+    for (int r = 0; r < shown; ++r)
+    {
+        const int idx = bankRanking[size_t (r)];
+        if (idx < 0 || idx >= int (refBank.size()))
+            continue;
+        menu.addItem (15501 + r, juce::String (r + 1) + ". " + refBank[size_t (idx)].name.substring (0, 48)
+                                  + " — " + juce::String (bankRankingScores[size_t (r)]) + " pts");
+    }
+    if (shown == 0)
+        return;
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                        [safe] (int choice)
+    {
+        if (! safe || choice < 15501)
+            return;
+        const int rank = choice - 15501;
+        if (rank >= 0 && rank < int (safe->bankRanking.size()))
+            safe->loadBankEntry (safe->bankRanking[size_t (rank)]);
+    });
+}
+
+void SpectrumEditor::showBankRecommendations() // v0.82
+{
+    if (refBank.empty())
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                                scUtf8 ("Banco de referencias"),
+                                                scUtf8 ("El banco esta vacio. Agrega archivos o una carpeta primero (engranaje > Banco de referencias)."));
+        return;
+    }
+
+    BankEntry mix;
+    if (! buildMixProfile (mix))
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                                scUtf8 ("Banco de referencias"),
+                                                scUtf8 ("No pude armar el perfil de tu mezcla. Reproducí audio unos segundos (ideal: con el Mapa tonal activo, que promedia los ultimos ~5 min) e intentá de nuevo."));
+        return;
+    }
+
+    struct Scored { int idx; float total; float scores[5]; };
+    std::vector<Scored> scored;
+    scored.reserve (refBank.size());
+    for (int i = 0; i < int (refBank.size()); ++i)
+    {
+        Scored s;
+        s.idx = i;
+        s.total = bankEntryScore (refBank[size_t (i)], mix, s.scores);
+        scored.push_back (s);
+    }
+    std::sort (scored.begin(), scored.end(),
+               [] (const Scored& a, const Scored& b) { return a.total > b.total; });
+
+    bankRanking.clear();
+    bankRankingScores.clear();
+    for (const auto& s : scored)
+    {
+        bankRanking.push_back (s.idx);
+        bankRankingScores.push_back (int (s.total + 0.5f));
+    }
+
+    auto partLabel = [] (float v) { return v >= 0.0f ? juce::String (int (v + 0.5f)) : juce::String ("--"); };
+
+    juce::String text;
+    text << scUtf8 ("Tu mezcla: ") << bankKeyName (mix.keyTonic, mix.keyMode)
+         << " · BPM: " << (mix.bpm > 1.0f ? juce::String (mix.bpm, 1) : juce::String ("-- (sin tempo del host)"))
+         << " · " << scUtf8 ("pico graves: ") << bankFreqLabel (mix.lowPeakHz)
+         << " · " << scUtf8 ("pico agudos: ") << bankFreqLabel (mix.highPeakHz) << "\n";
+    text << (tonalValidBands > 0
+                 ? scUtf8 ("Perfil desde el mapa tonal (p50, ultimos ~5 min).\n")
+                 : scUtf8 ("Perfil desde el RTA actual (foto del momento).\n"));
+    text << scUtf8 ("Puntaje: Tono 50% · Pico graves 15% · Pico agudos 15% · Key 10% · BPM 10%\n\n");
+
+    const int shown = juce::jmin (int (scored.size()), 8);
+    for (int r = 0; r < shown; ++r)
+    {
+        const auto& s = scored[size_t (r)];
+        const auto& e = refBank[size_t (s.idx)];
+        text << juce::String (r + 1) << ". " << e.name.substring (0, 44)
+             << " — " << juce::String (int (s.total + 0.5f)) << "/100\n"
+             << "   " << scUtf8 ("Tono: ") << partLabel (s.scores[0])
+             << " · " << scUtf8 ("Graves: ") << partLabel (s.scores[1]) << " (" << bankFreqLabel (e.lowPeakHz) << ")"
+             << " · " << scUtf8 ("Agudos: ") << partLabel (s.scores[2]) << " (" << bankFreqLabel (e.highPeakHz) << ")"
+             << " · Key: " << partLabel (s.scores[3]) << " (" << bankKeyName (e.keyTonic, e.keyMode) << ")"
+             << " · BPM: " << partLabel (s.scores[4]) << (e.bpm > 1.0f ? " (" + juce::String (e.bpm, 1) + ")" : juce::String()) << "\n";
+    }
+
+    auto* dialog = new juce::AlertWindow (scUtf8 ("Banco de referencias — recomendadas para tu mezcla"),
+                                          text, juce::AlertWindow::InfoIcon);
+    dialog->addButton (scUtf8 ("Cargar la mejor"), 1, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton (scUtf8 ("Elegir otra..."), 2, juce::KeyPress());
+    dialog->addButton (scUtf8 ("Cerrar"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    dialog->enterModalState (true,
+        juce::ModalCallbackFunction::create ([safe] (int result)
+        {
+            if (! safe)
+                return;
+            if (result == 1)
+            {
+                if (! safe->bankRanking.empty())
+                    safe->loadBankEntry (safe->bankRanking.front());
+            }
+            else if (result == 2)
+            {
+                safe->showBankRankingMenu();
+            }
+        }), true);
+}
+
+
 
 void SpectrumEditor::computeEqSuggest()
 {
@@ -7620,6 +8693,24 @@ void SpectrumEditor::timerCallback()
     // v0.79: refresco de la EQ sugerida y sync de botones M/S rapidos.
     if (eqSuggestEnabled)
         computeEqSuggest();
+
+    // v0.82: progreso/fin de la importacion del banco (hilo secundario).
+    if (bankImportActive)
+    {
+        if (bankImportRunning.load())
+        {
+            status.setText (scUtf8 ("Banco: analizando ") + juce::String (bankImportDone.load())
+                                + "/" + juce::String (bankImportTotal) + "...",
+                            juce::dontSendNotification);
+        }
+        else
+        {
+            if (bankThread.joinable())
+                bankThread.join();
+            bankImportActive = false;
+            finishBankImport();
+        }
+    }
     if (midQuickButton.getToggleState() != (channel.getSelectedId() == 1))
         midQuickButton.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
     if (sideQuickButton.getToggleState() != (channel.getSelectedId() == 5))
