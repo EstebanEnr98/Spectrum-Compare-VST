@@ -776,11 +776,11 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     midQuickButton.setClickingTogglesState (true);
     midQuickButton.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
     midQuickButton.setTooltip (scUtf8 ("Analizar el canal Mid (L+R)/2 de mezcla y referencia"));
-    midQuickButton.onClick = [this] { channel.setSelectedId (1, juce::sendNotificationSync); };
+    midQuickButton.onClick = [this] { this->channel.setSelectedId (1, juce::sendNotificationSync); };
     sideQuickButton.setClickingTogglesState (true);
     sideQuickButton.setToggleState (channel.getSelectedId() == 5, juce::dontSendNotification);
     sideQuickButton.setTooltip (scUtf8 ("Analizar el canal Side (L-R)/2 de mezcla y referencia"));
-    sideQuickButton.onClick = [this] { channel.setSelectedId (5, juce::sendNotificationSync); };
+    sideQuickButton.onClick = [this] { this->channel.setSelectedId (5, juce::sendNotificationSync); };
 
     lastTargetPreset = processor.uiChoice (ParamIDs::loudnessTargetPreset);
 
