@@ -7,6 +7,7 @@
 #include "CustomPresets.h"
 #include "PresetData.h"
 #include "FftAnalyzer.h"
+#include "RtaBank.h"
 #include "SettingsPanel.h"
 #include "ReferencePanel.h"
 #include "MeterBallistics.h"
