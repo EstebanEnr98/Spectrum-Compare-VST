@@ -517,25 +517,33 @@ public:
         // v0.57: LEDs Peak/Clip (solo visualizacion). El pico dBFS ya viene
         // publicado por el hilo de audio (vizPeakL/R); aca solo se comparan
         // contra los umbrales y se retiene el CLIP el tiempo configurado.
-        const float pk = juce::jmax (proc.vizPeakL.load (std::memory_order_relaxed),
-                                     proc.vizPeakR.load (std::memory_order_relaxed));
-        peakLedOn = pk >= proc.uiFloat (ParamIDs::vuMeterLedPeakDb);
-
-        // v0.58: clip-hold inf = latch hasta clic en el LED (o apagar la opcion)
-        const bool clipInf = proc.uiFlag (ParamIDs::vuMeterClipHoldInf);
-        if (! clipInf)
-            clipLatched = false;
-
-        if (pk >= proc.uiFloat (ParamIDs::vuMeterLedClipDb))
+        // v0.68: LEDs Peak/Clip por modulo (L/R/M/S) contra el pico de
+        // bloque dBFS de cada canal (antes: un solo LED global L/R)
         {
-            clipUntilMs = juce::Time::getCurrentTime().toMilliseconds()
-                        + (juce::int64) (proc.uiFloat (ParamIDs::vuMeterClipHoldS) * 1000.0f);
+            const float pkThresh   = proc.uiFloat (ParamIDs::vuMeterLedPeakDb);
+            const float clipThresh = proc.uiFloat (ParamIDs::vuMeterLedClipDb);
+            const bool clipInf = proc.uiFlag (ParamIDs::vuMeterClipHoldInf); // latch hasta clic en el indicador
+            const juce::int64 nowMs = juce::Time::getCurrentTime().toMilliseconds();
 
-            if (clipInf)
-                clipLatched = true;
+            for (int k = 0; k < 4; ++k)
+            {
+                const float pk = proc.vizPeakDb[k].load (std::memory_order_relaxed);
+                peakLed[k] = pk >= pkThresh;
+
+                if (! clipInf)
+                    clipLatched[k] = false;
+
+                if (pk >= clipThresh)
+                {
+                    clipUntilMs[k] = nowMs + (juce::int64) (proc.uiFloat (ParamIDs::vuMeterClipHoldS) * 1000.0f);
+
+                    if (clipInf)
+                        clipLatched[k] = true;
+                }
+
+                clipLed[k] = clipLatched[k] || nowMs < clipUntilMs[k];
+            }
         }
-
-        clipLedOn = clipLatched || juce::Time::getCurrentTime().toMilliseconds() < clipUntilMs;
 
         if (isVisible())
             repaint();
@@ -545,12 +553,14 @@ public:
     {
         if (e.y < 34)
         {
-            // v0.58: clic en el LED CLIP = soltar el latch de clip-hold inf
+            // v0.68: clic en el indicador de esquina de un modulo = soltar su latch de clip
+            for (int k = 0; k < 4; ++k)
             {
-                const float clipCx = (float) getWidth() - 262.0f + 56.0f;
-                if (e.x >= clipCx - 8.0f && e.x < clipCx + 46.0f)
+                const auto cell = gaugeCell (k);
+                if (e.x >= cell.getRight() - 26.0f && e.x < cell.getRight() - 2.0f
+                    && e.y >= cell.getY() + 4.0f && e.y < cell.getY() + 28.0f)
                 {
-                    clipLatched = false;
+                    clipLatched[k] = false;
                     repaint();
                     return;
                 }
@@ -692,25 +702,8 @@ public:
 
         // v0.57: LEDs Peak (ambar) y Clip (rojo) — solo visualizacion, sobre
         // la tira superior derecha, sin tocar la escala de los gauges.
-        // Defaults de la captura Standard VU: Peak -6.0 dBFS, Clip 0.00 dBFS.
-        {
-            const float x0 = (float) getWidth() - 262.0f;
-
-            auto drawLed = [&] (float cx, const char* label, bool on, juce::Colour onCol)
-            {
-                g.setColour (on ? onCol : juce::Colour (0xff3a3a3a));
-                g.fillEllipse (cx - 5.0f, 12.0f, 10.0f, 10.0f);
-                g.setColour (VizUi::dim());
-                g.drawEllipse (cx - 5.0f, 12.0f, 10.0f, 10.0f, 1.0f);
-                g.setFont (10.0f);
-                g.setColour (on ? onCol : VizUi::dim());
-                g.drawText (label, juce::Rectangle<float> (cx + 8.0f, 8.0f, 34.0f, 18.0f),
-                            juce::Justification::centredLeft, false);
-            };
-
-            drawLed (x0, "PK", peakLedOn, juce::Colour (0xffffa61e));
-            drawLed (x0 + 56.0f, "CLIP", clipLedOn, juce::Colour (0xffff3131));
-        }
+        // v0.68: los indicadores Peak/Clip viven en la esquina superior
+        // derecha de cada modulo (ver drawGauge); ya no hay LED global.
 
         const char* names[4] = { "L", "R", "M", "S" };
         for (int k = 0; k < 4; ++k)
@@ -722,7 +715,7 @@ public:
             const float tvalue = mode == 0 ? proc.vizVuVal[k].load (std::memory_order_relaxed) : value;
             drawGauge (g, gaugeCell (k), names[k], value, mode == 0 ? "VU" : "dB",
                        hv > -99.0f ? hv : value, hv > -99.0f, dv > -99.0f ? dv : value,
-                       tvalue, getTrim (k));
+                       tvalue, getTrim (k), peakLed[k], clipLed[k]);
         }
     }
 
@@ -824,7 +817,7 @@ private:
     // arco, banda roja gruesa 0..+3, escala % interior, aguja principal
     // conica blanca y aguja hold naranja fina).
     static void drawGauge (juce::Graphics& g, juce::Rectangle<float> r, const char* name, float db, const char* unit,
-                           float holdDb, bool showHold, float dispDb, float textDb, float trimDb)
+                           float holdDb, bool showHold, float dispDb, float textDb, float trimDb, bool pkOn, bool clipOn)
     {
         const juce::Colour face (0xff171410);
         const juce::Colour ink  (0xffe9e1cf);
@@ -910,18 +903,24 @@ private:
         // Escala de modulacion % interior: punto junto al arco (debajo de la
         // banda roja) y numero grande debajo del punto, como en VUMT.
         g.setFont (10.5f);
-        const int pcts[] = { 0, 20, 40, 60, 80, 100 };
-        for (int pct : pcts)
+        // v0.68: punto cada 10% pero numero solo cada 20% (como VUMT);
+        // las posiciones ya logradas de los numeros no cambian.
+        for (int pct = 0; pct <= 100; pct += 10)
         {
+            const bool major = (pct % 20 == 0);
             const float pdb = pct == 0 ? -20.0f : float (20.0 * std::log10 (double (pct) / 100.0));
             const float a = angleFor (pdb);
             const float s = std::sin (a), c = std::cos (a);
             g.setColour (ink); // v0.64: puntos y numeros % blancos, como VUMT
-            g.fillEllipse (px + (R - 16.0f) * s - 2.2f, py - (R - 16.0f) * c - 2.2f, 4.4f, 4.4f);
-            g.setColour (ink);
-            g.drawText (juce::String (pct),
-                        juce::Rectangle<float> (px + (R - 28.0f) * s - 13.0f, py - (R - 28.0f) * c - 6.5f, 26.0f, 13.0f),
-                        juce::Justification::centred, false);
+            const float dot = major ? 4.4f : 2.8f;
+            g.fillEllipse (px + (R - 16.0f) * s - dot * 0.5f, py - (R - 16.0f) * c - dot * 0.5f, dot, dot);
+            if (major)
+            {
+                g.setColour (ink);
+                g.drawText (juce::String (pct),
+                            juce::Rectangle<float> (px + (R - 28.0f) * s - 13.0f, py - (R - 28.0f) * c - 6.5f, 26.0f, 13.0f),
+                            juce::Justification::centred, false);
+            }
         }
 
         // Aguja hold (naranja, fina): se dibuja debajo de la principal
@@ -1010,6 +1009,18 @@ private:
             g.drawText (txt, juce::Rectangle<float> (r.getRight() - 106.0f, r.getBottom() - 23.0f, 98.0f, 17.0f),
                         juce::Justification::centredRight, false);
         }
+
+        // v0.68: indicador Peak/Clip del modulo en la esquina superior
+        // derecha (cuadrado como en VUMT): naranja = peak, rojo = clip
+        {
+            const juce::Rectangle<float> sq (r.getRight() - 22.0f, r.getY() + 8.0f, 14.0f, 14.0f);
+            g.setColour (clipOn ? juce::Colour (0xffff3131)
+                                : pkOn ? juce::Colour (0xffffa61e)
+                                       : juce::Colour (0xff3a3a3a));
+            g.fillRoundedRectangle (sq, 3.0f);
+            g.setColour (VizUi::dim());
+            g.drawRoundedRectangle (sq, 3.0f, 1.0f);
+        }
     }
 
     // v0.51: arrastre de trim en curso (hilo de UI)
@@ -1018,10 +1029,11 @@ private:
     float dragStartTrim = 0.0f;
 
     // v0.57: estado de los LEDs Peak/Clip (hilo de UI, solo visualizacion)
-    bool        peakLedOn = false;
-    bool        clipLedOn = false;
-    bool        clipLatched = false; // v0.58: latch de clip-hold inf
-    juce::int64 clipUntilMs = 0;
+    // v0.68: Peak/Clip por modulo (L/R/M/S), ya no globales
+    bool        peakLed[4] { false, false, false, false };
+    bool        clipLed[4] { false, false, false, false };
+    bool        clipLatched[4] { false, false, false, false }; // latch de clip-hold inf por canal
+    juce::int64 clipUntilMs[4] { 0, 0, 0, 0 };
 };
 
 // ---------------------------------------------------------------------------

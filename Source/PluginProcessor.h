@@ -480,6 +480,7 @@ public:
     std::atomic<bool>  vizPpm { false };  // VU (false) / PPM (true); espejo de vizVuMode==1
     std::atomic<int>   vizVuMode { 0 };   // v0.45: 0 VU, 1 PPM, 2 RMS movil (chips del panel VU)
     std::atomic<float> vizPeakL { -100.0f }, vizPeakR { -100.0f };
+    std::atomic<float> vizPeakDb[4] { -100.0f, -100.0f, -100.0f, -100.0f }; // v0.68: pico de bloque dBFS L/R/M/S
     std::atomic<float> vizRmsDb { -100.0f }, vizCorr { 0.0f };
     std::atomic<float> vizVu[8] { { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f },
                                   { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f } };

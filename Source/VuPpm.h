@@ -64,6 +64,8 @@ public:
         float vuM = -100.0f, vuS = -100.0f;
         float vuValL = -100.0f, vuValR = -100.0f; // v0.66: pico dBFS con release (numero derecho)
         float vuValM = -100.0f, vuValS = -100.0f;
+        float blkPeakDbL = -100.0f, blkPeakDbR = -100.0f; // v0.68: pico de bloque dBFS (LEDs por modulo)
+        float blkPeakDbM = -100.0f, blkPeakDbS = -100.0f;
         float ppmM = -100.0f, ppmS = -100.0f;
         // v0.53: maximo intra-bloque del nivel VU/PPM (misma calibracion),
         // para que el hold del panel se capture en el hilo de audio y no

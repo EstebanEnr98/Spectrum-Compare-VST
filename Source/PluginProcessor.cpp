@@ -481,6 +481,13 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             }
         }
 
+        // v0.68: pico de bloque por canal (LEDs Peak/Clip de cada modulo)
+        {
+            const float pvals[4] = { v.blkPeakDbL, v.blkPeakDbR, v.blkPeakDbM, v.blkPeakDbS };
+            for (int k = 0; k < 4; ++k)
+                vizPeakDb[k].store (pvals[k], std::memory_order_relaxed);
+        }
+
         // v0.53: hold de aguja en el hilo de audio. Captura el pico
         // intra-bloque (antes: muestreo UI a 30 Hz, perdia picos), retiene
         // 5.0 s y luego cae hacia el valor actual con tau=65.14 ms en dB.

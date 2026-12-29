@@ -489,7 +489,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     darkMode = true;  // v0.43: el modo oscuro reemplaza al claro
     vizTabBar.setDark (darkMode);
     for (auto* c : vizPanelPtrs()) c->setDark (darkMode);
-    applyVizTab (VizTab::spectrum);   // siempre arranca en el analizador
+    // v0.68: arranca en la ultima pestana usada (se guarda en el proyecto)
+    applyVizTab (static_cast<VizTab> (juce::jlimit (0, 4, int (processor.getUiSetting ("vizTab", (int) VizTab::spectrum)))));
     setSize (1040, 780);
     setResizable (true, true);
     setResizeLimits (800, 650, 1800, 1200);
@@ -9736,6 +9737,7 @@ void SpectrumEditor::applyVizTab (VizTab t)
 
 void SpectrumEditor::setVizTab (VizTab t)
 {
+    processor.setUiSetting ("vizTab", (int) t); // v0.68: persistir para la proxima apertura
     applyVizTab (t);
     resized();
     repaint();

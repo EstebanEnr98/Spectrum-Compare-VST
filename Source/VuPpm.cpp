@@ -63,6 +63,7 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
     // v0.53: picos intra-bloque (lineales) para el hold en hilo de audio.
     double vuPeakLin[4]  = { 0.0, 0.0, 0.0, 0.0 };
     float  ppmPeakLin[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    double blkPk[4]      = { 0.0, 0.0, 0.0, 0.0 }; // v0.68: max |s| por canal en el bloque (LEDs)
 
     for (int i = 0; i < numSamples; ++i)
     {
@@ -183,6 +184,7 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
             // constante vuMeterValueReleaseMs. Sin vuOffset.
             {
                 const double pa = std::fabs (double (s[k]));
+                if (pa > blkPk[k]) blkPk[k] = pa; // v0.68 (solo lectura; no afecta la medicion)
                 if (pa >= vuPeakDbfs[k])
                 {
                     vuPeakDbfs[k] = pa;
@@ -222,6 +224,10 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
     result.vuValR = toDb (float (vuPeakDbfs[1]));
     result.vuValM = toDb (float (vuPeakDbfs[2]));
     result.vuValS = toDb (float (vuPeakDbfs[3]));
+    result.blkPeakDbL = toDb (float (blkPk[0])); // v0.68: dBFS sin offset
+    result.blkPeakDbR = toDb (float (blkPk[1]));
+    result.blkPeakDbM = toDb (float (blkPk[2]));
+    result.blkPeakDbS = toDb (float (blkPk[3]));
     result.ppmL = toDb (ppmEnv[0]) - ppmOffset;
     result.ppmR = toDb (ppmEnv[1]) - ppmOffset;
     result.ppmM = toDb (ppmEnv[2]) - ppmOffset;
