@@ -3522,12 +3522,14 @@ std::vector<char> SpectrumEditor::buildQcPdfBytes() const
                      << juce::String (ox + ow, 1) << " " << juce::String (Y (v), 1) << " l S\n";
             line (content2, ox - 8, Y (v) - 3, juce::String (int (v)), 9);
         }
-        struct Series { float r, gg, b; float SpectrumEditor::QcSample::*member; };
+        // Sin calificar: MSVC no acepta SpectrumEditor::QcSample:: en punteros
+        // a miembro dentro de una funcion miembro (error C2039/C2326).
+        struct Series { float r, gg, b; float QcSample::*member; };
         const Series series[] = {
-            { 0.90f, 0.28f, 0.30f, &SpectrumEditor::QcSample::peakDb },
-            { 1.00f, 0.54f, 0.24f, &SpectrumEditor::QcSample::truePeakDb },
-            { 0.91f, 0.65f, 0.18f, &SpectrumEditor::QcSample::rmsDb },
-            { 0.24f, 0.56f, 0.82f, &SpectrumEditor::QcSample::lufsShort },
+            { 0.90f, 0.28f, 0.30f, &QcSample::peakDb },
+            { 1.00f, 0.54f, 0.24f, &QcSample::truePeakDb },
+            { 0.91f, 0.65f, 0.18f, &QcSample::rmsDb },
+            { 0.24f, 0.56f, 0.82f, &QcSample::lufsShort },
         };
         for (const auto& se : series)
         {
