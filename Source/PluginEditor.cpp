@@ -4191,16 +4191,7 @@ void SpectrumEditor::drawTonalBalance (juce::Graphics& g)
     g.setColour (juce::Colour (0xffeea63a));
     g.strokePath (medianPath (tonalMixP50, shift), juce::PathStrokeType (1.6f));
 
-    g.setFont (11.0f);
-    const juce::String legend = (tonalOnly ? scUtf8 ("Solo tonal \xc2\xb7 ") : juce::String()) + (tonalHaveRef
-        ? scUtf8 ("Tonal: ref p10-p90 (azul) / mix p10-p90 (ambar, nivelado) · ult. 5 min")
-        : scUtf8 ("Tonal: mix p10-p90 (ambar) · cargá una referencia para comparar · ult. 5 min"));
-    const float lw = tonalOnly ? 510.0f : 430.0f; // v0.81: entra el prefijo "Solo tonal"
-    g.setColour (juce::Colour (0xcc14161a));
-    g.fillRoundedRectangle (graph.getX() + 8.0f, graph.getY() + 6.0f, lw, 17.0f, 4.0f);
-    g.setColour (juce::Colour (0xffececec));
-    g.drawText (legend, juce::Rectangle<float> (graph.getX() + 14.0f, graph.getY() + 7.0f, lw - 10.0f, 15.0f),
-                juce::Justification::centredLeft, false);
+    // v0.84: leyenda tonal eliminada (pedido: sin ese texto sobre el grafico).
     g.restoreState();
 }
 

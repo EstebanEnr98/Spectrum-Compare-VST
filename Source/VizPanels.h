@@ -984,6 +984,10 @@ private:
             else                     { arcLoDb = -12.0f; arcHiDb = 12.0f; redFromDb = 9.0f; }
         }
         auto ang = [&] (float v) { return ppm ? ppmAngleFor (v, meterType) : angleFor (v); };
+        auto valueFor = [&] (int k)
+        {
+            return mode == 0 ? proc.vizVuVal[k].load (std::memory_order_relaxed) : valueAt (k);
+        };
 
         const float bodyY = 40.0f;
         const float areaX = 14.0f;
@@ -993,10 +997,59 @@ private:
             return;
 
         const float colW = areaW / 4.0f;
-        const float valFs = juce::jlimit (16.0f, 28.0f, areaH * 0.22f);
         const char* names[4] = { "L", "R", "M", "S" };
         const juce::Colour ink (0xffe8e2d5), red (0xffe0342b);
 
+        // v0.84: si el radio del mini dial D no alcanza (panel al minimo),
+        // fallback numerico compacto: letra + numero por canal, todo dentro
+        // del cuerpo, sin tarjetas ni desborde.
+        const float valFsD = juce::jlimit (16.0f, 28.0f, areaH * 0.22f);
+        const float pyD = bodyY + areaH - valFsD * 1.35f - 6.0f;
+        const float RD = juce::jmin (colW * 0.40f, pyD - bodyY - 12.0f);
+
+        if (RD < 40.0f)
+        {
+            const float valFs = juce::jlimit (15.0f, 30.0f, areaH * 0.45f);
+            const float letFs = juce::jlimit (11.0f, 14.0f, areaH * 0.18f);
+            const float cy = bodyY + areaH * 0.5f;
+
+            for (int k = 0; k < 4; ++k)
+            {
+                const float cx = areaX + colW * (float (k) + 0.5f);
+                const float value = valueFor (k);
+                const float hv = heldDispAt (k);
+
+                if (k > 0)
+                {
+                    g.setColour (juce::Colour (0xff2c2c2c));
+                    g.drawVerticalLine (int (areaX + colW * float (k)), bodyY + 4.0f, bodyY + areaH - 4.0f);
+                }
+
+                g.setColour (VizUi::dim());
+                g.setFont (juce::Font (letFs).boldened());
+                g.drawText (names[k], juce::Rectangle<float> (cx - colW * 0.5f, bodyY + 2.0f, colW, letFs + 4.0f),
+                            juce::Justification::centred, false);
+
+                g.setColour (value >= 0.0f ? red : VizUi::text());
+                g.setFont (juce::Font (valFs).boldened());
+                g.drawText (juce::String (value, 1),
+                            juce::Rectangle<float> (cx - colW * 0.5f, cy - valFs * 0.65f, colW, valFs * 1.3f),
+                            juce::Justification::centred, false);
+
+                if (hv > -99.0f && areaH > 66.0f)
+                {
+                    g.setColour (juce::Colour (0xffffa61e));
+                    g.setFont (11.0f);
+                    g.drawText (juce::String (hv, 1),
+                                juce::Rectangle<float> (cx - colW * 0.5f, cy + valFs * 0.78f, colW, 13.0f),
+                                juce::Justification::centred, false);
+                }
+            }
+            return;
+        }
+
+        // Version D: arco solo con ticks (sin numeros), aguja corta SIN cola
+        // bajo el pivote, letra arriba a la izquierda y valor grande abajo.
         for (int k = 0; k < 4; ++k)
         {
             const juce::Rectangle<float> card (areaX + colW * float (k) + 3.0f, bodyY, colW - 6.0f, areaH);
@@ -1005,69 +1058,62 @@ private:
             g.setColour (juce::Colour (0xff3a332a));
             g.drawRoundedRectangle (card, 8.0f, 1.0f);
 
-            const float value = mode == 0 ? proc.vizVuVal[k].load (std::memory_order_relaxed)
-                                          : valueAt (k);
+            const float value = valueFor (k);
             const float hv = heldAt (k);
-
             const float px = card.getCentreX();
-            const float py = card.getBottom() - valFs - 12.0f;
-            const float R = juce::jmin (card.getWidth() * 0.40f, py - card.getY() - 12.0f);
+            const float py = pyD;
+            const float R = RD;
 
-            if (R >= 18.0f)
+            const float marksVU[11] = { -20.0f, -10.0f, -7.0f, -5.0f, -3.0f, -2.0f, -1.0f, 0.0f, 1.0f, 2.0f, 3.0f };
+            auto tick = [&] (float v, bool major)
             {
-                // Ticks sin numeros (version D).
-                const float marksVU[11] = { -20.0f, -10.0f, -7.0f, -5.0f, -3.0f, -2.0f, -1.0f, 0.0f, 1.0f, 2.0f, 3.0f };
-                auto tick = [&] (float v, bool major)
-                {
-                    const float a = ang (v), sn = std::sin (a), cs = std::cos (a);
-                    g.setColour (ink);
-                    g.drawLine (px + (R - 1.0f) * sn, py - (R - 1.0f) * cs,
-                                px + (R + (major ? 6.0f : 3.5f)) * sn, py - (R + (major ? 6.0f : 3.5f)) * cs,
-                                major ? 1.6f : 1.1f);
-                };
-                if (! ppm)
-                    for (float m : marksVU)
-                        tick (m, m == -20.0f || m == -10.0f || m == -5.0f || m == 0.0f || m == 3.0f);
-                else
-                    for (int i = 0; i <= 8; ++i)
-                        tick (arcLoDb + (arcHiDb - arcLoDb) * float (i) / 8.0f, i % 4 == 0);
-
-                juce::Path arc;
-                arc.addCentredArc (px, py, R, R, 0.0f, ang (arcLoDb), ang (arcHiDb), true);
+                const float a = ang (v), sn = std::sin (a), cs = std::cos (a);
                 g.setColour (ink);
-                g.strokePath (arc, juce::PathStrokeType (1.3f));
+                g.drawLine (px + (R - 1.0f) * sn, py - (R - 1.0f) * cs,
+                            px + (R + (major ? 6.0f : 3.5f)) * sn, py - (R + (major ? 6.0f : 3.5f)) * cs,
+                            major ? 1.6f : 1.1f);
+            };
+            if (! ppm)
+                for (float m : marksVU)
+                    tick (m, m == -20.0f || m == -10.0f || m == -5.0f || m == 0.0f || m == 3.0f);
+            else
+                for (int t = 0; t <= 8; ++t)
+                    tick (arcLoDb + (arcHiDb - arcLoDb) * float (t) / 8.0f, t % 4 == 0);
 
-                juce::Path redArc;
-                redArc.addCentredArc (px, py, R - 5.0f, R - 5.0f, 0.0f, ang (redFromDb), ang (arcHiDb), true);
-                g.setColour (red);
-                g.strokePath (redArc, juce::PathStrokeType (juce::jmax (2.5f, R * 0.06f)));
+            juce::Path arc;
+            arc.addCentredArc (px, py, R, R, 0.0f, ang (arcLoDb), ang (arcHiDb), true);
+            g.setColour (ink);
+            g.strokePath (arc, juce::PathStrokeType (1.3f));
 
-                // Hold naranja (fino, sin cola).
-                if (hv > -99.0f)
-                {
-                    const float ha = ang (juce::jlimit (arcLoDb, arcHiDb, hv));
-                    g.setColour (juce::Colour (0xffffa61e));
-                    g.drawLine (px, py, px + R * 0.86f * std::sin (ha), py - R * 0.86f * std::cos (ha), 1.4f);
-                }
+            juce::Path redArc;
+            redArc.addCentredArc (px, py, R - 5.0f, R - 5.0f, 0.0f, ang (redFromDb), ang (arcHiDb), true);
+            g.setColour (red);
+            g.strokePath (redArc, juce::PathStrokeType (juce::jmax (2.5f, R * 0.06f)));
 
-                // Aguja corta SIN cola bajo el pivote (pedido v0.84).
-                const float a = ang (juce::jlimit (arcLoDb, arcHiDb, value));
-                const float dx = std::sin (a), dy = -std::cos (a);
-                const float qx = std::cos (a), qy = std::sin (a);
-                const float w0 = juce::jmin (3.0f, juce::jmax (1.5f, R * 0.045f));
-                juce::Path nd;
-                nd.startNewSubPath (px + qx * w0, py + qy * w0);
-                nd.lineTo (px + dx * R * 0.72f + qx * w0 * 0.55f, py + dy * R * 0.72f + qy * w0 * 0.55f);
-                nd.lineTo (px + dx * R * 0.94f, py + dy * R * 0.94f);
-                nd.lineTo (px + dx * R * 0.72f - qx * w0 * 0.55f, py + dy * R * 0.72f - qy * w0 * 0.55f);
-                nd.lineTo (px - qx * w0, py - qy * w0);
-                nd.closeSubPath();
-                g.setColour (juce::Colour (0xfff2ead8));
-                g.fillPath (nd);
-
-                g.setColour (juce::Colour (0xff0d0b09));
-                g.fillEllipse (px - 2.2f, py - 2.2f, 4.4f, 4.4f);
+            if (hv > -99.0f)
+            {
+                const float ha = ang (juce::jlimit (arcLoDb, arcHiDb, hv));
+                g.setColour (juce::Colour (0xffffa61e));
+                g.drawLine (px, py, px + R * 0.86f * std::sin (ha), py - R * 0.86f * std::cos (ha), 1.4f);
             }
+
+            // Aguja corta SIN cola bajo el pivote (pedido v0.84).
+            const float a = ang (juce::jlimit (arcLoDb, arcHiDb, value));
+            const float dx = std::sin (a), dy = -std::cos (a);
+            const float qx = std::cos (a), qy = std::sin (a);
+            const float w0 = juce::jmin (3.0f, juce::jmax (1.5f, R * 0.045f));
+            juce::Path nd;
+            nd.startNewSubPath (px + qx * w0, py + qy * w0);
+            nd.lineTo (px + dx * R * 0.72f + qx * w0 * 0.55f, py + dy * R * 0.72f + qy * w0 * 0.55f);
+            nd.lineTo (px + dx * R * 0.94f, py + dy * R * 0.94f);
+            nd.lineTo (px + dx * R * 0.72f - qx * w0 * 0.55f, py + dy * R * 0.72f - qy * w0 * 0.55f);
+            nd.lineTo (px - qx * w0, py - qy * w0);
+            nd.closeSubPath();
+            g.setColour (juce::Colour (0xfff2ead8));
+            g.fillPath (nd);
+
+            g.setColour (juce::Colour (0xff0d0b09));
+            g.fillEllipse (px - 2.2f, py - 2.2f, 4.4f, 4.4f);
 
             g.setColour (VizUi::text());
             g.setFont (juce::Font (13.0f).boldened());
@@ -1075,9 +1121,10 @@ private:
                         juce::Justification::centredLeft, false);
 
             g.setColour (value >= 0.0f ? red : VizUi::text());
-            g.setFont (juce::Font (valFs).boldened());
+            g.setFont (juce::Font (valFsD).boldened());
             g.drawText (juce::String (value, 1),
-                        juce::Rectangle<float> (card.getX(), card.getBottom() - valFs - 10.0f, card.getWidth(), valFs + 4.0f),
+                        juce::Rectangle<float> (card.getX() + 2.0f, card.getBottom() - valFsD * 1.35f - 6.0f,
+                                                card.getWidth() - 4.0f, valFsD * 1.35f),
                         juce::Justification::centred, false);
         }
     }
