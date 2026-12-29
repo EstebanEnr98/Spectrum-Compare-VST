@@ -744,6 +744,11 @@ public:
         g.fillAll (bg());
         // v0.84: modo minimizado (panel bajo/apilado o ventana angosta):
         // sin agujas ni arcos; solo etiqueta del modo + numero por canal.
+        if (isVeryMinimized())
+        {
+            paintVeryMinimized (g); // v0.84: version D (ticks sin numeros + valor grande)
+            return;
+        }
         if (isMinimized())
         {
             paintMinimized (g);
@@ -870,6 +875,13 @@ private:
         return getHeight() < 320.0f || gaugeCell (0).getWidth() < 160.0f;
     }
 
+    // v0.84: muy minimizado: version D (mini dial sin numeros, aguja corta
+    // sin cola bajo el pivote y valor digital protagonista).
+    bool isVeryMinimized() const
+    {
+        return getHeight() < 200.0f;
+    }
+
     // v0.84: modo minimizado: chips de modo arriba y, en el cuerpo, la
     // etiqueta del modo (VU/PPM/RMS) + un numero grande por canal (L/R/M/S)
     // con su hold retenido en naranja si hay espacio.
@@ -940,6 +952,133 @@ private:
                             juce::Rectangle<float> (cx - colW * 0.5f, cy + valFs * 0.72f, colW, 14.0f),
                             juce::Justification::centred, false);
             }
+        }
+    }
+
+    // v0.84: muy minimizado = version D elegida: arco solo con ticks (sin
+    // numeros), aguja corta y SIN cola debajo del pivote, letra del canal
+    // arriba a la izquierda y valor digital grande abajo.
+    void paintVeryMinimized (juce::Graphics& g)
+    {
+        const int mode = effectiveMode(); // 0 VU, 1 PPM, 2 RMS
+        const char* chipNames[3] = { "VU", "PPM", "RMS" };
+
+        g.setFont (12.0f);
+        for (int c = 0; c < 3; ++c)
+        {
+            const juce::Rectangle<float> chip (8.0f + float (c) * 54.0f, 6.0f, 50.0f, 22.0f);
+            g.setColour (mode == c ? juce::Colour (0xff4b3b1f) : juce::Colour (0xff222222));
+            g.fillRoundedRectangle (chip, 4.0f);
+            g.setColour (mode == c ? VizUi::accent() : VizUi::dim());
+            g.drawText (chipNames[c], chip, juce::Justification::centred, false);
+        }
+
+        const int meterType = proc.uiChoice (ParamIDs::vuMeterType);
+        const bool ppm = mode == 1 && meterType >= 1 && meterType <= 4;
+        float arcLoDb = -20.0f, arcHiDb = 3.0f, redFromDb = 0.0f;
+        if (ppm)
+        {
+            if (meterType == 1)      { arcLoDb = -41.0f; arcHiDb = 14.0f; redFromDb = 9.0f; }
+            else if (meterType == 4) { arcLoDb = -36.0f; arcHiDb = 9.0f;  redFromDb = 6.0f; }
+            else if (meterType == 2) { arcLoDb = -12.0f; arcHiDb = 12.0f; redFromDb = 8.0f; }
+            else                     { arcLoDb = -12.0f; arcHiDb = 12.0f; redFromDb = 9.0f; }
+        }
+        auto ang = [&] (float v) { return ppm ? ppmAngleFor (v, meterType) : angleFor (v); };
+
+        const float bodyY = 40.0f;
+        const float areaX = 14.0f;
+        const float areaW = float (getWidth()) - 28.0f;
+        const float areaH = float (getHeight()) - bodyY - 8.0f;
+        if (areaW <= 0.0f || areaH <= 0.0f)
+            return;
+
+        const float colW = areaW / 4.0f;
+        const float valFs = juce::jlimit (16.0f, 28.0f, areaH * 0.22f);
+        const char* names[4] = { "L", "R", "M", "S" };
+        const juce::Colour ink (0xffe8e2d5), red (0xffe0342b);
+
+        for (int k = 0; k < 4; ++k)
+        {
+            const juce::Rectangle<float> card (areaX + colW * float (k) + 3.0f, bodyY, colW - 6.0f, areaH);
+            g.setColour (juce::Colour (0xff171310));
+            g.fillRoundedRectangle (card, 8.0f);
+            g.setColour (juce::Colour (0xff3a332a));
+            g.drawRoundedRectangle (card, 8.0f, 1.0f);
+
+            const float value = mode == 0 ? proc.vizVuVal[k].load (std::memory_order_relaxed)
+                                          : valueAt (k);
+            const float hv = heldAt (k);
+
+            const float px = card.getCentreX();
+            const float py = card.getBottom() - valFs - 12.0f;
+            const float R = juce::jmin (card.getWidth() * 0.40f, py - card.getY() - 12.0f);
+
+            if (R >= 18.0f)
+            {
+                // Ticks sin numeros (version D).
+                const float marksVU[11] = { -20.0f, -10.0f, -7.0f, -5.0f, -3.0f, -2.0f, -1.0f, 0.0f, 1.0f, 2.0f, 3.0f };
+                auto tick = [&] (float v, bool major)
+                {
+                    const float a = ang (v), sn = std::sin (a), cs = std::cos (a);
+                    g.setColour (ink);
+                    g.drawLine (px + (R - 1.0f) * sn, py - (R - 1.0f) * cs,
+                                px + (R + (major ? 6.0f : 3.5f)) * sn, py - (R + (major ? 6.0f : 3.5f)) * cs,
+                                major ? 1.6f : 1.1f);
+                };
+                if (! ppm)
+                    for (float m : marksVU)
+                        tick (m, m == -20.0f || m == -10.0f || m == -5.0f || m == 0.0f || m == 3.0f);
+                else
+                    for (int i = 0; i <= 8; ++i)
+                        tick (arcLoDb + (arcHiDb - arcLoDb) * float (i) / 8.0f, i % 4 == 0);
+
+                juce::Path arc;
+                arc.addCentredArc (px, py, R, R, 0.0f, ang (arcLoDb), ang (arcHiDb), true);
+                g.setColour (ink);
+                g.strokePath (arc, juce::PathStrokeType (1.3f));
+
+                juce::Path redArc;
+                redArc.addCentredArc (px, py, R - 5.0f, R - 5.0f, 0.0f, ang (redFromDb), ang (arcHiDb), true);
+                g.setColour (red);
+                g.strokePath (redArc, juce::PathStrokeType (juce::jmax (2.5f, R * 0.06f)));
+
+                // Hold naranja (fino, sin cola).
+                if (hv > -99.0f)
+                {
+                    const float ha = ang (juce::jlimit (arcLoDb, arcHiDb, hv));
+                    g.setColour (juce::Colour (0xffffa61e));
+                    g.drawLine (px, py, px + R * 0.86f * std::sin (ha), py - R * 0.86f * std::cos (ha), 1.4f);
+                }
+
+                // Aguja corta SIN cola bajo el pivote (pedido v0.84).
+                const float a = ang (juce::jlimit (arcLoDb, arcHiDb, value));
+                const float dx = std::sin (a), dy = -std::cos (a);
+                const float qx = std::cos (a), qy = std::sin (a);
+                const float w0 = juce::jmin (3.0f, juce::jmax (1.5f, R * 0.045f));
+                juce::Path nd;
+                nd.startNewSubPath (px + qx * w0, py + qy * w0);
+                nd.lineTo (px + dx * R * 0.72f + qx * w0 * 0.55f, py + dy * R * 0.72f + qy * w0 * 0.55f);
+                nd.lineTo (px + dx * R * 0.94f, py + dy * R * 0.94f);
+                nd.lineTo (px + dx * R * 0.72f - qx * w0 * 0.55f, py + dy * R * 0.72f - qy * w0 * 0.55f);
+                nd.lineTo (px - qx * w0, py - qy * w0);
+                nd.closeSubPath();
+                g.setColour (juce::Colour (0xfff2ead8));
+                g.fillPath (nd);
+
+                g.setColour (juce::Colour (0xff0d0b09));
+                g.fillEllipse (px - 2.2f, py - 2.2f, 4.4f, 4.4f);
+            }
+
+            g.setColour (VizUi::text());
+            g.setFont (juce::Font (13.0f).boldened());
+            g.drawText (names[k], juce::Rectangle<float> (card.getX() + 8.0f, card.getY() + 5.0f, 30.0f, 16.0f),
+                        juce::Justification::centredLeft, false);
+
+            g.setColour (value >= 0.0f ? red : VizUi::text());
+            g.setFont (juce::Font (valFs).boldened());
+            g.drawText (juce::String (value, 1),
+                        juce::Rectangle<float> (card.getX(), card.getBottom() - valFs - 10.0f, card.getWidth(), valFs + 4.0f),
+                        juce::Justification::centred, false);
         }
     }
 
