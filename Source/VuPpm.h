@@ -220,10 +220,12 @@ private:
     // rectangular calibrado por PICO de seno (0 VU = pico del seno en
     // CAL; un seno sostenido a -18 dBFS RMS lee +3.0 como VUMT en todo
     // el rango 20 Hz-10 kHz) + resorte asimetrico y TRES polos de
-    // salida. v0.73: ajuste fino a frecuencia completa (ventana
-    // 13.25 ms): error maximo <=0.14 dB sobre seno/ruido/rafagas/
-    // pulsos 2-100 ms/kick/snare/graves (aproximacion identificada,
-    // no el codigo interno de VUMT).
+    // salida. v0.73: ajuste fino a frecuencia completa. v0.74: en
+    // modo medido el resorte conmuta por error (target>posicion) y el
+    // primer polo por la posicion del resorte (fit33/34, por bloques
+    // y completo): error maximo 0.076 dB sobre seno/ruido/rafagas/
+    // pulsos 2-100 ms/kick/snare/graves (ventana 18.75 ms;
+    // aproximacion identificada, no el codigo interno de VUMT).
     bool   measuredMode = false;
     bool   outPolesOn = false;
     float  measuredDetP = 0.975f;   // v0.73: exponente del detector medido

@@ -148,7 +148,10 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
                 // FALLBACK >> RISE (verificado offline: 9.8 % vs 3 % pedido).
                 // Con velocidad, el pico de ataque conserva su % y la
                 // caida desde el reposo sigue gobernada por FALLBACK.
-                const bool attacking = needleVel[k] > 0.0;
+                // v0.74: el modo medido conmuta por ERROR (identificado
+                // en fit33/34); el resto conserva la regla v0.58.
+                const bool attacking = measuredMode ? (target > needlePos[k])
+                                                     : (needleVel[k] > 0.0);
                 const double om = attacking ? omA : omR;
                 const double zt = attacking ? ztA : ztR;
                 const double acc = om * om * (target - needlePos[k])
@@ -168,10 +171,12 @@ void VuPpm::process (const float* left, const float* right, int numSamples)
             // ataque/caida del primer polo se decide contra la salida
             // del DETECTOR (target > estado), tal como se identifico
             // el ajuste en cadena (fit11: conmuta mejor las rafagas).
+            // v0.74: en modo medido se decide contra la POSICION del
+            // resorte (bal > estado), fit33/34.
             double bal = needlePos[k];
             if (outPolesOn)
             {
-                const double c1 = target > outState1[k] ? double (outCoef1Atk) : double (outCoef1Rel);
+                const double c1 = (measuredMode ? bal : target) > outState1[k] ? double (outCoef1Atk) : double (outCoef1Rel); // v0.74
                 outState1[k] = c1 * outState1[k] + (1.0 - c1) * bal;
                 bal = outState1[k];
                 if (outPole2Ms > 0.5f)
@@ -288,17 +293,17 @@ void VuPpm::setSpecBallistics (double riseMs, double fallMs, double overshootPct
     if (measuredMode)
     {
         // v0.72/73: constantes del ajuste conjunto (ver VuPpm.h)
-        vuOmegaAtk = 46.5561; vuZetaAtk = 0.669;
-        vuOmegaRel = 44.7968; vuZetaRel = 0.3186;
-        outPole1AtkMs = 32.2644f; outPole1RelMs = 27.7733f; outPole2Ms = 23.6974f;
-        outPole3AtkMs = 45.9077f; outPole3RelMs = 42.3258f;
+        vuOmegaAtk = 45.8391; vuZetaAtk = 0.6788;
+        vuOmegaRel = 46.1407; vuZetaRel = 0.4387;
+        outPole1AtkMs = 32.9009f; outPole1RelMs = 26.5402f; outPole2Ms = 23.5777f;
+        outPole3AtkMs = 45.4498f; outPole3RelMs = 42.9395f;
         measuredDetP = 0.975f;
         {
             const double mp = std::tgamma (0.5 * (double (measuredDetP) + 1.0))
                             / (std::sqrt (3.141592653589793) * std::tgamma (0.5 * (double (measuredDetP) + 2.0)));
             measuredDetCal = float (1.0 / std::pow (mp, 1.0 / double (measuredDetP))); // cal. por pico
         }
-        detWinMs = 13.25;
+        detWinMs = 18.75; // v0.74 (N=900 a 48 kHz)
         detWinN = std::max (1, (int) std::round (detWinMs / 1000.0 * sr));
         winRing.assign ((size_t) 4 * (size_t) detWinN, 0.0);
         for (int k = 0; k < 4; ++k)
