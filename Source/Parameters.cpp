@@ -35,6 +35,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     params.push_back (booleanSync (ParamIDs::useTruePeak,          false));
     params.push_back (choiceSync  (ParamIDs::peakMeterScale,       { "0.5x", "0.75x", "1.0x", "1.5x", "2.0x" }, 2));
     params.push_back (choiceSync  (ParamIDs::loudnessUpdateBlocks, { "1 bloque (10 ms)", "2 bloques (21 ms)", "4 bloques (43 ms)", "8 bloques (85 ms)", "16 bloques (171 ms)", "32 bloques (310 ms)" }, 3));
+    // v0.78: presets de entrega (el editor aplica LUFS/techo al elegir preset).
+    params.push_back (choiceSync  (ParamIDs::loudnessTargetPreset, { "Personalizado", "EBU R128 (-23 LUFS)", "ATSC A/85 (-24 LUFS)", "Streaming (-14 LUFS)", "Podcast (-16 LUFS)" }, 3));
+    params.push_back (floatSync   (ParamIDs::loudnessTargetLufs, -40.0f, 0.0f, -14.0f, 0.1f));
+    params.push_back (floatSync   (ParamIDs::loudnessTruePeakCeiling, -6.0f, 0.0f, -1.0f, 0.1f));
+    // v0.78: monitor HP/LP (escucha).
+    params.push_back (booleanSync (ParamIDs::monitorHpEnabled, false));
+    params.push_back (floatSync   (ParamIDs::monitorHpFreq, 10.0f, 200.0f, 30.0f, 1.0f));
+    params.push_back (booleanSync (ParamIDs::monitorLpEnabled, false));
+    params.push_back (floatSync   (ParamIDs::monitorLpFreq, 1000.0f, 20000.0f, 16000.0f, 10.0f));
+    // v0.78: test del medidor VU (interno, sin audio).
+    params.push_back (choiceSync  (ParamIDs::vuTestMode, { "Apagado", "Tono 1 kHz", "Rafagas 1 kHz (100 ms)", "Tono 50 Hz" }, 0));
 
     // ---- Spectrum Analyzer vertical range --------------------------------
     params.push_back (floatSync   (ParamIDs::analyzerMagLow,       -130.0f, 5.0f, -50.0f, 0.1f));

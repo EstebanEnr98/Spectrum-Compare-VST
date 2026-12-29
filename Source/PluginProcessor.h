@@ -253,6 +253,21 @@ public:
     // Monitor utilities.
     void setMonoOperation (bool shouldBeMono);
     bool isMonoOperation() const;
+    // v0.78: reinicio REAL de la medicion LUFS (recrea el estado ebur128 en
+    // el hilo de audio en el proximo bloque) y de las estadisticas QC/fase.
+    void resetLoudnessMeasurement();
+    void requestPhaseStatsReset() { chkResetRequested.store (true, std::memory_order_relaxed); }
+    // v0.78: valores VU de fabrica (solo parametros APVTS + trims/holds).
+    void resetVuFactoryDefaults();
+    // v0.78: ABX ciego (X = A o B al azar, igualado en loudness al arrancar).
+    bool startAbxTrial();
+    bool answerAbx (bool guessIsB);
+    void endAbx();
+    std::atomic<bool> abxActive { false };
+    std::atomic<bool> abxAnswerIsB { false };
+    std::atomic<bool> abxRevealed { false };
+    std::atomic<int>  abxTrials { 0 };
+    std::atomic<int>  abxCorrect { 0 };
     // Sample alignment for the A+B stream (Metric AB PDC / sample trim).
     void setReferenceSampleOffset (int samples);
     int referenceSampleOffset() const;
@@ -416,6 +431,31 @@ public:
     std::atomic<float> meterPeakMax{0}, meterTruePeakMax{0};
     std::atomic<float> meterRms{0};
     std::atomic<float> meterLufs{-120}, meterLufsShort{-120}, meterLufsIntegrated{-120};
+    // v0.78: LUFS completo (LRA, maximos simultaneos, por canal, TP/QC/fase).
+    std::atomic<float> meterLra{-120.0f};
+    std::atomic<float> lufsMomentaryMax{-120.0f}, lufsMomentaryMaxSec{0.0f};
+    std::atomic<float> lufsShortMax{-120.0f}, lufsShortMaxSec{0.0f};
+    std::atomic<double> loudnessElapsedSec{0.0};
+    std::atomic<float> meterLufsL{-120.0f}, meterLufsR{-120.0f};
+    std::atomic<float> measPeakDbL{-120.0f}, measPeakDbR{-120.0f};
+    std::atomic<float> measRmsDbL{-120.0f}, measRmsDbR{-120.0f};
+    std::atomic<float> measCrestDbL{-120.0f}, measCrestDbR{-120.0f};
+    std::atomic<float> measTruePeakDb{-120.0f};
+    std::atomic<int> measTruePeakOverCeiling{0}, measTruePeakOver0{0};
+    std::atomic<double> qcDcLinL{0.0}, qcDcLinR{0.0};
+    std::atomic<float> qcDcDbL{-120.0f}, qcDcDbR{-120.0f};
+    std::atomic<double> qcLongestSilenceSec{0.0};
+    std::atomic<int> qcSilenceGaps{0};
+    std::atomic<int> qcClicksL{0}, qcClicksR{0};
+    std::atomic<float> qcClickMaxDb{-120.0f};
+    std::atomic<double> qcLastClickSec{-1.0};
+    // Mono & Phase Checker (desde el ultimo reset de medicion).
+    std::atomic<float> chkCorrMin{1.0f};
+    std::atomic<double> chkBelowZeroSec{0.0}, chkBelow02Sec{0.0};
+    std::atomic<float> chkMonoDropDb{0.0f};
+    std::atomic<float> chkSideRatio{0.0f};
+    std::atomic<bool> loudnessResetRequested{false};
+    std::atomic<bool> chkResetRequested{false};
     std::atomic<float> pendingSamplePeak{0}, pendingTruePeak{0};
     std::atomic<float> pendingPeakL{0}, pendingPeakR{0};   // pico de muestra por canal (medidor lateral)
 
@@ -449,6 +489,25 @@ public:
             p->beginChangeGesture();
             p->setValueNotifyingHost (float (idx) / float (steps));
             p->endChangeGesture();
+        }
+    }
+    // v0.78: escribir un float desde la UI (targets de entrega, presets VU).
+    void uiSetFloat (const char* id, float value)
+    {
+        if (auto* p = dynamic_cast<juce::AudioParameterFloat*> (apvts.getParameter (id)))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 (juce::jlimit (p->range.start, p->range.end, value)));
+            p->endChangeGesture();
+        }
+    }
+    void uiSetBool (const char* id, bool value)
+    {
+        if (auto* par = dynamic_cast<juce::AudioParameterBool*> (apvts.getParameter (id)))
+        {
+            par->beginChangeGesture();
+            par->setValueNotifyingHost (value ? 1.0f : 0.0f);
+            par->endChangeGesture();
         }
     }
     // Phase scope: la UI saca todas las muestras L/R enviadas por el audio.
@@ -644,9 +703,37 @@ private:
 
     void resetReferenceTransport (const Reference& r);
 
+    // ---- v0.78: acumuladores de medicion/QC (solo hilo de audio) ----------
+    unsigned long long measSamples = 0;
+    double measSqL = 0.0, measSqR = 0.0, measSumL = 0.0, measSumR = 0.0;
+    float measPeakL = 0.0f, measPeakR = 0.0f, measTruePeakLin = 0.0f;
+    int tpOverCeilingCount = 0, tpOver0Count = 0;
+    float detPrev1L = 0.0f, detPrev2L = 0.0f, detPrev1R = 0.0f, detPrev2R = 0.0f;
+    bool detInit = false;
+    unsigned long long silenceRunSamples = 0;
+    unsigned long long longestSilenceSamples = 0;
+    bool silenceCounted = false;
+    int silenceGapCount = 0, clickCountL = 0, clickCountR = 0;
+    float clickMaxLin = 0.0f;
+    double lastClickSec = -1.0;
+    // Phase checker (solo audio).
+    float chkCorrMinVal = 1.0f;
+    double chkBelow0Sec = 0.0, chkBelow02SecVal = 0.0, chkMonoDropMax = 0.0;
+    double chkSideEnergy = 0.0, chkTotalEnergy = 0.0;
+    // Monitor HP/LP (solo escucha) y senal de test del VU (solo medidor).
+    std::array<Biquad, 4> monitorFilters{}; // HP L/R, LP L/R
+    float monCacheHpKey = -1.0f, monCacheLpKey = -1.0f;
+    std::vector<float> vuTestL, vuTestR;
+    double vuTestPhase = 0.0;
+    unsigned long long vuTestBurstPos = 0;
     ebur128_state* loudnessState = nullptr;
     int loudnessChannels = 2;
     // v0.23 fix: estado ebur128 propio de la referencia (integrado vivo).
+    // v0.78: estados ebur128 mono L/R (LUFS por canal, solo integrado).
+    ebur128_state* loudnessStateL = nullptr;
+    ebur128_state* loudnessStateR = nullptr;
+    void initLoudnessStates (double sr);
+    void resetMeasurementStats (double sr);
     ebur128_state* refLoudnessState = nullptr;
     const Reference* refLoudnessOwner = nullptr;
     int refLoudnessChannels = 0;

@@ -8,6 +8,17 @@ namespace ParamIDs
     inline constexpr const char* useTruePeak          = "useTruePeak";
     inline constexpr const char* peakMeterScale       = "peakMeterScale";
     inline constexpr const char* loudnessUpdateBlocks = "loudnessUpdateBlocks";
+    // v0.78: target de entrega + techo true-peak (presets EBU/ATSC/streaming/podcast).
+    inline constexpr const char* loudnessTargetPreset     = "loudnessTargetPreset";
+    inline constexpr const char* loudnessTargetLufs       = "loudnessTargetLufs";
+    inline constexpr const char* loudnessTruePeakCeiling  = "loudnessTruePeakCeiling";
+    // v0.78: filtros de monitor HP/LP (solo escucha; no tocan medicion ni analisis).
+    inline constexpr const char* monitorHpEnabled = "monitorHpEnabled";
+    inline constexpr const char* monitorHpFreq    = "monitorHpFreq";
+    inline constexpr const char* monitorLpEnabled = "monitorLpEnabled";
+    inline constexpr const char* monitorLpFreq    = "monitorLpFreq";
+    // v0.78: senal de prueba interna SOLO para el panel VU (no sale por audio).
+    inline constexpr const char* vuTestMode       = "vuTestMode";
 
     // ---- spectrum analyzer vertical range --------------------------------
     // The editor's legacy FFT / RTA scale. The former separate processor-side

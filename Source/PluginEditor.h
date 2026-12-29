@@ -13,6 +13,7 @@
 #include "MeterBallistics.h"
 #include "Parameters.h"
 #include "VizPanels.h"
+#include <deque>
 
 //==============================================================================
 // JUCE 8 treats plain const char* literals as ASCII. Spanish text needs an
@@ -885,9 +886,9 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
                        public juce::FileDragAndDropTarget
 {
 public:
-    static constexpr const char* kReleaseVersion = "0.77";
+    static constexpr const char* kReleaseVersion = "0.78";
     static constexpr int kAllInstrumentsId = 100;
-    static constexpr int kGraphPanelHeight = 182;
+    static constexpr int kGraphPanelHeight = 212; // v0.78: + fila Mono/HP/LP/Tonal
     // Reffrey reference adaptation: compensate the display slope of the
     // source analyzer (SPAN-like, 4.5 dB/oct by default) when projecting its
     // transcribed marks onto Ultimate Reference's RTA scale. This is a display
@@ -1002,6 +1003,23 @@ private:
     void showDeltaViewMenu();
     void showFingerprintTable();
     void showMixDiagnosis();
+    // v0.78: Coach / QC / ABX / mapa tonal.
+    void showReferenceCoach();
+    void showQcSummary();
+    juce::String buildQcSummaryText() const;
+    juce::String buildQcHtml() const;
+    std::vector<char> buildQcPdfBytes() const;
+    void exportQcHtml();
+    void exportQcPdf();
+    void startAbxTrial();
+    void showAbxDialog();
+    void showAbxResult (bool correct);
+    void setTonalEnabled (bool shouldShow);
+    void applyHpFilterCombo();
+    void applyLpFilterCombo();
+    void syncMonitorFilterCombos();
+    void tonalCaptureAndPercentiles();
+    void drawTonalBalance (juce::Graphics&);
     void copyScopeView();
     bool deltaCurveEnabled = false;
     bool referenceAverageEnabled = false;
@@ -1016,6 +1034,23 @@ private:
     bool soloDeltaActive() const;
     std::vector<float> lufsHistory;
     juce::int64 lufsHistLastMs = 0;
+    // v0.78: mapa tonal (percentiles p10/p50/p90 de los ultimos ~5 min).
+    bool tonalEnabled = false;
+    std::deque<std::array<float, 512>> tonalMixHist, tonalRefHist;
+    std::array<float, 512> tonalMixP10{}, tonalMixP50{}, tonalMixP90{};
+    std::array<float, 512> tonalRefP10{}, tonalRefP50{}, tonalRefP90{};
+    int tonalBandCount = 0, tonalValidBands = 0;
+    float tonalMixOffsetDb = 0.0f, tonalRefOffsetDb = 0.0f;
+    bool tonalHaveRef = false;
+    juce::int64 tonalLastCaptureMs = 0, tonalLastPercentileMs = 0;
+    // v0.78: timeline QC (1 muestra/s, alineada peak/RMS/TP/LUFS/VU).
+public:
+    struct QcSample { float tSec = 0, peakDb = -120, rmsDb = -120, truePeakDb = -120, lufsShort = -120, vuDb = -100; };
+private:
+    std::vector<QcSample> qcHistory;
+    juce::int64 qcLastMs = 0;
+    float qcClockSec = 0.0f;
+    int lastTargetPreset = -1; // v0.78: ultimo preset LUFS aplicado
     void setSoloBand (int index, bool enable);
 
     // Plot presentation: TDR Prism-style styles (bars / line / fill / half
@@ -1262,6 +1297,8 @@ public:
     // UI Controls
     WheelComboBox analyzerProfile, mode, hold, refs, bands, top, range, rate, tilt, anchor, zoom, detail, channel, axis, graphHeight, plotStyle, smoothing, presetAdapt; // v0.76 (rebuild): rueda circular. Sin selector de filtros 1/6 (rebuild 3): la densidad se define desde barras/detalle.
     WheelComboBox refOpacity;
+    // v0.78: monitor HP/LP (escucha) en controles rapidos.
+    WheelComboBox hpFilter, lpFilter;
     juce::Slider menuGainA, menuGainB, menuGainTrack;
     float refOpacityMul = 1.0f;
     PresetComboBox songs;
@@ -1274,7 +1311,8 @@ public:
                      editButton{"Edit"},
                      graphMenuToggle{juce::String::fromUTF8("\xE2\x96\xB2")},
                      peakHoldButton{"Hold"},
-                     stereoButton{scUtf8 ("Estéreo")}, monoButton{"Mono"}, sideButton{"Side"};
+                     stereoButton{scUtf8 ("Estéreo")}, monoButton{"Mono"}, sideButton{"Side"},
+                     audioMonoButton{scUtf8 ("Mono (audio)")}, tonalButton{"Tonal"}; // v0.78
     SaveIconButton saveButton;
     ABButton ab;
     GraphViewButton graphOnly;

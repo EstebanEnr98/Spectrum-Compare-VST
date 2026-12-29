@@ -434,6 +434,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         if (k == "deltaCurve") return deltaCurveEnabled;
         if (k == "deltaAvg")   return referenceAverageEnabled;
         if (k == "lufs")       return lufsHistoryEnabled;
+        if (k == "tonal")      return tonalEnabled;
         if (k == "refNormLufs") return int (processor.getUiSetting ("refNormLufs", 1)) != 0;
         return false;
     };
@@ -443,6 +444,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         else if (k == "deltaAvg")   setReferenceAverageEnabled (v);
         else if (k == "lufs")       setLufsHistoryEnabled (v);
         else if (k == "refNormLufs") { processor.setUiSetting ("refNormLufs", v); repaint(); }
+        else if (k == "tonal")       setTonalEnabled (v);
     };
     settingsPanel.onCustomAction = [this] (const juce::String& k)
     {
@@ -451,6 +453,11 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         else if (k == "csv")          exportGraphCsv();
         else if (k == "fingerprints") showFingerprintTable();
         else if (k == "state")        showStatusDump();
+        else if (k == "coach")        showReferenceCoach();
+        else if (k == "qcHtml")       exportQcHtml();
+        else if (k == "qcPdf")        exportQcPdf();
+        else if (k == "abx")          startAbxTrial();
+        else if (k == "lufsReset")    { processor.resetLoudnessMeasurement(); status.setText ("Medicion LUFS reiniciada", juce::dontSendNotification); }
     };
     settingsPanel.customComboState = [this] (const juce::String& key) -> int
     {
@@ -498,7 +505,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // Style combo boxes
     juce::ComboBox* comboBoxes[] = {&analyzerProfile, &mode, &hold, &refs, &genre, &element,
                                     &bands, &top, &range, &rate, &songs, &tilt, &anchor, &zoom, &detail, &channel, &axis, &graphHeight,
-                                    &plotStyle, &smoothing, &presetAdapt, &refOpacity};
+                                    &plotStyle, &smoothing, &presetAdapt, &refOpacity, &hpFilter, &lpFilter};
     for (auto* c : comboBoxes)
     {
         addAndMakeVisible (c);
@@ -514,7 +521,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                                &presetPrev, &presetNext, &presetActions, &saveButton, &favoriteButton,
                                &undoButton, &redoButton, &editButton, &graphMenuToggle,
                                &peakHoldButton,
-                               &stereoButton, &monoButton, &sideButton, &freezeButton, &overlayButton, &deltaButton,
+                               &stereoButton, &monoButton, &sideButton, &audioMonoButton, &tonalButton, &freezeButton, &overlayButton, &deltaButton,
                                &refEditor};
     for (auto* b : buttons)
     {
@@ -703,6 +710,42 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
 
     channel.addItemList (juce::StringArray ("Mono (L+R)/2", "L", "R", scUtf8 ("Estéreo (potencia L/R)"), "Side (L-R)/2"), 1);
     channel.setSelectedId (1);
+
+    // v0.78: filtros de monitor HP/LP (solo escucha) en controles rapidos.
+    hpFilter.addItemList (juce::StringArray ("HP Off", "HP 20 Hz", "HP 30 Hz", "HP 40 Hz", "HP 60 Hz", "HP 80 Hz", "HP 100 Hz"), 1);
+    lpFilter.addItemList (juce::StringArray ("LP Off", "LP 8 kHz", "LP 10 kHz", "LP 12 kHz", "LP 14 kHz", "LP 16 kHz", "LP 18 kHz", "LP 20 kHz"), 1);
+    hpFilter.setTooltip (scUtf8 ("High-pass de monitor (solo escucha, no toca mediciones ni analisis)"));
+    lpFilter.setTooltip (scUtf8 ("Low-pass de monitor (solo escucha, no toca mediciones ni analisis)"));
+    syncMonitorFilterCombos();
+    hpFilter.onChange = [this] { applyHpFilterCombo(); };
+    lpFilter.onChange = [this] { applyLpFilterCombo(); };
+
+    // v0.78: Mono de AUDIO en la fila de acceso rapido (distinto del boton
+    // Mono de analisis/canal). Queda sincronizado con el mono del panel de
+    // referencia porque ambos escriben el mismo flag del procesador.
+    audioMonoButton.setClickingTogglesState (true);
+    {
+        const bool monoInit = processor.isMonoOperation()
+                           || bool (processor.getUiSetting ("audioMono", false));
+        processor.setMonoOperation (monoInit);
+        audioMonoButton.setToggleState (monoInit, juce::dontSendNotification);
+    }
+    audioMonoButton.setTooltip (scUtf8 ("Mono de AUDIO (L+R)/2 en la salida: el chequeo clasico de compatibilidad. Distinto del canal de analisis."));
+    audioMonoButton.onClick = [this]
+    {
+        const bool v = audioMonoButton.getToggleState();
+        processor.setMonoOperation (v);
+        processor.setUiSetting ("audioMono", v);
+        processor.setUiSetting ("refMono", v);
+    };
+
+    // v0.78: mapa tonal estilo Tonal Balance Control sobre el grafico.
+    tonalEnabled = bool (processor.getUiSetting ("tonalBalance", false));
+    tonalButton.setClickingTogglesState (true);
+    tonalButton.setToggleState (tonalEnabled, juce::dontSendNotification);
+    tonalButton.setTooltip (scUtf8 ("Mapa Tonal Balance: contornos p10-p90 de mezcla y referencia (ultimos 5 min), nivelados en banda ancha"));
+    tonalButton.onClick = [this] { setTonalEnabled (tonalButton.getToggleState()); };
+    lastTargetPreset = processor.uiChoice (ParamIDs::loudnessTargetPreset);
 
     // v0.39: transparencia de la referencia en el analizador (10-100 %).
     for (int i = 1; i <= 10; ++i)
@@ -2265,6 +2308,13 @@ void SpectrumEditor::showSettingsMenu()
     menu.addItem (15008, scUtf8 ("Osciloscopio (mezcla / ref)"), true, scopeEnabled);
     menu.addItem (18080, scUtf8 ("Líneas sobre las barras (hilos)"), true,
                   static_cast<bool> (processor.getUiSetting ("barThreads", false))); // v0.77
+    // v0.78: Coach / Mapa tonal / ABX / QC
+    menu.addItem (15010, scUtf8 ("Coach de referencia"));
+    menu.addItem (15011, scUtf8 ("Mapa tonal (Tonal Balance)"), true, tonalEnabled);
+    menu.addItem (15014, scUtf8 ("ABX ciego (nuevo ensayo)"));
+    menu.addItem (15015, scUtf8 ("Reiniciar medición LUFS"));
+    menu.addItem (15012, scUtf8 ("Informe QC (HTML)..."));
+    menu.addItem (15013, scUtf8 ("Informe QC (PDF)..."));
 
     menu.addSeparator();
     menu.addItem (13001, scUtf8 ("Estado de medición"));
@@ -2347,6 +2397,37 @@ void SpectrumEditor::showSettingsMenu()
             safe->showMixDiagnosis();
             return;
         }
+        if (choice == 15010)
+        {
+            safe->showReferenceCoach();
+            return;
+        }
+        if (choice == 15011)
+        {
+            safe->setTonalEnabled (! safe->tonalEnabled);
+            return;
+        }
+        if (choice == 15012)
+        {
+            safe->exportQcHtml();
+            return;
+        }
+        if (choice == 15013)
+        {
+            safe->exportQcPdf();
+            return;
+        }
+        if (choice == 15014)
+        {
+            safe->startAbxTrial();
+            return;
+        }
+        if (choice == 15015)
+        {
+            safe->processor.resetLoudnessMeasurement();
+            safe->status.setText (scUtf8 ("Medición LUFS reiniciada"), juce::dontSendNotification);
+            return;
+        }
 
         if (choice == 15001)
         {
@@ -2414,6 +2495,11 @@ void SpectrumEditor::updateVisibility()
     // v0.39: el menu del grafo lleva escucha (canal), transparencia y ganancias.
     channel.setVisible (!graphView || showGraphPanel);
     refOpacity.setVisible (showGraphPanel);
+    // v0.78: mono de audio + HP/LP + tonal (acceso rapido en ambas vistas).
+    audioMonoButton.setVisible (!graphView || showGraphPanel);
+    hpFilter.setVisible (!graphView || showGraphPanel);
+    lpFilter.setVisible (!graphView || showGraphPanel);
+    tonalButton.setVisible (!graphView || showGraphPanel);
     for (auto* s : { &menuGainA, &menuGainB, &menuGainTrack })
         s->setVisible (showGraphPanel);
 
@@ -2557,6 +2643,67 @@ void SpectrumEditor::setLufsHistoryEnabled (bool shouldShow)
     status.setText (lufsHistoryEnabled ? "Historial LUFS activado (10 min)"
                                        : "Historial LUFS desactivado",
                     juce::dontSendNotification);
+    settingsPanel.refreshCustom();
+    repaint();
+}
+
+// v0.78: combos rapidos de monitor HP/LP -> parametros APVTS.
+void SpectrumEditor::applyHpFilterCombo()
+{
+    static const float freqs[] = { 30.0f, 20.0f, 30.0f, 40.0f, 60.0f, 80.0f, 100.0f };
+    const int id = hpFilter.getSelectedId();
+    processor.uiSetBool (ParamIDs::monitorHpEnabled, id > 1);
+    if (id > 1)
+        setFloatParam (ParamIDs::monitorHpFreq, freqs[juce::jlimit (1, 7, id)]);
+    repaint();
+}
+
+void SpectrumEditor::applyLpFilterCombo()
+{
+    static const float freqs[] = { 16000.0f, 8000.0f, 10000.0f, 12000.0f, 14000.0f, 16000.0f, 18000.0f, 20000.0f };
+    const int id = lpFilter.getSelectedId();
+    processor.uiSetBool (ParamIDs::monitorLpEnabled, id > 1);
+    if (id > 1)
+        setFloatParam (ParamIDs::monitorLpFreq, freqs[juce::jlimit (1, 8, id)]);
+    repaint();
+}
+
+void SpectrumEditor::syncMonitorFilterCombos()
+{
+    static const float hpFreqs[] = { 20.0f, 30.0f, 40.0f, 60.0f, 80.0f, 100.0f };
+    static const float lpFreqs[] = { 8000.0f, 10000.0f, 12000.0f, 14000.0f, 16000.0f, 18000.0f, 20000.0f };
+    auto nearestId = [] (float v, const float* table, int count)
+    {
+        int best = 0;
+        float bestD = 1.0e18f;
+        for (int i = 0; i < count; ++i)
+        {
+            const float d = std::abs (v - table[i]);
+            if (d < bestD) { bestD = d; best = i; }
+        }
+        return best + 2; // id 1 = Off, ids 2.. = tabla
+    };
+    const int hpId = processor.uiFlag (ParamIDs::monitorHpEnabled)
+        ? nearestId (processor.uiFloat (ParamIDs::monitorHpFreq), hpFreqs, 6) : 1;
+    const int lpId = processor.uiFlag (ParamIDs::monitorLpEnabled)
+        ? nearestId (processor.uiFloat (ParamIDs::monitorLpFreq), lpFreqs, 7) : 1;
+    hpFilter.setSelectedId (hpId, juce::dontSendNotification);
+    lpFilter.setSelectedId (lpId, juce::dontSendNotification);
+}
+
+void SpectrumEditor::setTonalEnabled (bool shouldShow)
+{
+    tonalEnabled = shouldShow;
+    processor.setUiSetting ("tonalBalance", shouldShow);
+    tonalButton.setToggleState (shouldShow, juce::dontSendNotification);
+    if (shouldShow)
+    {
+        tonalMixHist.clear();
+        tonalRefHist.clear();
+        tonalLastCaptureMs = 0;
+        tonalLastPercentileMs = 0;
+        tonalValidBands = 0;
+    }
     settingsPanel.refreshCustom();
     repaint();
 }
@@ -2818,6 +2965,999 @@ void SpectrumEditor::showMixDiagnosis()
                                             "Diagnostico de mezcla", t);
 }
 
+// v0.78: captura de snapshots (0.5 s) y percentiles p10/p50/p90 por banda
+// para el mapa tonal estilo Tonal Balance Control (ultimos ~5 min).
+void SpectrumEditor::tonalCaptureAndPercentiles()
+{
+    if (! shouldUseRta() || rtaLive.getBandCentersHz().empty())
+        return;
+    const int n = std::min (512, int (rtaLive.getBandCentersHz().size()));
+    if (n <= 0)
+        return;
+    if (n != tonalBandCount)
+    {
+        tonalMixHist.clear();
+        tonalRefHist.clear();
+        tonalBandCount = n;
+        tonalLastPercentileMs = 0;
+    }
+
+    const juce::int64 nowMs = juce::Time::getMillisecondCounter();
+    if (nowMs - tonalLastCaptureMs >= 500)
+    {
+        tonalLastCaptureMs = nowMs;
+        std::array<float, 512> mixSnap {}, refSnap {};
+        mixSnap.fill (-120.0f);
+        refSnap.fill (-120.0f);
+        for (int i = 0; i < n; ++i)
+        {
+            mixSnap[size_t (i)] = bandSmoothed[size_t (i)];
+            refSnap[size_t (i)] = referenceBandSmoothed[size_t (i)];
+        }
+        tonalMixHist.push_back (mixSnap);
+        while (tonalMixHist.size() > 600)
+            tonalMixHist.pop_front();
+        if (processor.hasLoadedReference())
+        {
+            tonalRefHist.push_back (refSnap);
+            while (tonalRefHist.size() > 600)
+                tonalRefHist.pop_front();
+        }
+    }
+
+    if (nowMs - tonalLastPercentileMs < 1000 || tonalMixHist.empty())
+        return;
+    tonalLastPercentileMs = nowMs;
+
+    auto computeBand = [] (const std::deque<std::array<float, 512>>& hist, int i,
+                           float& p10, float& p50, float& p90)
+    {
+        std::vector<float> vals;
+        vals.reserve (hist.size());
+        for (const auto& snap : hist)
+        {
+            const float v = snap[size_t (i)];
+            if (v > -100.0f)
+                vals.push_back (v);
+        }
+        if (vals.size() < 8)
+        {
+            p10 = p50 = p90 = -120.0f;
+            return;
+        }
+        std::sort (vals.begin(), vals.end());
+        const size_t c = vals.size();
+        p10 = vals[size_t (0.10 * double (c - 1))];
+        p50 = vals[size_t (0.50 * double (c - 1))];
+        p90 = vals[size_t (0.90 * double (c - 1))];
+    };
+
+    tonalValidBands = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        computeBand (tonalMixHist, i, tonalMixP10[size_t (i)], tonalMixP50[size_t (i)], tonalMixP90[size_t (i)]);
+        if (tonalMixP50[size_t (i)] > -100.0f)
+            ++tonalValidBands;
+    }
+
+    tonalHaveRef = false;
+    if (tonalRefHist.size() >= 8)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            computeBand (tonalRefHist, i, tonalRefP10[size_t (i)], tonalRefP50[size_t (i)], tonalRefP90[size_t (i)]);
+            if (tonalRefP50[size_t (i)] > -100.0f)
+                tonalHaveRef = true;
+        }
+    }
+    else if (processor.hasLoadedReference())
+    {
+        // Sin historial suficiente: banda angosta alrededor de la curva viva.
+        for (int i = 0; i < n; ++i)
+        {
+            const float v = referenceBandSmoothed[size_t (i)];
+            if (v > -100.0f)
+            {
+                tonalHaveRef = true;
+                tonalRefP50[size_t (i)] = v;
+                tonalRefP10[size_t (i)] = v - 4.0f;
+                tonalRefP90[size_t (i)] = v + 4.0f;
+            }
+            else
+            {
+                tonalRefP10[size_t (i)] = tonalRefP50[size_t (i)] = tonalRefP90[size_t (i)] = -120.0f;
+            }
+        }
+    }
+
+    // Nivelado en banda ancha (100 Hz - 10 kHz): el mapa compara TONO, no nivel.
+    auto broadband = [&] (const std::array<float, 512>& p50)
+    {
+        const auto& centres = rtaLive.getBandCentersHz();
+        double sum = 0.0;
+        int cnt = 0;
+        for (int i = 0; i < n && i < int (centres.size()); ++i)
+        {
+            const float f = centres[size_t (i)];
+            if (f < 100.0f || f > 10000.0f)
+                continue;
+            const float v = p50[size_t (i)];
+            if (v <= -100.0f)
+                continue;
+            sum += std::pow (10.0, double (v) / 10.0);
+            ++cnt;
+        }
+        return cnt > 0 ? float (10.0 * std::log10 (sum / double (cnt))) : 0.0f;
+    };
+    tonalMixOffsetDb = broadband (tonalMixP50);
+    tonalRefOffsetDb = broadband (tonalRefP50);
+}
+
+// v0.78: dibujo del mapa tonal (ref azul / mix ambar, p10-p90 + mediana).
+void SpectrumEditor::drawTonalBalance (juce::Graphics& g)
+{
+    if (! shouldUseRta() || rtaLive.getBandCentersHz().empty() || tonalValidBands <= 0)
+        return;
+    const auto& centres = rtaLive.getBandCentersHz();
+    const int n = std::min ({ 512, tonalBandCount, int (centres.size()) });
+    if (n < 4)
+        return;
+
+    const float shift = tonalHaveRef ? tonalRefOffsetDb - tonalMixOffsetDb : 0.0f;
+
+    g.saveState();
+    g.reduceClipRegion (graph.toNearestInt());
+
+    auto bandPath = [&] (const std::array<float, 512>& lo, const std::array<float, 512>& hi, float sh)
+    {
+        juce::Path path;
+        bool started = false;
+        for (int i = 0; i < n; ++i)
+        {
+            const float f = centres[size_t (i)];
+            const float v = lo[size_t (i)] + sh;
+            if (v <= -100.0f)
+                continue;
+            const float x = xForHz (f), y = yForDb (v);
+            if (! started) { path.startNewSubPath (x, y); started = true; }
+            else path.lineTo (x, y);
+        }
+        for (int i = n - 1; i >= 0; --i)
+        {
+            const float f = centres[size_t (i)];
+            const float v = hi[size_t (i)] + sh;
+            if (v <= -100.0f)
+                continue;
+            path.lineTo (xForHz (f), yForDb (v));
+        }
+        path.closeSubPath();
+        return path;
+    };
+    auto medianPath = [&] (const std::array<float, 512>& mid, float sh)
+    {
+        juce::Path path;
+        bool started = false;
+        for (int i = 0; i < n; ++i)
+        {
+            const float v = mid[size_t (i)] + sh;
+            if (v <= -100.0f)
+                continue;
+            const float x = xForHz (centres[size_t (i)]), y = yForDb (v);
+            if (! started) { path.startNewSubPath (x, y); started = true; }
+            else path.lineTo (x, y);
+        }
+        return path;
+    };
+
+    if (tonalHaveRef)
+    {
+        g.setColour (juce::Colour (0xff3d8fd1).withAlpha (0.20f));
+        g.fillPath (bandPath (tonalRefP10, tonalRefP90, 0.0f));
+        g.setColour (juce::Colour (0xff6db9ec));
+        g.strokePath (medianPath (tonalRefP50, 0.0f), juce::PathStrokeType (1.4f));
+    }
+    g.setColour (juce::Colour (0xffe8a52e).withAlpha (0.22f));
+    g.fillPath (bandPath (tonalMixP10, tonalMixP90, shift));
+    g.setColour (juce::Colour (0xffeea63a));
+    g.strokePath (medianPath (tonalMixP50, shift), juce::PathStrokeType (1.6f));
+
+    g.setFont (11.0f);
+    const juce::String legend = tonalHaveRef
+        ? scUtf8 ("Tonal: ref p10-p90 (azul) / mix p10-p90 (ambar, nivelado) · ult. 5 min")
+        : scUtf8 ("Tonal: mix p10-p90 (ambar) · cargá una referencia para comparar · ult. 5 min");
+    const float lw = 430.0f;
+    g.setColour (juce::Colour (0xcc14161a));
+    g.fillRoundedRectangle (graph.getX() + 8.0f, graph.getY() + 6.0f, lw, 17.0f, 4.0f);
+    g.setColour (juce::Colour (0xffececec));
+    g.drawText (legend, juce::Rectangle<float> (graph.getX() + 14.0f, graph.getY() + 7.0f, lw - 10.0f, 15.0f),
+                juce::Justification::centredLeft, false);
+    g.restoreState();
+}
+
+// v0.78: resumen QC en texto (misma base del informe HTML/PDF).
+juce::String SpectrumEditor::buildQcSummaryText() const
+{
+    const auto& p = processor;
+    juce::String t;
+    t << "## Resumen QC\n\n";
+    const float integ = p.meterLufsIntegrated.load();
+    const float tp = juce::Decibels::gainToDecibels (p.meterTruePeak.load(), -120.0f);
+    t << "- Integrado: " << (integ > -70.0f ? juce::String (integ, 1) + " LUFS" : juce::String ("--")) << "\n";
+    t << "- Loudness range (LRA): " << (p.meterLra.load() > 0.01f ? juce::String (p.meterLra.load(), 1) + " LU" : juce::String ("--")) << "\n";
+    t << "- Tiempo de medicion: " << juce::String (p.loudnessElapsedSec.load(), 0).trimStart() << " s\n";
+    t << "- True peak max: " << juce::String (tp, 2) << " dBTP\n";
+
+    const float target = p.uiFloat (ParamIDs::loudnessTargetLufs);
+    const float ceiling = p.uiFloat (ParamIDs::loudnessTruePeakCeiling);
+    t << "- Objetivo: " << juce::String (target, 1) << " LUFS, techo TP " << juce::String (ceiling, 1) << " dBTP\n";
+    if (integ > -70.0f)
+    {
+        const float gainW = target - integ;
+        t << "- Ganancia al normalizar: " << juce::String (gainW, 1) << " dB";
+        if (gainW > 0.0f)
+        {
+            const float need = tp + gainW;
+            t << " (TP resultante " << juce::String (need, 2) << " dBTP: "
+              << (need > ceiling ? "SUPERA el techo" : "dentro del techo") << ")";
+        }
+        t << "\n";
+    }
+
+    t << "- Pico de muestra: " << juce::String (juce::Decibels::gainToDecibels (std::max (p.measPeakDbL.load(), p.measPeakDbR.load()), -120.0f), 2) << " dBFS";
+    if (std::max (p.measPeakDbL.load(), p.measPeakDbR.load()) > 0.0f)
+        t << " (OVER)";
+    t << "\n";
+    t << "- RMS: " << juce::String (juce::Decibels::gainToDecibels (std::max (p.measRmsDbL.load(), p.measRmsDbR.load()), -120.0f), 2) << " dBFS, crest "
+      << juce::String (std::max (p.measCrestDbL.load(), p.measCrestDbR.load()), 1) << " dB\n";
+    t << "- DC offset: " << juce::String (juce::Decibels::gainToDecibels (float (std::max (std::abs (p.qcDcLinL.load()), std::abs (p.qcDcLinR.load()))), -120.0f), 1) << " dBFS\n";
+
+    const float silence = p.qcLongestSilenceSec.load();
+    t << "- Silencio mas largo: " << juce::String (silence, 1) << " s (gaps " << juce::String (int (p.qcSilenceGaps.load())) << ")"
+      << (silence > 4.0f ? " — revisar" : "") << "\n";
+    t << "- Clicks detectados: " << juce::String (int (p.qcClicksL.load() + p.qcClicksR.load()))
+      << " (max " << juce::String (p.qcClickMaxDb.load(), 1) << " dBFS)\n";
+    t << "- Sobre techo TP: " << juce::String (int (p.measTruePeakOverCeiling.load()))
+      << " muestras · Sobre 0 dBTP: " << juce::String (int (p.measTruePeakOver0.load())) << "\n";
+    t << "- Correlacion: min " << juce::String (p.chkCorrMin.load(), 2)
+      << ", " << juce::String (p.chkBelowZeroSec.load(), 1) << " s < 0, caida mono maxima "
+      << juce::String (p.chkMonoDropDb.load(), 1) << " dB, energia de lado "
+      << juce::String (p.chkSideRatio.load(), 1) << " %\n";
+    t << "- Canales L/R: " << (p.meterLufsL.load() > -70.0f ? juce::String (p.meterLufsL.load(), 1) : juce::String ("--"))
+      << " / " << (p.meterLufsR.load() > -70.0f ? juce::String (p.meterLufsR.load(), 1) : juce::String ("--")) << " LUFS\n";
+    t << "- Historial QC: " << juce::String (int (qcHistory.size())) << " s registradas (timeline 1/s)\n";
+    return t;
+}
+
+void SpectrumEditor::showQcSummary()
+{
+    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                            "Informe QC",
+                                            buildQcSummaryText());
+}
+
+void SpectrumEditor::exportQcHtml()
+{
+    const juce::File file = juce::File::getCurrentWorkingDirectory()
+        .getChildFile ("UltimateReference-QC-" + juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S") + ".html");
+    if (! file.replaceWithText (buildQcHtml()))
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Informe QC",
+                                                "No se pudo escribir: " + file.getFullPathName());
+        return;
+    }
+    status.setText (scUtf8 ("Informe QC guardado: ") + file.getFileName(),
+                    juce::dontSendNotification);
+}
+
+void SpectrumEditor::exportQcPdf()
+{
+    const juce::File file = juce::File::getCurrentWorkingDirectory()
+        .getChildFile ("UltimateReference-QC-" + juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S") + ".pdf");
+    const auto bytes = buildQcPdfBytes();
+    if (! file.replaceWithData (bytes.data(), bytes.size()))
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Informe QC",
+                                                "No se pudo escribir: " + file.getFullPathName());
+        return;
+    }
+    status.setText (scUtf8 ("PDF QC guardado: ") + file.getFileName(),
+                    juce::dontSendNotification);
+}
+
+juce::String makeSvgTimeline (const std::vector<SpectrumEditor::QcSample>& hist)
+{
+    if (hist.empty())
+        return juce::String();
+
+    struct Range { float lo, hi; };
+    float lo = 1.0e9f, hi = -1.0e9f;
+    const float tMax = std::max (1.0f, hist.back().tSec);
+    for (const auto& q : hist)
+    {
+        lo = std::min ({ lo, q.peakDb, q.rmsDb, q.truePeakDb, q.lufsShort });
+        hi = std::max ({ hi, q.peakDb, q.rmsDb, q.truePeakDb, q.lufsShort });
+    }
+    lo = std::floor (lo) - 3.0f;
+    hi = std::ceil (hi) + 3.0f;
+
+    const float W = 920.0f, H = 240.0f;
+    const float mx = 44.0f, my = 14.0f, mw = W - mx - 12.0f, mh = H - my - 26.0f;
+    auto X = [&] (float t) { return mx + mw * t / tMax; };
+    auto Y = [&] (float v) { return my + mh * (hi - v) / (hi - lo); };
+
+    juce::String svg;
+    auto add = [&] (const juce::String& row) { svg << row << "\n"; };
+    add ("<svg viewBox=\"0 0 920 240\" width=\"920\" height=\"240\" xmlns=\"http://www.w3.org/2000/svg\">");
+    add ("<rect x=\"0\" y=\"0\" width=\"920\" height=\"240\" fill=\"#14161a\"/>");
+    // Gridlines cada 10 dB.
+    for (float v = std::ceil (lo / 10.0f) * 10.0f; v <= hi; v += 10.0f)
+    {
+        add ("<line x1=\"" + juce::String (mx, 1) + "\" y1=\"" + juce::String (Y (v), 1)
+             + "\" x2=\"" + juce::String (mx + mw, 1) + "\" y2=\"" + juce::String (Y (v), 1)
+             + "\" stroke=\"#2c2f36\" stroke-width=\"1\"/>");
+        add ("<text x=\"" + juce::String (mx - 6.0f, 1) + "\" y=\"" + juce::String (Y (v) + 3.0f, 1)
+             + "\" fill=\"#9aa0a8\" font-size=\"10\" text-anchor=\"end\">" + juce::String (int (v)) + "</text>");
+    }
+    // Referencias: 0 dBFS y -1 dBTP (techo comun).
+    auto refLine = [&] (float v, const char* col, const char* label)
+    {
+        if (v < lo || v > hi) return;
+        add ("<line x1=\"" + juce::String (mx, 1) + "\" y1=\"" + juce::String (Y (v), 1)
+             + "\" x2=\"" + juce::String (mx + mw, 1) + "\" y2=\"" + juce::String (Y (v), 1)
+             + "\" stroke=\"" + col + "\" stroke-width=\"1\" stroke-dasharray=\"4,3\"/>");
+        add ("<text x=\"" + juce::String (mx + mw - 4.0f, 1) + "\" y=\"" + juce::String (Y (v) - 3.0f, 1)
+             + "\" fill=\"" + col + "\" font-size=\"10\" text-anchor=\"end\">" + label + "</text>");
+    };
+    refLine (0.0f, "#e5484d", "0 dBFS");
+    refLine (-1.0f, "#e8a52e", "-1 dBTP");
+
+    struct Series { const char* col; float SpectrumEditor::QcSample::*member; };
+    const Series series[] = {
+        { "#e5484d", &SpectrumEditor::QcSample::peakDb },
+        { "#ff8a3d", &SpectrumEditor::QcSample::truePeakDb },
+        { "#e8a52e", &SpectrumEditor::QcSample::rmsDb },
+        { "#3d8fd1", &SpectrumEditor::QcSample::lufsShort },
+    };
+    for (const auto& se : series)
+    {
+        juce::String d;
+        bool started = false;
+        for (const auto& q : hist)
+        {
+            const float v = q.*se.member;
+            if (v <= -115.0f)
+                continue;
+            const float x = X (q.tSec), y = Y (v);
+            if (! started)
+            {
+                d << "M" << juce::String (x, 1) << "," << juce::String (y, 1);
+                started = true;
+            }
+            else
+                d << "L" << juce::String (x, 1) << "," << juce::String (y, 1);
+        }
+        if (started)
+            add ("<path d=\"" + d + "\" fill=\"none\" stroke=\"" + se.col + "\" stroke-width=\"1.4\"/>");
+    }
+    add ("<text x=\"" + juce::String (mx, 1) + "\" y=\"" + juce::String (H - 6.0f, 1)
+         + "\" fill=\"#9aa0a8\" font-size=\"10\">0 s</text>");
+    add ("<text x=\"" + juce::String (mx + mw, 1) + "\" y=\"" + juce::String (H - 6.0f, 1)
+         + "\" fill=\"#9aa0a8\" font-size=\"10\" text-anchor=\"end\">" + juce::String (int (tMax)) + " s</text>");
+    add ("<text x=\"" + juce::String (mx + mw, 1) + "\" y=\"" + juce::String (my - 4.0f, 1)
+         + "\" fill=\"#e8e8e8\" font-size=\"10\" text-anchor=\"end\">pico rojo / TP naranja / RMS ambar / LUFS-S azul</text>");
+    add ("</svg>");
+    return svg;
+}
+
+juce::String SpectrumEditor::buildQcHtml() const
+{
+    const auto& p = processor;
+    juce::String html;
+    html << "<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"utf-8\">";
+    html << "<title>Informe QC - Ultimate Reference</title>";
+    html << "<style>body{background:#0e1013;color:#e8e9eb;font-family:system-ui,Segoe UI,Arial,sans-serif;margin:24px;line-height:1.45}"
+           "h1{font-size:20px} h2{font-size:15px;margin-top:26px;color:#f0b84a}"
+           "table{border-collapse:collapse;min-width:460px} td,th{border:1px solid #333842;padding:5px 10px;font-size:13px}"
+           "th{background:#1b1f26;text-align:left} .bad{color:#ff7b7b;font-weight:600} .ok{color:#7dd87d}"
+           ".warn{color:#f0b84a;font-weight:600}</style></head><body>";
+    html << "<h1>Informe QC — Ultimate Reference v" << kReleaseVersion << "</h1>";
+    html << "<p>Generado: " << juce::Time::getCurrentTime().toString (true, true)
+         << " · Referencia: " << (p.hasLoadedReference() ? p.activeReferenceName() : juce::String ("sin referencia")) << "</p>";
+
+    const float integ = p.meterLufsIntegrated.load();
+    const float tp = juce::Decibels::gainToDecibels (p.meterTruePeak.load(), -120.0f);
+    const float target = p.uiFloat (ParamIDs::loudnessTargetLufs);
+    const float ceiling = p.uiFloat (ParamIDs::loudnessTruePeakCeiling);
+    const float gainW = integ > -70.0f ? target - integ : 0.0f;
+    const float tpNorm = tp + gainW;
+    const float peakDb = juce::Decibels::gainToDecibels (std::max (p.measPeakDbL.load(), p.measPeakDbR.load()), -120.0f);
+    const float rmsDb = juce::Decibels::gainToDecibels (std::max (p.measRmsDbL.load(), p.measRmsDbR.load()), -120.0f);
+    const float silence = p.qcLongestSilenceSec.load();
+
+    html << "<h2>Loudness y picos</h2><table>";
+    html << "<tr><th>Medida</th><th>Valor</th><th>Observacion</th></tr>";
+    auto row = [&] (const juce::String& name, const juce::String& value, const juce::String& note, const char* cls)
+    {
+        html << "<tr><td>" << name << "</td><td>" << value << "</td><td class=\"" << cls << "\">" << note << "</td></tr>";
+    };
+    row ("Integrado", integ > -70.0f ? juce::String (integ, 1) + " LUFS" : juce::String ("--"), "", "");
+    row ("Loudness range (LRA)", p.meterLra.load() > 0.01f ? juce::String (p.meterLra.load(), 1) + " LU" : juce::String ("--"), "", "");
+    row ("Tiempo de medicion", juce::String (int (p.loudnessElapsedSec.load())) + " s", "", "");
+    row ("True peak max", juce::String (tp, 2) + " dBTP", integ > -70.0f && tpNorm > ceiling ? "Supera el techo al normalizar" : "", integ > -70.0f && tpNorm > ceiling ? "bad" : "ok");
+    row ("Objetivo", juce::String (target, 1) + " LUFS / techo TP " + juce::String (ceiling, 1) + " dBTP", "", "");
+    row ("Ganancia al normalizar", integ > -70.0f ? juce::String (gainW, 1) + " dB" : juce::String ("--"),
+         integ > -70.0f ? (juce::String ("TP resultante ") + juce::String (tpNorm, 2) + " dBTP") : juce::String (""), "");
+    row ("Pico de muestra", juce::String (peakDb, 2) + " dBFS", peakDb > 0.0f ? "OVER" : "", peakDb > 0.0f ? "bad" : "ok");
+    row ("RMS / Crest", juce::String (rmsDb, 2) + " dBFS / " + juce::String (std::max (p.measCrestDbL.load(), p.measCrestDbR.load()), 1) + " dB", "", "");
+    row ("Muestras TP sobre techo / sobre 0", juce::String (int (p.measTruePeakOverCeiling.load())) + " / "
+         + juce::String (int (p.measTruePeakOver0.load())), "", "");
+    html << "</table>";
+
+    html << "<h2>Detectores</h2><table>";
+    html << "<tr><th>Detector</th><th>Valor</th><th>Observacion</th></tr>";
+    row ("Offset DC", juce::String (juce::Decibels::gainToDecibels (float (std::max (std::abs (p.qcDcLinL.load()), std::abs (p.qcDcLinR.load()))), -120.0f), 1) + " dBFS",
+         juce::Decibels::gainToDecibels (float (std::max (std::abs (p.qcDcLinL.load()), std::abs (p.qcDcLinR.load()))), -120.0f) > -50.0f ? "Revisar (DC alto)" : "OK",
+         juce::Decibels::gainToDecibels (float (std::max (std::abs (p.qcDcLinL.load()), std::abs (p.qcDcLinR.load()))), -120.0f) > -50.0f ? "warn" : "ok");
+    row ("Silencio mas largo", juce::String (silence, 1) + " s", silence > 4.0f ? "Revisar" : "OK", silence > 4.0f ? "warn" : "ok");
+    row ("Gaps de silencio", juce::String (int (p.qcSilenceGaps.load())), "", "");
+    row ("Clicks", juce::String (int (p.qcClicksL.load() + p.qcClicksR.load())),
+         "pico " + juce::String (p.qcClickMaxDb.load(), 1) + " dBFS", p.qcClicksL.load() + p.qcClicksR.load() > 0 ? "warn" : "ok");
+    row ("Correlacion minima", juce::String (p.chkCorrMin.load(), 2),
+         p.chkMonoDropDb.load() > 3.0f ? "Caida mono fuerte" : "OK",
+         p.chkMonoDropDb.load() > 3.0f ? "warn" : "ok");
+    row ("Tiempo correlacion < 0", juce::String (p.chkBelowZeroSec.load(), 1) + " s", "", "");
+    row ("Caida al plegar a mono (max)", juce::String (p.chkMonoDropDb.load(), 1) + " dB", "", "");
+    row ("Energia de lado", juce::String (p.chkSideRatio.load(), 1) + " %", "", "");
+    row ("LUFS por canal L / R",
+         (p.meterLufsL.load() > -70.0f ? juce::String (p.meterLufsL.load(), 1) : juce::String ("--")) + " / "
+         + (p.meterLufsR.load() > -70.0f ? juce::String (p.meterLufsR.load(), 1) : juce::String ("--")) + " LUFS", "", "");
+    html << "</table>";
+
+    html << "<h2>Timeline (pico / true-peak / RMS / LUFS-S, 1 muestra/s)</h2>";
+    const juce::String svg = makeSvgTimeline (qcHistory);
+    html << (svg.isNotEmpty() ? svg : juce::String ("<p>Sin historial todavia. Reproducí audio un par de segundos y volvé a exportar.</p>"));
+
+    html << "<h2>Resumen rapido</h2><p style=\"white-space:pre-wrap\">" << buildQcSummaryText().replace ("\n", "<br>") << "</p>";
+    html << "<p style=\"color:#8a9099;font-size:12px\">Generado por Ultimate Reference v" << kReleaseVersion
+         << " · Mediciones sobre el audio de la mezcla (sin referencia). Reset con doble clic en LUFS o el boton de reinicio.</p>";
+    html << "</body></html>";
+    return html;
+}
+
+std::vector<char> SpectrumEditor::buildQcPdfBytes() const
+{
+    // v0.78: PDF minimalista propio (sin dependencia nueva): dos paginas A4
+    // con el resumen QC y la timeline en vectores. Solo ASCII (Helvetica).
+    const auto& p = processor;
+    const float integ = p.meterLufsIntegrated.load();
+    const float tp = juce::Decibels::gainToDecibels (p.meterTruePeak.load(), -120.0f);
+    const float target = p.uiFloat (ParamIDs::loudnessTargetLufs);
+    const float ceiling = p.uiFloat (ParamIDs::loudnessTruePeakCeiling);
+    const float gainW = integ > -70.0f ? target - integ : 0.0f;
+    const float tpNorm = tp + gainW;
+
+    const auto clean = [] (juce::String t)
+    {
+        juce::String out;
+        for (int i = 0; i < t.length(); ++i)
+        {
+            const juce::uint8 c = juce::uint8 (t[i]);
+            out << (c >= 32 && c < 127 ? char (c) : '?');
+        }
+        return out;
+    };
+    const auto esc = [&] (const juce::String& t)
+    {
+        juce::String out;
+        for (int i = 0; i < t.length(); ++i)
+        {
+            const juce::uint8 c = juce::uint8 (t[i]);
+            const char ch = (c == '(' || c == ')' || c == 92) ? '?' : char (c);
+            out << (c >= 32 && c < 127 ? ch : '?');
+        }
+        return out;
+    };
+
+    juce::String content1, content2;
+    auto line = [&] (juce::String& c, float x, float y, const juce::String& text, int size)
+    {
+        c << "BT /F1 " << size << " Tf " << x << " " << y << " Td (" << esc (text) << ") Tj ET\n";
+    };
+
+    line (content1, 48, 806, "Ultimate Reference v" + juce::String (kReleaseVersion) + " - QC Report", 16);
+    line (content1, 48, 786, "Generated: " + juce::Time::getCurrentTime().toString (true, true), 10);
+    line (content1, 48, 764, "Reference: " + clean (p.hasLoadedReference() ? p.activeReferenceName() : juce::String ("(none)")), 10);
+    float y = 736.0f;
+    auto row = [&] (const char* name, const juce::String& value)
+    {
+        line (content1, 48, y, name, 11);
+        line (content1, 250, y, value, 11);
+        y -= 20.0f;
+    };
+    row ("Integrated:", integ > -70.0f ? juce::String (integ, 1) + " LUFS" : juce::String ("--"));
+    row ("LRA:", p.meterLra.load() > 0.01f ? juce::String (p.meterLra.load(), 1) + " LU" : juce::String ("--"));
+    row ("Measurement time:", juce::String (int (p.loudnessElapsedSec.load())) + " s");
+    row ("True peak max:", juce::String (tp, 2) + " dBTP");
+    row ("Target:", juce::String (target, 1) + " LUFS / ceiling " + juce::String (ceiling, 1) + " dBTP");
+    row ("Normalization gain:", integ > -70.0f ? juce::String (gainW, 1) + " dB" : juce::String ("--"));
+    row ("TP after normalization:", integ > -70.0f ? juce::String (tpNorm, 2) + " dBTP" + (tpNorm > ceiling ? "  OVER CEILING" : "") : juce::String ("--"));
+    row ("Sample peak:", juce::String (juce::Decibels::gainToDecibels (std::max (p.measPeakDbL.load(), p.measPeakDbR.load()), -120.0f), 2) + " dBFS");
+    row ("RMS / Crest:", juce::String (juce::Decibels::gainToDecibels (std::max (p.measRmsDbL.load(), p.measRmsDbR.load()), -120.0f), 2) + " dBFS / " + juce::String (std::max (p.measCrestDbL.load(), p.measCrestDbR.load()), 1) + " dB");
+    row ("TP samples over ceiling / over 0:", juce::String (int (p.measTruePeakOverCeiling.load())) + " / " + juce::String (int (p.measTruePeakOver0.load())));
+    row ("DC offset:", juce::String (juce::Decibels::gainToDecibels (float (std::max (std::abs (p.qcDcLinL.load()), std::abs (p.qcDcLinR.load()))), -120.0f), 1) + " dBFS");
+    row ("Longest silence:", juce::String (p.qcLongestSilenceSec.load(), 1) + " s");
+    row ("Clicks:", juce::String (int (p.qcClicksL.load() + p.qcClicksR.load())) + " (max " + juce::String (p.qcClickMaxDb.load(), 1) + " dBFS)");
+    row ("Correlation min:", juce::String (p.chkCorrMin.load(), 2) + " (" + juce::String (p.chkBelowZeroSec.load(), 1) + " s < 0)");
+    row ("Mono fold-down drop max:", juce::String (p.chkMonoDropDb.load(), 1) + " dB");
+    row ("Side energy:", juce::String (p.chkSideRatio.load(), 1) + " %");
+    row ("LUFS per channel L / R:", (p.meterLufsL.load() > -70.0f ? juce::String (p.meterLufsL.load(), 1) : juce::String ("--"))
+                                     + " / " + (p.meterLufsR.load() > -70.0f ? juce::String (p.meterLufsR.load(), 1) : juce::String ("--")) + " LUFS");
+    line (content1, 48, y - 6, "Timeline on page 2 (peak / true-peak / RMS / LUFS-S, 1 sample/s).", 10);
+
+    // Pagina 2: timeline vectorial.
+    line (content2, 48, 806, "QC timeline (1 sample/s)", 14);
+    if (qcHistory.empty())
+    {
+        line (content2, 48, 770, "No history yet.", 11);
+    }
+    else
+    {
+        float lo = 1.0e9f, hi = -1.0e9f;
+        const float tMax = std::max (1.0f, qcHistory.back().tSec);
+        for (const auto& q : qcHistory)
+        {
+            lo = std::min ({ lo, q.peakDb, q.rmsDb, q.truePeakDb, q.lufsShort });
+            hi = std::max ({ hi, q.peakDb, q.rmsDb, q.truePeakDb, q.lufsShort });
+        }
+        lo = std::floor (lo) - 3.0f;
+        hi = std::ceil (hi) + 3.0f;
+        const float ox = 48.0f, oy = 120.0f, ow = 499.0f, oh = 560.0f;
+        auto X = [&] (float t) { return ox + ow * t / tMax; };
+        auto Y = [&] (float v) { return oy + oh * (v - lo) / (hi - lo); };
+
+        content2 << "0.55 G\n";
+        for (float v = std::ceil (lo / 10.0f) * 10.0f; v <= hi; v += 10.0f)
+        {
+            content2 << juce::String (ox, 1) << " " << juce::String (Y (v), 1) << " m "
+                     << juce::String (ox + ow, 1) << " " << juce::String (Y (v), 1) << " l S\n";
+            line (content2, ox - 8, Y (v) - 3, juce::String (int (v)), 9);
+        }
+        struct Series { float r, gg, b; float SpectrumEditor::QcSample::*member; };
+        const Series series[] = {
+            { 0.90f, 0.28f, 0.30f, &SpectrumEditor::QcSample::peakDb },
+            { 1.00f, 0.54f, 0.24f, &SpectrumEditor::QcSample::truePeakDb },
+            { 0.91f, 0.65f, 0.18f, &SpectrumEditor::QcSample::rmsDb },
+            { 0.24f, 0.56f, 0.82f, &SpectrumEditor::QcSample::lufsShort },
+        };
+        for (const auto& se : series)
+        {
+            content2 << se.r << " " << se.gg << " " << se.b << " RG\n1.2 w\n";
+            bool started = false;
+            for (const auto& q : qcHistory)
+            {
+                const float v = q.*se.member;
+                if (v <= -115.0f)
+                    continue;
+                if (! started)
+                {
+                    content2 << juce::String (X (q.tSec), 1) << " " << juce::String (Y (v), 1) << " m\n";
+                    started = true;
+                }
+                else
+                    content2 << juce::String (X (q.tSec), 1) << " " << juce::String (Y (v), 1) << " l\n";
+            }
+            content2 << "S\n";
+        }
+        line (content2, ox, 92, "peak (red) / true-peak (orange) / RMS (amber) / LUFS-S (blue)", 10);
+        line (content2, ox, 72, juce::String (int (tMax)) + " s total", 10);
+    }
+
+    // Ensamblado con offsets reales.
+    const juce::String obj1 = "<< /Type /Catalog /Pages 2 0 R >>";
+    const juce::String obj2 = "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>";
+    const juce::String dict33 = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+    auto pageDict = [] (int contentObj)
+    {
+        return juce::String ("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents ")
+               + juce::String (contentObj) + " 0 R /Resources << /Font << /F1 5 0 R >> >> >>";
+    };
+    const juce::String obj3 = pageDict (6);
+    const juce::String obj4 = pageDict (7);
+    const juce::String obj5 = dict33;
+    const juce::String obj6 = "<< /Length " + juce::String (content1.length()) + " >>\nstream\n" + content1 + "\nendstream";
+    const juce::String obj7 = "<< /Length " + juce::String (content2.length()) + " >>\nstream\n" + content2 + "\nendstream";
+    const juce::String bodies[] = { obj1, obj2, obj3, obj4, obj5, obj6, obj7 };
+
+    juce::String out = "%PDF-1.4\n";
+    std::vector<int> offsets;
+    for (int i = 0; i < 7; ++i)
+    {
+        offsets.push_back (out.length());
+        out << (i + 1) << " 0 obj\n" << bodies[i] << "\nendobj\n";
+    }
+    const int xrefPos = out.length();
+    out << "xref\n0 8\n0000000000 65535 f \n";
+    for (int off : offsets)
+        out << juce::String (off).paddedLeft ('0', 10) << " 00000 n \n";
+    out << "trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n" << xrefPos << "\n%%EOF";
+    const auto cp = out.getCharPointer();
+    return std::vector<char> (cp.getAddress(), cp.getAddress() + cp.sizeInBytes());
+}
+
+// v0.78: Coach de referencia. Consejos accionables priorizados
+// (alertas QC/TP/fase > tono > loudness > dinamica > estereo),
+// reutilizando el diagnostico, el mapa tonal y los atomicos QC.
+void SpectrumEditor::showReferenceCoach()
+{
+    if (! processor.hasLoadedReference())
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                                scUtf8 ("Coach de referencia"),
+                                                scUtf8 ("Carga una referencia para recibir coaching contra ella."));
+        return;
+    }
+
+    juce::String t;
+    t << scUtf8 ("Coach de referencia\n");
+    t << scUtf8 ("Prioridad: alertas > tono > loudness > dinamica > estereo.\n\n");
+
+    const auto& p = processor;
+
+    // ---- Alertas (primero lo que puede invalidar la entrega) ----
+    {
+        float tpDb = p.measTruePeakDb.load();
+        if (tpDb < -119.0f)
+            tpDb = juce::Decibels::gainToDecibels (p.meterTruePeakMax.load(), -120.0f);
+        const float ceiling = p.uiFloat (ParamIDs::loudnessTruePeakCeiling);
+        bool anyAlert = false;
+        if (tpDb > 0.0f)
+        {
+            t << scUtf8 ("ALERTA True-peak por encima de 0 dBTP (") << juce::String (tpDb, 2)
+              << scUtf8 (" dBTP): bajar nivel o limitar antes de entregar.\n");
+            anyAlert = true;
+        }
+        else if (tpDb > ceiling)
+        {
+            t << scUtf8 ("ALERTA True-peak (") << juce::String (tpDb, 2)
+              << scUtf8 (" dBTP) por encima del techo de entrega (") << juce::String (ceiling, 1) << " dBTP).\n";
+            anyAlert = true;
+        }
+        if (p.measTruePeakOver0.load() > 0)
+        {
+            t << scUtf8 ("  Muestras TP sobre 0 dBTP: ") << juce::String (p.measTruePeakOver0.load()) << "\n";
+            anyAlert = true;
+        }
+        const int clicks = int (p.qcClicksL.load() + p.qcClicksR.load());
+        if (clicks > 0)
+        {
+            t << scUtf8 ("ALERTA Clicks detectados: ") << juce::String (clicks)
+              << scUtf8 (" (max ") << juce::String (p.qcClickMaxDb.load(), 1) << " dBFS): revisar edicion y fundidos.\n";
+            anyAlert = true;
+        }
+        const float dcDb = std::max (p.qcDcDbL.load(), p.qcDcDbR.load());
+        if (dcDb > -50.0f)
+        {
+            t << scUtf8 ("ALERTA Offset DC alto (") << juce::String (dcDb, 1)
+              << " dBFS): revisar origen de la mezcla.\n";
+            anyAlert = true;
+        }
+        if (p.chkBelowZeroSec.load() > 0.05 || p.chkMonoDropDb.load() > 3.0f)
+        {
+            t << scUtf8 ("ALERTA Fase/mono: correlacion < 0 durante ")
+              << juce::String (p.chkBelowZeroSec.load(), 1) << " s, caida al plegar a mono de hasta "
+              << juce::String (p.chkMonoDropDb.load(), 1)
+              << scUtf8 (" dB. Revisar panoramas, delays y elementos fuera de fase.\n");
+            anyAlert = true;
+        }
+        if (p.qcLongestSilenceSec.load() > 4.0)
+        {
+            t << scUtf8 ("Silencio largo: ") << juce::String (p.qcLongestSilenceSec.load(), 1)
+              << scUtf8 (" s sin audio (revisar si es intencional).\n");
+            anyAlert = true;
+        }
+        if (! anyAlert)
+            t << scUtf8 ("Sin alertas QC/TP/fase.\n");
+        t << "\n";
+    }
+
+    // ---- Tono por zona (mapa tonal si esta activo; si no, bandas en vivo) ----
+    {
+        struct Group { const char* name; float lo, hi; };
+        const Group groups[] = {
+            { "Graves 40-160 Hz",     40.0f,   160.0f },
+            { "Medios bajos 160-800", 160.0f,  800.0f },
+            { "Presencia 800-4k",     800.0f,  4000.0f },
+            { "Agudos 4k-10k",        4000.0f, 10000.0f },
+            { "Aire 10k-16k",         10000.0f, 16000.0f }
+        };
+        const auto& centres = rtaLive.getBandCentersHz();
+        const bool tonalReady = tonalEnabled && tonalValidBands > 0 && tonalHaveRef && ! centres.empty();
+
+        auto toneLine = [&] (const auto& mixArr, const auto& refArr, float mixShift, float refShift,
+                             bool useSpread, const auto& mixHiArr, const auto& mixLoArr)
+        {
+            t << (tonalReady ? scUtf8 ("Tono (mapa tonal p50, nivelado en banda ancha):\n")
+                             : scUtf8 ("Tono (bandas en vivo):\n"));
+            for (const auto& grp : groups)
+            {
+                double acc = 0.0, accSpread = 0.0;
+                int cnt = 0;
+                for (size_t i = 0; i < centres.size() && i < mixArr.size() && i < refArr.size(); ++i)
+                {
+                    const float c = centres[i];
+                    if (c < grp.lo || c >= grp.hi)
+                        continue;
+                    const float a = mixArr[i] + mixShift;
+                    const float b = refArr[i] + refShift;
+                    if (a < -100.0f && b < -100.0f)
+                        continue;
+                    acc += juce::jlimit (-40.0, 40.0, double (a) - double (b));
+                    if (useSpread)
+                        accSpread += double (mixHiArr[i] - mixLoArr[i]);
+                    ++cnt;
+                }
+                t << "  " << grp.name << ": ";
+                if (cnt == 0)
+                {
+                    t << scUtf8 ("sin datos\n");
+                    continue;
+                }
+                const double avg = acc / double (cnt);
+                if (std::abs (avg) < 2.0)
+                    t << "ok (" << juce::String (avg, 1) << " dB)";
+                else if (avg > 0.0)
+                    t << "+" << juce::String (avg, 1) << " dB sobre ref - bajar ~"
+                      << juce::String (avg, 1) << scUtf8 (" dB en esa zona");
+                else
+                    t << juce::String (avg, 1) << " dB bajo ref - subir ~"
+                      << juce::String (-avg, 1) << scUtf8 (" dB en esa zona");
+                if (useSpread && cnt > 0 && accSpread / double (cnt) > 14.0)
+                    t << scUtf8 (" (rango tonal ancho: depende del arreglo)");
+                t << "\n";
+            }
+        };
+
+        if (tonalReady)
+        {
+            const float shift = tonalRefOffsetDb - tonalMixOffsetDb;
+            toneLine (tonalMixP50, tonalRefP50, shift, 0.0f, true, tonalMixP90, tonalMixP10);
+        }
+        else if (shouldUseRta() && ! centres.empty())
+        {
+            toneLine (bandSmoothed, referenceBandSmoothed, 0.0f, 0.0f, false, bandSmoothed, bandSmoothed);
+            t << scUtf8 ("  Tip: activa el Mapa tonal para promedios p10-p50-p90 de los ultimos 5 min.\n");
+        }
+        else
+            t << scUtf8 ("Tono: sin datos (activa el RTA y reproduce audio).\n");
+        t << "\n";
+    }
+
+    // ---- Loudness ----
+    {
+        const float mixLufs = p.meterLufsIntegrated.load();
+        const float refLufs = p.referenceIntegratedLufsLive();
+        const float target = p.uiFloat (ParamIDs::loudnessTargetLufs);
+        const float ceiling = p.uiFloat (ParamIDs::loudnessTruePeakCeiling);
+        if (mixLufs > -70.0f && refLufs > -70.0f)
+        {
+            const double d = double (mixLufs) - double (refLufs);
+            t << scUtf8 ("Loudness: ") << juce::String (mixLufs, 1) << " vs ref " << juce::String (refLufs, 1) << " LUFS -> ";
+            if (std::abs (d) <= 1.0)
+                t << "ok (+/-1 LU)\n";
+            else if (d > 0.0)
+                t << "+" << juce::String (d, 1) << " LU sobre ref - bajar nivel\n";
+            else
+                t << juce::String (d, 1) << " LU bajo ref - subir nivel\n";
+        }
+        else
+            t << scUtf8 ("Loudness: sin datos suficientes todavia.\n");
+
+        if (mixLufs > -70.0f)
+        {
+            const float tpDb = p.measTruePeakDb.load() < -119.0f
+                ? juce::Decibels::gainToDecibels (p.meterTruePeakMax.load(), -120.0f)
+                : p.measTruePeakDb.load();
+            const float gainW = target - mixLufs;
+            t << scUtf8 ("  Entrega: objetivo ") << juce::String (target, 1) << " LUFS -> ganancia "
+              << juce::String (gainW, 1) << " dB";
+            if (gainW > 0.0f)
+                t << scUtf8 (" (TP resultante ") << juce::String (tpDb + gainW, 2) << " dBTP: "
+                  << (tpDb + gainW > ceiling ? scUtf8 ("SUPERA el techo, limitar antes de normalizar")
+                                             : scUtf8 ("dentro del techo")) << ")";
+            t << "\n";
+        }
+        if (p.meterLra.load() > 0.01f)
+            t << scUtf8 ("  LRA: ") << juce::String (p.meterLra.load(), 1) << " LU\n";
+        t << "\n";
+    }
+
+    // ---- Dinamica (crest) ----
+    {
+        const float crestMixL = p.measCrestDbL.load(), crestMixR = p.measCrestDbR.load();
+        const float crestMix = (crestMixL > -100.0f && crestMixR > -100.0f)
+            ? 0.5f * (crestMixL + crestMixR) : std::max (crestMixL, crestMixR);
+        const float rfPk = p.refPeakDb.load(), rfRm = p.refRmsDb.load();
+        if (crestMix > -100.0f && rfPk > -110.0f && rfRm > -110.0f)
+        {
+            const double crestRef = double (rfPk) - double (rfRm);
+            const double d = double (crestMix) - crestRef;
+            t << scUtf8 ("Dinamica: crest ") << juce::String (crestMix, 1) << " vs ref "
+              << juce::String (crestRef, 1) << " dB -> ";
+            if (std::abs (d) < 1.5)
+                t << "ok\n";
+            else if (d < 0.0)
+                t << juce::String (-d, 1) << scUtf8 (" dB mas comprimida - soltar compresion/limitacion\n");
+            else
+                t << juce::String (d, 1) << scUtf8 (" dB mas dinamica que la ref - mas compresion si buscas ese golpe\n");
+        }
+        else
+            t << scUtf8 ("Dinamica: sin datos comparables todavia.\n");
+        t << "\n";
+    }
+
+    // ---- Estereo ----
+    {
+        const float refW = p.refWidthVal.load();
+        if (refW >= 0.0f)
+        {
+            const double d = double (p.inWidth.load()) - double (refW);
+            t << scUtf8 ("Ancho: ") << juce::String (p.inWidth.load(), 2) << " vs ref " << juce::String (refW, 2) << " -> ";
+            if (std::abs (d) < 0.08)
+                t << "ok\n";
+            else if (d < 0.0)
+                t << scUtf8 ("mas estrecha - abrir panoramas o procesar laterales\n");
+            else
+                t << scUtf8 ("mas ancha - cerrar panoramas o bajar laterales\n");
+        }
+        else
+            t << scUtf8 ("Ancho: sin datos de ref.\n");
+        t << scUtf8 ("  Energia de lado: ") << juce::String (p.chkSideRatio.load(), 1) << " %";
+        if (p.chkSideRatio.load() > 60.0f)
+            t << scUtf8 (" (muy lateral: vigilar mono)");
+        t << "\n\n";
+    }
+
+    if (matchOverallPct >= 0)
+        t << scUtf8 ("Match general: ") << matchOverallPct << " %\n";
+    t << "\nRef: " << p.activeReferenceName();
+
+    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                            scUtf8 ("Coach de referencia"), t);
+}
+
+// v0.78: ABX ciego. X arranca al azar (A mezcla o B referencia) con el nivel
+// igualado por el procesador; el usuario escucha X/A/B y decide.
+void SpectrumEditor::startAbxTrial()
+{
+    if (! processor.hasLoadedReference())
+    {
+        status.setText (scUtf8 ("ABX: carga una referencia antes de empezar."), juce::dontSendNotification);
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "ABX",
+                                                scUtf8 ("Carga una referencia para hacer el ABX ciego."));
+        return;
+    }
+    if (! processor.startAbxTrial())
+    {
+        status.setText (scUtf8 ("ABX: no se pudo iniciar el ensayo."), juce::dontSendNotification);
+        return;
+    }
+    status.setText (scUtf8 ("ABX ciego: escucha X y decide si es A o B."), juce::dontSendNotification);
+    showAbxDialog();
+}
+
+void SpectrumEditor::showAbxDialog()
+{
+    if (! processor.abxActive.load (std::memory_order_relaxed))
+    {
+        status.setText (scUtf8 ("ABX: sin ensayo activo."), juce::dontSendNotification);
+        return;
+    }
+
+    const int trials = processor.abxTrials.load (std::memory_order_relaxed);
+    const int correct = processor.abxCorrect.load (std::memory_order_relaxed);
+    const bool listeningRef = processor.audition.load (std::memory_order_relaxed);
+    const bool answerIsB = processor.abxAnswerIsB.load (std::memory_order_relaxed);
+    const juce::String now = (listeningRef == answerIsB)
+        ? juce::String ("X")
+        : (listeningRef ? juce::String ("B (referencia)") : juce::String ("A (mezcla)"));
+
+    juce::String msg;
+    msg << scUtf8 ("Ensayo ciego: X es A (mezcla) o B (referencia), elegido al azar y nivelado.\n\n");
+    msg << scUtf8 ("Ahora escuchas: ") << now << "\n";
+    msg << scUtf8 ("Puntaje: ") << correct << "/" << trials;
+    if (trials > 0)
+        msg << " (" << juce::String (100.0 * double (correct) / double (trials), 0) << " %)";
+    msg << scUtf8 ("\n\nEscucha X/A/B las veces que quieras y decide.");
+
+    auto* dialog = new juce::AlertWindow (scUtf8 ("ABX ciego"), msg, juce::MessageBoxIconType::NoIcon);
+    dialog->addButton (scUtf8 ("X es A"), 1, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton (scUtf8 ("X es B"), 2);
+    dialog->addButton (scUtf8 ("Escuchar X"), 3);
+    dialog->addButton (scUtf8 ("Escuchar A"), 4);
+    dialog->addButton (scUtf8 ("Escuchar B"), 5);
+    dialog->addButton (scUtf8 ("Cerrar"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    dialog->enterModalState (true, juce::ModalCallbackFunction::create (
+        [safe] (int result)
+    {
+        if (safe == nullptr)
+            return;
+        if (result == 1 || result == 2)
+        {
+            const bool correctAnswer = safe->processor.answerAbx (result == 2);
+            // Diferir: el modal actual se esta cerrando dentro del callback.
+            juce::MessageManager::callAsync ([safe, correctAnswer] { safe->showAbxResult (correctAnswer); });
+        }
+        else if (result == 3)
+        {
+            safe->processor.audition.store (safe->processor.abxAnswerIsB.load (std::memory_order_relaxed),
+                                             std::memory_order_relaxed);
+            safe->processor.setReferencePlaying (true);
+            juce::MessageManager::callAsync ([safe] { safe->showAbxDialog(); });
+        }
+        else if (result == 4)
+        {
+            safe->processor.audition.store (false, std::memory_order_relaxed);
+            safe->processor.setReferencePlaying (true);
+            juce::MessageManager::callAsync ([safe] { safe->showAbxDialog(); });
+        }
+        else if (result == 5)
+        {
+            if (safe->processor.hasLoadedReference())
+            {
+                safe->processor.audition.store (true, std::memory_order_relaxed);
+                safe->processor.setReferencePlaying (true);
+            }
+            juce::MessageManager::callAsync ([safe] { safe->showAbxDialog(); });
+        }
+        else
+        {
+            safe->processor.endAbx();
+            const int tr = safe->processor.abxTrials.load (std::memory_order_relaxed);
+            const int co = safe->processor.abxCorrect.load (std::memory_order_relaxed);
+            safe->status.setText (juce::String ("ABX cancelado · Puntaje: ") + juce::String (co) + "/" + juce::String (tr),
+                                  juce::dontSendNotification);
+        }
+    }), true);
+}
+
+void SpectrumEditor::showAbxResult (bool correct)
+{
+    const int trials = processor.abxTrials.load (std::memory_order_relaxed);
+    const int correctCount = processor.abxCorrect.load (std::memory_order_relaxed);
+    const bool wasB = processor.abxAnswerIsB.load (std::memory_order_relaxed);
+
+    juce::String msg;
+    msg << (correct ? scUtf8 ("Correcto.") : scUtf8 ("Incorrecto."))
+        << "\n\nX era " << (wasB ? "B (referencia)" : "A (mezcla)") << "\n";
+    msg << scUtf8 ("Puntaje: ") << correctCount << "/" << trials;
+    if (trials > 0)
+        msg << " (" << juce::String (100.0 * double (correctCount) / double (trials), 0) << " %)";
+    if (trials >= 8)
+        msg << scUtf8 ("\nCon 8+ ensayos ya podes intuir si la diferencia es audible para vos.");
+
+    auto* dialog = new juce::AlertWindow (scUtf8 ("ABX — resultado"), msg, juce::MessageBoxIconType::InfoIcon);
+    dialog->addButton (scUtf8 ("Siguiente ensayo"), 1, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton (scUtf8 ("Terminar"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    dialog->enterModalState (true, juce::ModalCallbackFunction::create (
+        [safe] (int result)
+    {
+        if (safe == nullptr)
+            return;
+        if (result == 1)
+            safe->startAbxTrial();
+        else
+        {
+            safe->processor.endAbx();
+            const int tr = safe->processor.abxTrials.load (std::memory_order_relaxed);
+            const int co = safe->processor.abxCorrect.load (std::memory_order_relaxed);
+            safe->status.setText (juce::String ("ABX terminado · Puntaje: ") + juce::String (co) + "/" + juce::String (tr),
+                                  juce::dontSendNotification);
+        }
+    }), true);
+}
+
 void SpectrumEditor::showFingerprintTable()
 {
     juce::String text;
@@ -2983,6 +4123,15 @@ void SpectrumEditor::resized()
             channel.setBounds (lx, listenRow.getY() + 2, chW, 26); lx += chW + 6;
             refOpacity.setBounds (lx, listenRow.getY() + 2, opW, 26);
 
+            // v0.78: mono de audio + HP/LP de monitor + mapa tonal.
+            auto monitorRow = panel.removeFromTop (30);
+            const int mbW = 118, hpW = 132, lpW = 132, tnW = 104;
+            int mx = monitorRow.getCentreX() - (mbW + hpW + lpW + tnW + 18) / 2;
+            audioMonoButton.setBounds (mx, monitorRow.getY() + 2, mbW, 26); mx += mbW + 6;
+            hpFilter.setBounds (mx, monitorRow.getY() + 2, hpW, 26); mx += hpW + 6;
+            lpFilter.setBounds (mx, monitorRow.getY() + 2, lpW, 26); mx += lpW + 6;
+            tonalButton.setBounds (mx, monitorRow.getY() + 2, tnW, 26);
+
             // v0.39: las tres ganancias del panel de referencia, en el menu.
             auto gainRow = panel.removeFromTop (34);
             const int gW = 150;
@@ -3054,6 +4203,8 @@ void SpectrumEditor::resized()
     stereoButton.setBounds (r3.removeFromLeft (83).reduced (2));
     monoButton.setBounds (r3.removeFromLeft (68).reduced (2));
     sideButton.setBounds (r3.removeFromLeft (68).reduced (2));
+    audioMonoButton.setBounds (r3.removeFromLeft (104).reduced (2)); // v0.78: mono de audio
+    tonalButton.setBounds (r3.removeFromLeft (86).reduced (2));        // v0.78: mapa tonal
     zoom.setBounds (r3.removeFromLeft (160).reduced (3));
 
     row.removeFromTop (20);
@@ -3061,6 +4212,8 @@ void SpectrumEditor::resized()
     displayGain.setBounds (r4.removeFromLeft (215).reduced (3));
     r4.removeFromLeft (8);
     presetAdapt.setBounds (r4.removeFromLeft (195).reduced (3));
+    hpFilter.setBounds (r4.removeFromLeft (140).reduced (3)); // v0.78: monitor HP/LP
+    lpFilter.setBounds (r4.removeFromLeft (140).reduced (3));
 
     row.removeFromTop (20);
     auto r5 = row.removeFromTop (32);
@@ -4054,6 +5207,31 @@ void SpectrumEditor::paint (juce::Graphics& g)
             drawReferenceOverlay();
     }
 
+    // v0.78: mapa tonal (contornos p10-p90) y marcadores HP/LP de monitor.
+    if (tonalEnabled)
+        drawTonalBalance (g);
+    {
+        auto drawFilterMarker = [&] (bool on, float freq, const char* label)
+        {
+            if (! on || freq <= 0.0f) return;
+            const float x = xForHz (freq);
+            if (x < graph.getX() || x > graph.getRight()) return;
+            g.setColour (juce::Colour (0xffe8a52e).withAlpha (0.85f));
+            g.drawVerticalLine (int (x), graph.getY(), graph.getBottom());
+            g.setFont (10.0f);
+            const juce::String txt (label);
+            g.setColour (juce::Colour (0xdd1f1e1e));
+            g.fillRoundedRectangle (x - 18.0f, graph.getY() + 2.0f, 38.0f, 14.0f, 3.0f);
+            g.setColour (juce::Colour (0xffe8a52e));
+            g.drawText (txt, juce::Rectangle<float> (x - 18.0f, graph.getY() + 2.0f, 38.0f, 14.0f),
+                        juce::Justification::centred, false);
+        };
+        drawFilterMarker (processor.uiFlag (ParamIDs::monitorHpEnabled),
+                          processor.uiFloat (ParamIDs::monitorHpFreq), "HP");
+        drawFilterMarker (processor.uiFlag (ParamIDs::monitorLpEnabled),
+                          processor.uiFloat (ParamIDs::monitorLpFreq), "LP");
+    }
+
     // Master Scope: delta curve or zone bars share this lane; in curve view
     // the selected deltaSpan maps to the half-height. Orange = mix above ref.
     if (deltaCurveEnabled && mixGraphEnabled && referenceGraphEnabled
@@ -4557,15 +5735,10 @@ void SpectrumEditor::paint (juce::Graphics& g)
         g.setColour (Colors::panelBg.withAlpha (0.92f));
         g.fillRoundedRectangle (panel.toFloat(), 6.0f);
 
-        float lo = 1.0e9f, hi = -1.0e9f;
-        for (const float v : lufsHistory)
-        {
-            lo = std::min (lo, v);
-            hi = std::max (hi, v);
-        }
-        const float pad = std::max (2.0f, (hi - lo) * 0.15f);
-        lo -= pad;
-        hi += pad;
+        // v0.78: escala FIJA (-36..0 LUFS) con linea de target, como los
+        // medidores de entrega (antes autoescalaba y la linea era incomparable).
+        const float lo = -36.0f, hi = 0.0f;
+        const float lufsTarget = juce::jlimit (lo, hi, processor.uiFloat (ParamIDs::loudnessTargetLufs));
 
         const float cur = lufsHistory.back();
         g.setColour (Colors::textMain);
@@ -4588,6 +5761,13 @@ void SpectrumEditor::paint (juce::Graphics& g)
         g.setColour (juce::Colours::white.withAlpha (0.18f));
         g.drawHorizontalLine (int (yFor (lo)), int (gx0), int (gx1));
         g.drawHorizontalLine (int (yFor (hi)), int (gx0), int (gx1));
+
+        // Linea de target (preset de entrega).
+        g.setColour (juce::Colours::white.withAlpha (0.75f));
+        g.drawHorizontalLine (int (yFor (lufsTarget)), int (gx0), int (gx1));
+        g.setFont (9.0f);
+        g.drawText (juce::String ("target ") + juce::String (lufsTarget, 1),
+                    int (gx1) - 74, int (yFor (lufsTarget)) - 11, 72, 11, juce::Justification::right);
 
         const int n = int (lufsHistory.size());
         juce::Path path;
@@ -5610,6 +6790,50 @@ void SpectrumEditor::timerCallback()
                 if (lufsHistory.size() > 600)
                     lufsHistory.erase (lufsHistory.begin());
             }
+        }
+    }
+
+    // v0.78: preset de entrega elegido -> target LUFS + techo true-peak.
+    {
+        const int preset = processor.uiChoice (ParamIDs::loudnessTargetPreset);
+        if (preset != lastTargetPreset)
+        {
+            lastTargetPreset = preset;
+            static const float presetLufs[] = { -14.0f, -23.0f, -24.0f, -14.0f, -16.0f };
+            static const float presetCeil[] = { -1.0f, -1.0f, -2.0f, -1.0f, -2.0f };
+            if (preset >= 1 && preset <= 4)
+            {
+                setFloatParam (ParamIDs::loudnessTargetLufs, presetLufs[preset]);
+                setFloatParam (ParamIDs::loudnessTruePeakCeiling, presetCeil[preset]);
+            }
+        }
+    }
+
+    // v0.78: el boton Mono (audio) sigue al flag compartido con el panel de referencia.
+    if (audioMonoButton.getToggleState() != processor.isMonoOperation())
+        audioMonoButton.setToggleState (processor.isMonoOperation(), juce::dontSendNotification);
+
+    // v0.78: captura para el mapa tonal (percentiles p10/p50/p90).
+    if (tonalEnabled)
+        tonalCaptureAndPercentiles();
+
+    // v0.78: timeline QC alineado (1 muestra/s).
+    {
+        const juce::int64 nowMs = juce::Time::getMillisecondCounter();
+        if (nowMs - qcLastMs >= 1000)
+        {
+            qcLastMs = nowMs;
+            QcSample qs;
+            qs.tSec = qcClockSec;
+            qcClockSec += 1.0f;
+            qs.peakDb = juce::Decibels::gainToDecibels (processor.meterPeak.load(), -120.0f);
+            qs.truePeakDb = juce::Decibels::gainToDecibels (processor.meterTruePeak.load(), -120.0f);
+            qs.rmsDb = juce::Decibels::gainToDecibels (processor.meterRms.load(), -120.0f);
+            qs.lufsShort = processor.meterLufsShort.load();
+            qs.vuDb = processor.vizVu[0].load();
+            qcHistory.push_back (qs);
+            if (qcHistory.size() > 3600)
+                qcHistory.erase (qcHistory.begin());
         }
     }
 

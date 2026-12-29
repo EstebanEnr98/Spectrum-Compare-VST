@@ -149,6 +149,10 @@ SpectrumProcessor::~SpectrumProcessor()
         ebur128_destroy (&loudnessState);
     if (refLoudnessState)
         ebur128_destroy (&refLoudnessState);
+    if (loudnessStateL)
+        ebur128_destroy (&loudnessStateL);
+    if (loudnessStateR)
+        ebur128_destroy (&loudnessStateR);
 }
 
 void SpectrumProcessor::releaseResources()
@@ -244,6 +248,89 @@ static float dr14Mix (const std::vector<float>& powL, const std::vector<float>& 
     return 0.5f * (dl + dr);
 }
 
+// v0.78: (re)crea los estados ebur128 de mezcla (con LRA) y mono L/R.
+// Se llama desde prepareToPlay y, ante un reset pedido por la UI, desde el
+// hilo de audio una sola vez (accion rara del usuario; ver processBlock).
+void SpectrumProcessor::initLoudnessStates (double srToUse)
+{
+    if (loudnessState)     ebur128_destroy (&loudnessState);
+    if (loudnessStateL)    ebur128_destroy (&loudnessStateL);
+    if (loudnessStateR)    ebur128_destroy (&loudnessStateR);
+    loudnessState = loudnessStateL = loudnessStateR = nullptr;
+
+    const double srSafe = srToUse > 0.0 ? srToUse : 44100.0;
+    loudnessChannels = juce::jlimit (1, 2, getTotalNumInputChannels());
+    loudnessState = ebur128_init (unsigned (loudnessChannels),
+                                  (unsigned long) std::llround (srSafe),
+                                  int (EBUR128_MODE_TRUE_PEAK | EBUR128_MODE_S | EBUR128_MODE_I
+                                       | EBUR128_MODE_LRA | EBUR128_MODE_HISTOGRAM));
+    loudnessStateL = ebur128_init (1, (unsigned long) std::llround (srSafe),
+                                   int (EBUR128_MODE_I | EBUR128_MODE_HISTOGRAM));
+    loudnessStateR = ebur128_init (1, (unsigned long) std::llround (srSafe),
+                                   int (EBUR128_MODE_I | EBUR128_MODE_HISTOGRAM));
+}
+
+// v0.78: cero todas las estadisticas de la medicion LUFS/QC/fase.
+void SpectrumProcessor::resetMeasurementStats (double srToUse)
+{
+    (void) srToUse;
+    measSamples = 0;
+    measSqL = measSqR = measSumL = measSumR = 0.0;
+    measPeakL = measPeakR = measTruePeakLin = 0.0f;
+    tpOverCeilingCount = tpOver0Count = 0;
+    detPrev1L = detPrev2L = detPrev1R = detPrev2R = 0.0f;
+    detInit = false;
+    silenceRunSamples = 0;
+    longestSilenceSamples = 0;
+    silenceCounted = false;
+    silenceGapCount = 0;
+    clickCountL = clickCountR = 0;
+    clickMaxLin = 0.0f;
+    lastClickSec = -1.0;
+    chkCorrMinVal = 1.0f;
+    chkBelow0Sec = chkBelow02SecVal = chkMonoDropMax = 0.0;
+    chkSideEnergy = chkTotalEnergy = 0.0;
+    loudnessSamples = 0;
+    loudnessQueryCounter = 0;
+    loudnessWarmMSeen = loudnessWarmSSeen = false;
+
+    meterLufs.store (-120.0f, std::memory_order_relaxed);
+    meterLufsShort.store (-120.0f, std::memory_order_relaxed);
+    meterLufsIntegrated.store (-120.0f, std::memory_order_relaxed);
+    meterLra.store (-120.0f, std::memory_order_relaxed);
+    lufsMomentaryMax.store (-120.0f, std::memory_order_relaxed);
+    lufsMomentaryMaxSec.store (0.0f, std::memory_order_relaxed);
+    lufsShortMax.store (-120.0f, std::memory_order_relaxed);
+    lufsShortMaxSec.store (0.0f, std::memory_order_relaxed);
+    loudnessElapsedSec.store (0.0, std::memory_order_relaxed);
+    meterLufsL.store (-120.0f, std::memory_order_relaxed);
+    meterLufsR.store (-120.0f, std::memory_order_relaxed);
+    measPeakDbL.store (-120.0f, std::memory_order_relaxed);
+    measPeakDbR.store (-120.0f, std::memory_order_relaxed);
+    measRmsDbL.store (-120.0f, std::memory_order_relaxed);
+    measRmsDbR.store (-120.0f, std::memory_order_relaxed);
+    measCrestDbL.store (-120.0f, std::memory_order_relaxed);
+    measCrestDbR.store (-120.0f, std::memory_order_relaxed);
+    measTruePeakDb.store (-120.0f, std::memory_order_relaxed);
+    measTruePeakOverCeiling.store (0, std::memory_order_relaxed);
+    measTruePeakOver0.store (0, std::memory_order_relaxed);
+    qcDcLinL.store (0.0, std::memory_order_relaxed);
+    qcDcLinR.store (0.0, std::memory_order_relaxed);
+    qcDcDbL.store (-120.0f, std::memory_order_relaxed);
+    qcDcDbR.store (-120.0f, std::memory_order_relaxed);
+    qcLongestSilenceSec.store (0.0, std::memory_order_relaxed);
+    qcSilenceGaps.store (0, std::memory_order_relaxed);
+    qcClicksL.store (0, std::memory_order_relaxed);
+    qcClicksR.store (0, std::memory_order_relaxed);
+    qcClickMaxDb.store (-120.0f, std::memory_order_relaxed);
+    qcLastClickSec.store (-1.0, std::memory_order_relaxed);
+    chkCorrMin.store (1.0f, std::memory_order_relaxed);
+    chkBelowZeroSec.store (0.0, std::memory_order_relaxed);
+    chkBelow02Sec.store (0.0, std::memory_order_relaxed);
+    chkMonoDropDb.store (0.0f, std::memory_order_relaxed);
+    chkSideRatio.store (0.0f, std::memory_order_relaxed);
+}
+
 void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
 {
     juce::ignoreUnused (samplesPerBlock);
@@ -266,13 +353,7 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     latencyWritePos.store (0);
     lastLatencyScoreValue.store (0.0f);
 
-    if (loudnessState)
-        ebur128_destroy (&loudnessState);
-
-    loudnessChannels = juce::jlimit (1, 2, getTotalNumInputChannels());
-    loudnessState = ebur128_init (unsigned (loudnessChannels),
-                                  (unsigned long) std::llround (currentSampleRate),
-                                  int (EBUR128_MODE_TRUE_PEAK | EBUR128_MODE_S | EBUR128_MODE_I | EBUR128_MODE_HISTOGRAM));
+    initLoudnessStates (currentSampleRate);
 
     // v0.23 fix: el estado de la referencia se recrea en el primer bloque
     // con el archivo y el SR actuales (ver processBlock).
@@ -327,6 +408,15 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     lastRmsSmoothingMs = param (ParamIDs::vuMeterRmsSmoothingMs);
     peakMeter.prepare (currentSampleRate);
 
+    // v0.78: medicion nueva + buffers de la senal de test del VU.
+    resetMeasurementStats (currentSampleRate);
+    vuTestL.assign (size_t (juce::jmax (8192, samplesPerBlock)), 0.0f);
+    vuTestR.assign (size_t (juce::jmax (8192, samplesPerBlock)), 0.0f);
+    vuTestPhase = 0.0;
+    vuTestBurstPos = 0;
+    for (auto& f : monitorFilters) f.reset();
+    monCacheHpKey = monCacheLpKey = -1.0f;
+
 }
 
 bool SpectrumProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -350,6 +440,25 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     if (numSamples <= 0) return;
 
     ensureLatencyBuffers();
+
+    // v0.78: reset REAL de LUFS pedido por la UI (recrea ebur128 aca, en el
+    // hilo que posee el estado, una sola vez) y reset del chequeo de fase.
+    if (loudnessResetRequested.exchange (false, std::memory_order_relaxed))
+    {
+        initLoudnessStates (sampleRate.load());
+        resetMeasurementStats (sampleRate.load());
+    }
+    if (chkResetRequested.exchange (false, std::memory_order_relaxed))
+    {
+        chkCorrMinVal = 1.0f;
+        chkBelow0Sec = chkBelow02SecVal = chkMonoDropMax = 0.0;
+        chkSideEnergy = chkTotalEnergy = 0.0;
+        chkCorrMin.store (1.0f, std::memory_order_relaxed);
+        chkBelowZeroSec.store (0.0, std::memory_order_relaxed);
+        chkBelow02Sec.store (0.0, std::memory_order_relaxed);
+        chkMonoDropDb.store (0.0f, std::memory_order_relaxed);
+        chkSideRatio.store (0.0f, std::memory_order_relaxed);
+    }
 
     const int numCh = buffer.getNumChannels();
     const float* l = numCh > 0 ? buffer.getReadPointer (0) : nullptr;
@@ -450,8 +559,42 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 vuPpm.setSpecBallistics (specRise, specFall, specOs, specVuMode);
             }
         }
+        // v0.78: senal de test interna SOLO para el panel VU (vuPpm +
+        // movingRms). No toca la salida, el analisis ni el LUFS: el usuario
+        // puede verificar la aguja (-18 dBFS RMS = 0 VU con la calibracion
+        // de fabrica) sin hacer sonar nada.
+        const float* vuInL = l;
+        const float* vuInR = r;
+        {
+            const int testMode = choice (ParamIDs::vuTestMode);
+            if (testMode > 0 && numSamples <= (int) vuTestL.size()
+                && numSamples <= (int) vuTestR.size())
+            {
+                const double srT = juce::jmax (1.0, sampleRate.load());
+                const double freq = testMode == 3 ? 50.0 : 1000.0;
+                const double inc = 2.0 * juce::MathConstants<double>::pi * freq / srT;
+                const float amp = 0.17783f; // -18 dBFS RMS
+                const unsigned long long burstLen = (unsigned long long) std::llround (srT * 0.1);
+                const unsigned long long burstPeriod = (unsigned long long) std::llround (srT);
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    vuTestPhase += inc;
+                    if (vuTestPhase >= 2.0 * juce::MathConstants<double>::pi)
+                        vuTestPhase -= 2.0 * juce::MathConstants<double>::pi;
+                    bool on = true;
+                    if (testMode == 2)
+                        on = burstPeriod > 0 && (vuTestBurstPos % burstPeriod) < burstLen;
+                    const float v = on ? amp * (float) std::sin (vuTestPhase) : 0.0f;
+                    vuTestL[size_t (i)] = v;
+                    vuTestR[size_t (i)] = v;
+                    ++vuTestBurstPos;
+                }
+                vuInL = vuTestL.data();
+                vuInR = vuTestR.data();
+            }
+        }
         vuPpm.setMode (vizVuMode.load (std::memory_order_relaxed) == 1);
-        vuPpm.process (l, r, numSamples);
+        vuPpm.process (vuInL, vuInR, numSamples);
         const auto v = vuPpm.getResult();
         const float vals[8] = { v.vuL, v.vuR, v.vuM, v.vuS, v.ppmL, v.ppmR, v.ppmM, v.ppmS };
         for (int k = 0; k < 8; ++k)
@@ -562,7 +705,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             movingRms.setSmoothingMs (rmsSmMs);
             lastRmsSmoothingMs = rmsSmMs;
         }
-        movingRms.process (l, r, numSamples);
+        movingRms.process (vuInL, vuInR, numSamples);
         {
             float rmsLin[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
             movingRms.getRms (rmsLin);
@@ -618,6 +761,8 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     double blockTrue = 0;
     constexpr int chunkSize = 512;
     float interleaved[chunkSize * 2];
+    float monoL[chunkSize], monoR[chunkSize]; // v0.78: LUFS por canal (estados mono)
+    const double measSr = juce::jmax (1.0, sampleRate.load());
     // v0.24: la ganancia de A (mixGainDb) entra tambien en el analisis
     // (espectro, LUFS, peak/RMS/width), simetrico con refTrim en B, para
     // que el Match se vea igual de los dos lados. La salida no la re-aplica.
@@ -633,6 +778,60 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             interleaved[i * loudnessChannels] = lv;
             if (loudnessChannels > 1)
                 interleaved[i * 2 + 1] = rv;
+            monoL[i] = lv;
+            monoR[i] = rv;
+
+            // v0.78: acumuladores QC/medicion (desde el ultimo reset):
+            // pico/RMS por canal, media DC, silencios y clicks de 1 muestra.
+            ++measSamples;
+            measSqL += double (lv) * double (lv);
+            measSqR += double (rv) * double (rv);
+            measSumL += double (lv);
+            measSumR += double (rv);
+            measPeakL = juce::jmax (measPeakL, std::fabs (lv));
+            measPeakR = juce::jmax (measPeakR, std::fabs (rv));
+            {
+                const float aMax = juce::jmax (std::fabs (lv), std::fabs (rv));
+                if (aMax < 1.0e-4f)
+                {
+                    ++silenceRunSamples;
+                    if (silenceRunSamples > longestSilenceSamples)
+                        longestSilenceSamples = silenceRunSamples;
+                    if (! silenceCounted && silenceRunSamples >= (unsigned long long) std::ceil (measSr))
+                    {
+                        silenceCounted = true;
+                        ++silenceGapCount;
+                    }
+                }
+                else
+                {
+                    silenceRunSamples = 0;
+                    silenceCounted = false;
+                }
+            }
+            if (measSamples > 2)
+            {
+                auto updClick = [&] (float cur, float& p1, float& p2, int& cnt)
+                {
+                    const float a1 = std::fabs (p1);
+                    if (a1 > 0.30f && std::fabs (p2) < 0.30f * a1 && std::fabs (cur) < 0.30f * a1
+                        && std::fabs (p2) < 0.08f && std::fabs (cur) < 0.08f)
+                    {
+                        ++cnt;
+                        clickMaxLin = juce::jmax (clickMaxLin, a1);
+                        lastClickSec = double (measSamples - 2) / measSr;
+                    }
+                    p2 = p1;
+                    p1 = cur;
+                };
+                updClick (lv, detPrev1L, detPrev2L, clickCountL);
+                updClick (rv, detPrev1R, detPrev2R, clickCountR);
+            }
+            else
+            {
+                detPrev2L = detPrev1L; detPrev1L = lv;
+                detPrev2R = detPrev1R; detPrev1R = rv;
+            }
 
             double power = (double (lv) * lv + double (rv) * rv) * 0.5;
             if (!rmsHistory.empty())
@@ -655,7 +854,21 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                     blockTrue = std::max (blockTrue, v);
             }
         }
+        if (loudnessStateL)
+            ebur128_add_frames_float (loudnessStateL, monoL, size_t (num));
+        if (loudnessStateR)
+            ebur128_add_frames_float (loudnessStateR, monoR, size_t (num));
     }
+
+    // v0.78: maximo true-peak de la medicion + conteo sobre el techo elegido.
+    measTruePeakLin = juce::jmax (measTruePeakLin, float (blockTrue));
+    {
+        const float ceilLin = juce::Decibels::decibelsToGain (param (ParamIDs::loudnessTruePeakCeiling));
+        if (blockTrue > double (ceilLin)) ++tpOverCeilingCount;
+        if (blockTrue > 1.0) ++tpOver0Count;
+    }
+    // El Match "To LUFS" lee el atomico: seguir al parametro (target v0.78).
+    loudnessTargetLufsValue.store (param (ParamIDs::loudnessTargetLufs), std::memory_order_relaxed);
 
     loudnessSamples = std::min (loudnessSamples + size_t (numSamples),
                                 size_t (std::ceil (sampleRate.load() * 3.0)));
@@ -717,6 +930,79 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             meterLufsIntegrated.store (float (integratedLufs));
         else
             meterLufsIntegrated.store (-120.0f);
+
+        // v0.78: LRA (EBU 3342), maximos M/S con su tiempo, LUFS por canal y
+        // estadisticas de medicion/QC. Todo en la misma cadencia de query.
+        const double elapsedSec = measSr > 0.0 ? double (measSamples) / measSr : 0.0;
+        loudnessElapsedSec.store (elapsedSec, std::memory_order_relaxed);
+
+        double lra = -120.0;
+        if (loudnessState
+            && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 3.0))
+            && ebur128_loudness_range (loudnessState, &lra) == EBUR128_SUCCESS
+            && std::isfinite (lra))
+            meterLra.store (float (lra), std::memory_order_relaxed);
+        else
+            meterLra.store (-120.0f, std::memory_order_relaxed);
+
+        if (lufs > -119.0 && float (lufs) > lufsMomentaryMax.load (std::memory_order_relaxed))
+        {
+            lufsMomentaryMax.store (float (lufs), std::memory_order_relaxed);
+            lufsMomentaryMaxSec.store (float (elapsedSec), std::memory_order_relaxed);
+        }
+        if (shortLufs > -119.0 && float (shortLufs) > lufsShortMax.load (std::memory_order_relaxed))
+        {
+            lufsShortMax.store (float (shortLufs), std::memory_order_relaxed);
+            lufsShortMaxSec.store (float (elapsedSec), std::memory_order_relaxed);
+        }
+
+        double lufsL = -120.0, lufsR = -120.0;
+        if (measSamples >= (unsigned long long) std::ceil (measSr * 0.4))
+        {
+            if (loudnessStateL
+                && ebur128_loudness_global (loudnessStateL, &lufsL) == EBUR128_SUCCESS
+                && std::isfinite (lufsL))
+                meterLufsL.store (float (lufsL), std::memory_order_relaxed);
+            if (loudnessStateR
+                && ebur128_loudness_global (loudnessStateR, &lufsR) == EBUR128_SUCCESS
+                && std::isfinite (lufsR))
+                meterLufsR.store (float (lufsR), std::memory_order_relaxed);
+        }
+
+        if (measSamples > 0)
+        {
+            const double nMeas = double (measSamples);
+            const float pkDbL = juce::Decibels::gainToDecibels (measPeakL, -120.0f);
+            const float pkDbR = juce::Decibels::gainToDecibels (measPeakR, -120.0f);
+            const float rmsDbL = juce::Decibels::gainToDecibels (float (std::sqrt (measSqL / nMeas)), -120.0f);
+            const float rmsDbR = juce::Decibels::gainToDecibels (float (std::sqrt (measSqR / nMeas)), -120.0f);
+            measPeakDbL.store (pkDbL, std::memory_order_relaxed);
+            measPeakDbR.store (pkDbR, std::memory_order_relaxed);
+            measRmsDbL.store (rmsDbL, std::memory_order_relaxed);
+            measRmsDbR.store (rmsDbR, std::memory_order_relaxed);
+            measCrestDbL.store (measSqL > 0.0 ? pkDbL - rmsDbL : -120.0f, std::memory_order_relaxed);
+            measCrestDbR.store (measSqR > 0.0 ? pkDbR - rmsDbR : -120.0f, std::memory_order_relaxed);
+            measTruePeakDb.store (juce::Decibels::gainToDecibels (measTruePeakLin, -120.0f),
+                                  std::memory_order_relaxed);
+            measTruePeakOverCeiling.store (tpOverCeilingCount, std::memory_order_relaxed);
+            measTruePeakOver0.store (tpOver0Count, std::memory_order_relaxed);
+
+            const double dcL = measSumL / nMeas, dcR = measSumR / nMeas;
+            qcDcLinL.store (dcL, std::memory_order_relaxed);
+            qcDcLinR.store (dcR, std::memory_order_relaxed);
+            qcDcDbL.store (juce::Decibels::gainToDecibels (float (std::abs (dcL)), -120.0f),
+                           std::memory_order_relaxed);
+            qcDcDbR.store (juce::Decibels::gainToDecibels (float (std::abs (dcR)), -120.0f),
+                           std::memory_order_relaxed);
+        }
+        qcLongestSilenceSec.store (measSr > 0.0 ? double (longestSilenceSamples) / measSr : 0.0,
+                                   std::memory_order_relaxed);
+        qcSilenceGaps.store (silenceGapCount, std::memory_order_relaxed);
+        qcClicksL.store (clickCountL, std::memory_order_relaxed);
+        qcClicksR.store (clickCountR, std::memory_order_relaxed);
+        qcClickMaxDb.store (juce::Decibels::gainToDecibels (clickMaxLin, -120.0f),
+                            std::memory_order_relaxed);
+        qcLastClickSec.store (lastClickSec, std::memory_order_relaxed);
     }
 
     // ---- Reference Track & Analysis FIFO ---------------------------------
@@ -732,6 +1018,45 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const float bStreamGain = juce::Decibels::decibelsToGain (refStreamGainDbValue.load());
     const bool monoMonitor = monoOperation.load();
     const int sampleTrim = refSampleOffsetValue.load();
+
+    // v0.78: filtros de monitor HP/LP (SOLO escucha, despues del ruteo y del
+    // mono). No entran en mediciones, analisis ni en la FIFO del editor.
+    const bool monHpOn = flag (ParamIDs::monitorHpEnabled);
+    const bool monLpOn = flag (ParamIDs::monitorLpEnabled);
+    if (monHpOn || monLpOn)
+    {
+        const double monSr = juce::jmax (1.0, sampleRate.load());
+        if (monHpOn)
+        {
+            const float f = param (ParamIDs::monitorHpFreq);
+            if (f != monCacheHpKey)
+            {
+                monCacheHpKey = f;
+                const Biquad hp = Biquad::highPass (f, float (monSr));
+                monitorFilters[0] = hp;
+                monitorFilters[1] = hp;
+            }
+        }
+        else if (monCacheHpKey != -2.0f)
+        {
+            monCacheHpKey = -2.0f;
+        }
+        if (monLpOn)
+        {
+            const float f = param (ParamIDs::monitorLpFreq);
+            if (f != monCacheLpKey)
+            {
+                monCacheLpKey = f;
+                const Biquad lp = Biquad::lowPass (f, float (monSr));
+                monitorFilters[2] = lp;
+                monitorFilters[3] = lp;
+            }
+        }
+        else if (monCacheLpKey != -2.0f)
+        {
+            monCacheLpKey = -2.0f;
+        }
+    }
 
     // The reference transport is confined to the selected region. Loop wraps
     // inside it; without loop it stops at the end. Sync follows the host with
@@ -1164,6 +1489,17 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             outL = outR = mono;
         }
 
+        if (monHpOn)
+        {
+            outL = monitorFilters[0].process (outL);
+            outR = monitorFilters[1].process (outR);
+        }
+        if (monLpOn)
+        {
+            outL = monitorFilters[2].process (outL);
+            outR = monitorFilters[3].process (outR);
+        }
+
         buffer.setSample (0, i, outL);
         if (numCh > 1) buffer.setSample (1, i, outR);
     }
@@ -1219,8 +1555,32 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         }
     }
     // v0.23: correlacion mix (fase): (Emid-Eside)/(Emid+Eside) = -1..+1.
-    inCorr.store (pearsonFromSums (numSamples, pL, pR, pLL, pRR, pLR),
-                  std::memory_order_relaxed);
+    const float blockCorr = pearsonFromSums (numSamples, pL, pR, pLL, pRR, pLR);
+    inCorr.store (blockCorr, std::memory_order_relaxed);
+    // v0.78: Mono & Phase Checker — minimos/cuentas sobre material audible.
+    if (numSamples > 0)
+    {
+        const double nD = double (numSamples);
+        const double stereoPow = (pLL + pRR) / (2.0 * nD);
+        const double monoPow = (pLL + pRR + 2.0 * pLR) / (4.0 * nD);
+        if (stereoPow > 1.0e-6) // > -60 dBFS RMS aprox.: hay material
+        {
+            const double dtBlk = measSr > 0.0 ? nD / measSr : 0.0;
+            chkCorrMinVal = juce::jmin (chkCorrMinVal, blockCorr);
+            if (blockCorr < 0.0f) chkBelow0Sec += dtBlk;
+            if (blockCorr < 0.2f) chkBelow02SecVal += dtBlk;
+            if (monoPow > 1.0e-12 && stereoPow > monoPow)
+                chkMonoDropMax = juce::jmax (chkMonoDropMax, 10.0 * std::log10 (stereoPow / monoPow));
+            chkSideEnergy += side;
+            chkTotalEnergy += (mid + side);
+            chkCorrMin.store (chkCorrMinVal, std::memory_order_relaxed);
+            chkBelowZeroSec.store (chkBelow0Sec, std::memory_order_relaxed);
+            chkBelow02Sec.store (chkBelow02SecVal, std::memory_order_relaxed);
+            chkMonoDropDb.store (float (chkMonoDropMax), std::memory_order_relaxed);
+            chkSideRatio.store (chkTotalEnergy > 0.0 ? float (chkSideEnergy / chkTotalEnergy) : 0.0f,
+                                std::memory_order_relaxed);
+        }
+    }
     // v0.22 Masterscope: la ventana avanza un bloque por processBlock.
     scopePos.store ((scopeBase + (unsigned) numSamples) & kScopeMask,
                     std::memory_order_relaxed);
@@ -1914,6 +2274,76 @@ float SpectrumProcessor::referenceIntegratedLufsLive() const
 
 void SpectrumProcessor::setMonoOperation (bool shouldBeMono)      { monoOperation.store (shouldBeMono); }
 bool SpectrumProcessor::isMonoOperation() const                   { return monoOperation.load(); }
+
+void SpectrumProcessor::resetLoudnessMeasurement()
+{
+    loudnessResetRequested.store (true, std::memory_order_relaxed);
+}
+
+void SpectrumProcessor::resetVuFactoryDefaults()
+{
+    // Defaults de fabrica de la captura Standard VU (ver Parameters.cpp).
+    // Solo parametros: las constantes del motor medido no se tocan.
+    uiSetChoice (ParamIDs::vuMeterType, 0);
+    uiSetChoice (ParamIDs::vuMeterVuMode, 3); // VUMT 2 medido
+    uiSetFloat  (ParamIDs::vuMeterRiseMs, 300.0f);
+    uiSetFloat  (ParamIDs::vuMeterFallbackMs, 300.0f);
+    uiSetFloat  (ParamIDs::vuMeterOvershootPct, 1.0f);
+    uiSetFloat  (ParamIDs::vuMeterVUCalibration, -18.0f);
+    uiSetFloat  (ParamIDs::vuMeterPPMCalibration, -18.0f);
+    uiSetFloat  (ParamIDs::vuMeterRmsCalibration, -18.0f);
+    uiSetFloat  (ParamIDs::vuMeterRmsWindowMs, 300.0f);
+    uiSetFloat  (ParamIDs::vuMeterRmsSmoothingMs, 0.0f);
+    uiSetChoice (ParamIDs::vuMeterDetector, 3); // P-norm
+    uiSetFloat  (ParamIDs::vuMeterDetectorP, 4.5f);
+    uiSetFloat  (ParamIDs::vuMeterPeakReleaseMs, 15.0f);
+    uiSetFloat  (ParamIDs::vuMeterValueReleaseMs, 2000.0f);
+    uiSetFloat  (ParamIDs::vuMeterLedPeakDb, -6.0f);
+    uiSetFloat  (ParamIDs::vuMeterLedClipDb, 0.0f);
+    uiSetFloat  (ParamIDs::vuMeterClipHoldS, 5.0f);
+    uiSetFloat  (ParamIDs::vuMeterHoldNeedleS, 5.0f);
+    uiSetFloat  (ParamIDs::vuMeterDisplayHoldS, 5.0f);
+    for (int k = 0; k < 4; ++k)
+    {
+        vizVuTrim[k].store (0.0f, std::memory_order_relaxed);
+        setUiSetting (juce::String ("vuTrim") + juce::String (k), 0.0);
+    }
+    vizVuLink.store (false, std::memory_order_relaxed);
+    setUiSetting ("vuLink", false);
+    vizHoldReset.store (true, std::memory_order_relaxed);
+}
+
+bool SpectrumProcessor::startAbxTrial()
+{
+    if (! hasLoadedReference())
+        return false;
+    // Igualar B con A en loudness integrado antes de elegir X (ciego justo).
+    matchReferenceLevel (LoudnessMatchMode::ToA);
+    const bool isB = juce::Random::getSystemRandom().nextBool();
+    abxAnswerIsB.store (isB, std::memory_order_relaxed);
+    abxRevealed.store (false, std::memory_order_relaxed);
+    abxActive.store (true, std::memory_order_relaxed);
+    audition.store (isB, std::memory_order_relaxed);
+    setReferencePlaying (true);
+    return true;
+}
+
+bool SpectrumProcessor::answerAbx (bool guessIsB)
+{
+    if (! abxActive.load (std::memory_order_relaxed))
+        return false;
+    const bool correct = guessIsB == abxAnswerIsB.load (std::memory_order_relaxed);
+    abxTrials.fetch_add (1, std::memory_order_relaxed);
+    if (correct)
+        abxCorrect.fetch_add (1, std::memory_order_relaxed);
+    abxRevealed.store (true, std::memory_order_relaxed);
+    return correct;
+}
+
+void SpectrumProcessor::endAbx()
+{
+    abxActive.store (false, std::memory_order_relaxed);
+}
 void SpectrumProcessor::setReferenceSampleOffset (int samples)    { refSampleOffsetValue.store (juce::jlimit (-48000, 48000, samples)); }
 int SpectrumProcessor::referenceSampleOffset() const              { return refSampleOffsetValue.load(); }
 

@@ -35,6 +35,12 @@ namespace
         if (id == ParamIDs::vuMeterRmsWindowMs || id == ParamIDs::vuMeterRmsSmoothingMs)
             return juce::String (juce::roundToInt (v)) + " ms";
 
+        if (id == ParamIDs::loudnessTruePeakCeiling)
+            return juce::String (v, 1) + " dBTP";
+
+        if (id.containsIgnoreCase ("Lufs"))
+            return juce::String (v, 1) + " LUFS";
+
         if (id.containsIgnoreCase ("Mag") || id.containsIgnoreCase ("Calibration"))
             return juce::String (v, 1) + " dB";
 
@@ -87,6 +93,15 @@ namespace
 
         // ---- Loudness ----------------------------------------------------
         { "Loudness", ParamIDs::loudnessUpdateBlocks, "Update rate"  },
+        { "Loudness", ParamIDs::loudnessTargetPreset, "Target preset" },
+        { "Loudness", ParamIDs::loudnessTargetLufs, "Target (LUFS)" },
+        { "Loudness", ParamIDs::loudnessTruePeakCeiling, "True-peak ceiling" },
+
+        // ---- Monitor (escucha) -------------------------------------------
+        { "Monitor", ParamIDs::monitorHpEnabled, "HP filter on"  },
+        { "Monitor", ParamIDs::monitorHpFreq,    "HP frequency"  },
+        { "Monitor", ParamIDs::monitorLpEnabled, "LP filter on"  },
+        { "Monitor", ParamIDs::monitorLpFreq,    "LP frequency"  },
 
         // ---- Phase -------------------------------------------------------
         { "Phase", ParamIDs::phaseScopeDisplayMode,   "Display"     },
@@ -114,6 +129,8 @@ namespace
         { "VU", ParamIDs::vuMeterHoldNeedleInf,  "Hold needle inf" },
         { "VU", ParamIDs::vuMeterDisplayHoldS,   "Display hold (s)" },
         { "VU", ParamIDs::vuMeterDisplayHoldInf, "Display hold inf" },
+
+        { "VU", ParamIDs::vuTestMode,              "Test signal (meter only)" },
 
         // ---- Spectrogram -------------------------------------------------
         { "Spectrogram", ParamIDs::spectrogramFFTSize,     "FFT size"     },
@@ -146,6 +163,14 @@ namespace
             { ParamIDs::peakMeterScale, "Escala y velocidad del medidor de pico (rapido o lento), segun las opciones." },
             { ParamIDs::useTruePeak, "Deteccion True Peak sobremuestreada: detecta picos entre muestras que el pico por muestra puede perder." },
             { ParamIDs::loudnessUpdateBlocks, "Cada cuantos bloques de audio se recalcula el LUFS: menor = mas preciso y mas CPU." },
+            { ParamIDs::loudnessTargetPreset, "Preset de entrega: EBU R128 (-23 LUFS, techo -1 dBTP), ATSC A/85 (-24, -2), Streaming (-14, -1) o Podcast (-16, -2). Al elegir un preset se ajustan el target y el techo true-peak de abajo. Personalizado deja los valores manuales." },
+            { ParamIDs::loudnessTargetLufs, "Target de loudness integrado (LUFS) para entrega: el panel Meter y el informe QC calculan la ganancia necesaria y el true-peak predicho al normalizar." },
+            { ParamIDs::loudnessTruePeakCeiling, "Techo true-peak (dBTP) del target elegido: el conteo de picos lo usa y el informe predice si al normalizar superarias el techo." },
+            { ParamIDs::monitorHpEnabled, "High-pass de MONITOR (solo escucha): limpia graves/sonido sin tocar las mediciones ni el analisis. Acceso rapido: fila Mono/HP/LP del panel del grafo." },
+            { ParamIDs::monitorHpFreq, "Frecuencia del high-pass de monitor (Hz). Los combos rapidos usan valores redondos (20 a 100 Hz)." },
+            { ParamIDs::monitorLpEnabled, "Low-pass de MONITOR (solo escucha): recorta agudos al escuchar sin tocar las mediciones ni el analisis." },
+            { ParamIDs::monitorLpFreq, "Frecuencia del low-pass de monitor (Hz/kHz). Los combos rapidos usan pasos de 8 a 20 kHz." },
+            { ParamIDs::vuTestMode, "Senal de prueba INTERNA solo para el panel VU/RMS (no sale por audio, no entra en LUFS ni en el analisis): tono 1 kHz a -18 dBFS RMS (debe leer 0 VU con la calibracion de fabrica), rafagas de 100 ms o tono de 50 Hz." },
             { ParamIDs::phaseScopeDisplayMode, "Modo de dibujo del phase scope (puntos o lineas), segun las opciones." },
             { ParamIDs::phaseScopeResolution, "Resolucion del phase scope: cuantos puntos dibuja por cuadro." },
             { ParamIDs::phaseScopePersistance, "Persistencia del phase scope: cuanto tiempo quedan visibles las trazas anteriores." },
@@ -223,7 +248,13 @@ namespace
             { "csv", "Exporta los datos del grafico a un archivo CSV." },
             { "fingerprints", "Abre la tabla de fingerprints de las referencias." },
             { "lufs", "Muestra el historial grafico de LUFS." },
-            { "state", "Abre el diagnostico con el estado de la medicion." }
+            { "state", "Abre el diagnostico con el estado de la medicion." },
+            { "coach", "Coach de referencia: tono por zonas, loudness, dinamica, ancho, fase/mono y true-peak, con sugerencias accionables contra la referencia." },
+            { "qcHtml", "Genera el informe QC/delivery en HTML (una pagina, listo para imprimir a PDF): LUFS/LRA/TP, timeline alineado peak/RMS/LUFS/VU y detectores DC/silencio/clicks." },
+            { "qcPdf", "Genera el informe QC/delivery como PDF de dos paginas (resumen + timeline)." },
+            { "abx", "Ensayo ABX ciego: iguala la referencia con la mezcla en loudness, pone X (=A o B) al azar y registra aciertos." },
+            { "tonal", "Mapa tonal estilo Tonal Balance Control sobre el grafico: contornos p10-p90 de mezcla (ambar) y referencia (azul) de los ultimos 5 minutos." },
+            { "lufsReset", "Reinicia la medicion LUFS completa (integrado, maximos, LRA, por canal, TP y detectores QC)." }
         };
 
         for (const auto& entry : entries)
@@ -242,6 +273,7 @@ namespace
             { "RTA", "Ajustes del banco de filtros RTA: resolucion por octava, ataque/release, retencion y rango de bandas." },
             { "Meters", "Medidores de nivel: pico, True Peak y DR." },
             { "Loudness", "Velocidad de actualizacion de la medicion LUFS." },
+            { "Monitor", "Filtros HP/LP de escucha y mono de audio: solo afectan lo que ois, nunca las mediciones." },
             { "Phase", "Osciloscopio de fase XY (L contra R)." },
             { "VU", "Medidores analogicos VU/PPM y su calibracion en dBFS." },
             { "Spectrogram", "Vista de espectrograma: frecuencia contra tiempo." },
@@ -461,6 +493,12 @@ void MeteringSettingsPanel::build()
         addActionRow ("Tabla de fingerprints", "fingerprints", gGen);
         addToggleRow ("Historial LUFS",        "lufs",         gGen);
         addActionRow ("Estado de medici\u00f3n", "state", gGen);
+        addActionRow ("Coach de referencia", "coach", gGen);
+        addActionRow ("Informe QC (HTML)...", "qcHtml", gGen);
+        addActionRow ("Informe QC (PDF)...", "qcPdf", gGen);
+        addActionRow ("ABX ciego (nuevo ensayo)", "abx", gGen);
+        addActionRow ("Reiniciar medici\u00f3n LUFS", "lufsReset", gGen);
+        addToggleRow ("Mapa tonal (Tonal Balance)", "tonal", gGen);
     }
 
     if (! groupNames.isEmpty())

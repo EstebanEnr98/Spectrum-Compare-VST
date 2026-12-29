@@ -204,23 +204,38 @@ public:
         g.fillAll (bg());
         paintTitle (g);
 
-        const auto area = getLocalBounds().withTrimmedTop (30).reduced (14, 8);
-        auto group = area.withSizeKeepingCentre (juce::jmin (area.getWidth(), 480), area.getHeight());
-        auto bars  = group.removeFromLeft (150);
-        auto lufsA = group.removeFromRight (96);
-        auto boxes = group;
-
+        // v0.78: LUFS completo — integrado, LRA, maximos M/S con tiempo,
+        // true-peak/conteos, target con ganancia y TP predichos, por canal.
         const float pkL = proc.vizPeakL.load(), pkR = proc.vizPeakR.load();
         const float pkMax = juce::jmax (pkL, pkR);
         const float rms = proc.vizRmsDb.load();
-        const float lufsM = proc.meterLufs.load();
         const float lufsI = proc.meterLufsIntegrated.load();
+        const float lra = proc.meterLra.load();
+        const float lufsS = proc.meterLufsShort.load();
+        const float lufsM = proc.meterLufs.load();
+        const float tpDb = proc.measTruePeakDb.load();
+        const float target = proc.uiFloat (ParamIDs::loudnessTargetLufs);
+        const float ceiling = proc.uiFloat (ParamIDs::loudnessTruePeakCeiling);
+        const bool haveI = lufsI > -70.0f && lufsI < 10.0f;
+        const float gainToTarget = haveI ? target - lufsI : 0.0f;
+        const float predTp = tpDb > -119.0f ? tpDb + gainToTarget : -120.0f;
+
+        auto fmtTime = [] (double sec)
+        {
+            const int t = juce::jmax (0, int (std::lround (sec)));
+            return juce::String::formatted ("%d:%02d", t / 60, t % 60);
+        };
+        auto fmtLUFS = [] (float v) { return v <= -70.0f ? juce::String ("--") : juce::String (v, 1); };
+
+        const auto area = getLocalBounds().withTrimmedTop (30).reduced (14, 8);
+        const float bottomTextH = 34.0f;
+        auto body = area.withTrimmedBottom (bottomTextH);
+        auto bars = body.removeFromLeft (juce::jmin (150.0f, body.getWidth() * 0.30f));
 
         const float top = (float) bars.getY() + 22.0f;
         const float bot = (float) bars.getBottom() - 22.0f;
         auto yOf = [top, bot] (float db) { return top + (bot - top) * juce::jlimit (0.0f, 1.0f, -db / 50.0f); };
 
-        // Escala dB (0 .. -50) a la derecha de las barras.
         g.setFont (10.0f);
         for (int i = 0; i <= 10; ++i)
         {
@@ -233,19 +248,16 @@ public:
                         juce::Justification::left, false);
         }
 
-        // Barras L y R
         const float barX[2] = { (float) bars.getX() + 6.0f, (float) bars.getX() + 34.0f };
         const float pk[2] = { pkL, pkR };
         const juce::Colour overRed (0xffd23a3a);
         for (int k = 0; k < 2; ++k)
         {
-            const bool over = pk[k] > 0.0f;   // pico por encima de 0 dBFS
+            const bool over = pk[k] > 0.0f;
             g.setColour (gridSoft());
             g.fillRect (barX[k], top, 22.0f, bot - top);
-            // Tonos de la captura de referencia: azul intenso de 0 a -12 dB y
-            // cian debajo. Solo la punta superior se marca en rojo sobre 0 dBFS.
             const float yLevel = yOf (pk[k]);
-            const float yZone  = yOf (-12.0f);
+            const float yZone = yOf (-12.0f);
             g.setColour (juce::Colour (0xff299cd3));
             g.fillRect (barX[k], yLevel, 22.0f, bot - yLevel);
             if (yZone > yLevel)
@@ -260,8 +272,6 @@ public:
                 g.setColour (overRed);
                 g.fillRect (barX[k], top, 22.0f, 4.0f);
             }
-
-            // Lectura del pico encima de cada barra; fondo rojo si pasa de 0 dBFS.
             const juce::Rectangle<float> tag (barX[k] - 3.0f, (float) bars.getY() + 2.0f, 28.0f, 16.0f);
             if (over)
             {
@@ -276,37 +286,77 @@ public:
         g.drawText ("L", juce::Rectangle<float> (barX[0], bot + 4.0f, 22.0f, 14.0f), juce::Justification::centred, false);
         g.drawText ("R", juce::Rectangle<float> (barX[1], bot + 4.0f, 22.0f, 14.0f), juce::Justification::centred, false);
 
-        // Lecturas
-        struct Row { const char* label; float value; };
-        const Row rows[4] = { { "PEAK dBFS", pkMax }, { "RMS dBFS", rms }, { "LUFS I", lufsI }, { "DR", proc.vizDrDb.load() } };
-        const float boxH = 52.0f, gap = 12.0f;
-        const float totalH = 4.0f * boxH + 3.0f * gap;
-        const float y0 = (float) boxes.getCentreY() - totalH * 0.5f;
-        for (int i = 0; i < 4; ++i)
+        // Cajas de medicion (2 columnas x 3 filas).
+        struct Box { const char* label; juce::String value; juce::String sub; bool warn; };
+        const Box boxes[6] = {
+            { "LUFS INTEGRADO", fmtLUFS (lufsI),
+              (lra > 0.01f ? juce::String ("LRA ") + VizUi::fmt (lra) + " LU" : juce::String ("LRA --"))
+                  + " \u00b7 DR " + (proc.vizDrDb.load() > -99.0f ? VizUi::fmt (proc.vizDrDb.load()) : juce::String ("--")), false },
+            { "CORTO PLAZO (3 s)", fmtLUFS (lufsS),
+              "max " + fmtLUFS (proc.lufsShortMax.load()) + " @" + fmtTime (proc.lufsShortMaxSec.load()), false },
+            { "MOMENTANEO (400 ms)", fmtLUFS (lufsM),
+              "max " + fmtLUFS (proc.lufsMomentaryMax.load()) + " @" + fmtTime (proc.lufsMomentaryMaxSec.load()), false },
+            { "TRUE PEAK MAX", VizUi::fmt (tpDb) + " dBTP",
+              "sobre techo (" + juce::String (ceiling, 1) + "): " + juce::String (proc.measTruePeakOverCeiling.load()), tpDb > ceiling },
+            { "TARGET", juce::String (target, 1) + " LUFS",
+              haveI ? juce::String ("ganancia ") + (gainToTarget >= 0 ? "+" : "") + juce::String (gainToTarget, 1) + " dB" : juce::String ("sin medicion"), false },
+            { "TP AL NORMALIZAR", predTp <= -119.0f ? juce::String ("--") : juce::String (predTp, 1) + " dBTP",
+              predTp <= -119.0f ? juce::String ("--") : juce::String ("techo ") + juce::String (ceiling, 1) + " dBTP", predTp > ceiling },
+        };
+        const float gap = 8.0f;
+        const float boxW = juce::jmax (90.0f, (body.getWidth() - gap) * 0.5f);
+        const float boxH = juce::jlimit (30.0f, 56.0f, (body.getHeight() - gap * 2.0f) / 3.0f);
+        const float x0 = body.getX() + gap;
+        const float y0 = body.getCentreY() - (boxH * 3.0f + gap * 2.0f) * 0.5f;
+        for (int i = 0; i < 6; ++i)
         {
-            const juce::Rectangle<float> box ((float) boxes.getCentreX() - 65.0f, y0 + (float) i * (boxH + gap), 130.0f, boxH);
+            const float bx = x0 + float (i % 2) * (boxW + gap);
+            const float by = y0 + float (i / 2) * (boxH + gap);
+            const juce::Rectangle<float> box (bx, by, boxW, boxH);
             g.setColour (juce::Colour (0xff2a2a2a));
             g.fillRoundedRectangle (box, 4.0f);
+            if (boxes[i].warn)
+            {
+                g.setColour (overRed);
+                g.drawRoundedRectangle (box.reduced (0.5f), 4.0f, 1.2f);
+            }
             g.setColour (VizUi::dim());
-            g.setFont (10.0f);
-            g.drawText (rows[i].label, box.withTrimmedTop (4.0f).withHeight (14.0f), juce::Justification::centred, false);
-            g.setColour (VizUi::accent());
-            g.setFont (20.0f);
-            g.drawText (VizUi::fmt (rows[i].value), box.withTrimmedTop (18.0f), juce::Justification::centred, false);
+            g.setFont (9.5f);
+            g.drawText (boxes[i].label, box.withTrimmedTop (3.0f).withHeight (12.0f), juce::Justification::centred, false);
+            g.setColour (boxes[i].warn ? overRed : VizUi::accent());
+            g.setFont (juce::jlimit (13.0f, 19.0f, boxH * 0.42f));
+            g.drawText (boxes[i].value, box.withTrimmedTop (15.0f).withHeight (boxH * 0.45f), juce::Justification::centred, false);
+            if (boxH > 40.0f)
+            {
+                g.setColour (VizUi::dim());
+                g.setFont (9.5f);
+                g.drawText (boxes[i].sub, box.withTrimmedBottom (3.0f).withHeight (12.0f).withY (box.getBottom() - 15.0f),
+                            juce::Justification::centred, false);
+            }
         }
 
-        // Barra LUFS momentaneo (-36 .. 0)
-        const float lx = (float) lufsA.getX() + 10.0f;
-        g.setColour (gridSoft());
-        g.fillRect (lx, top, 22.0f, bot - top);
-        const float frac = juce::jlimit (0.0f, 1.0f, (lufsM + 36.0f) / 36.0f);
-        g.setColour (VizUi::blue());
-        g.fillRect (lx, bot - (bot - top) * frac, 22.0f, (bot - top) * frac);
-        g.setColour (VizUi::text());
-        g.setFont (10.0f);
-        g.drawText ("LUFS M", juce::Rectangle<float> (lx - 14.0f, bot + 4.0f, 50.0f, 14.0f), juce::Justification::left, false);
-        g.setColour (VizUi::accent());
-        g.drawText (VizUi::fmt (lufsM), juce::Rectangle<float> (lx - 14.0f, top - 20.0f, 50.0f, 16.0f), juce::Justification::left, false);
+        // Pie: tiempo de medicion, LUFS/crest por canal y conteos TP.
+        auto foot = area.withY (area.getBottom() - bottomTextH); // no const: removeFromTop muta
+        g.setColour (VizUi::dim());
+        g.setFont (10.5f);
+        const float crL = proc.measCrestDbL.load(), crR = proc.measCrestDbR.load();
+        g.drawText ("t " + fmtTime (proc.loudnessElapsedSec.load())
+                    + "  \u00b7  LUFS L " + fmtLUFS (proc.meterLufsL.load())
+                    + " (crest " + VizUi::fmt (crL) + ")"
+                    + "  \u00b7  R " + fmtLUFS (proc.meterLufsR.load())
+                    + " (crest " + VizUi::fmt (crR) + ")"
+                    + "  \u00b7  RMS " + VizUi::fmt (rms) + " dBFS  \u00b7  peak " + VizUi::fmt (pkMax),
+                    foot.removeFromTop (16), juce::Justification::centred, false);
+        g.drawText ("Doble clic = reiniciar medicion LUFS  \u00b7  TP > techo: "
+                    + juce::String (proc.measTruePeakOverCeiling.load())
+                    + "  \u00b7  TP > 0 dBTP: " + juce::String (proc.measTruePeakOver0.load()),
+                    foot, juce::Justification::centred, false);
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent&) override
+    {
+        proc.resetLoudnessMeasurement();
+        repaint();
     }
 };
 
@@ -338,7 +388,7 @@ public:
         paintTitle (g);
 
         auto area = getLocalBounds().withTrimmedTop (30).reduced (14, 8);
-        const int bottomH = 58;
+        const int bottomH = 94; // v0.78: + linea del Mono & Phase Checker
         auto plotArea = area.withTrimmedBottom (bottomH);
         const int side = juce::jmax (10, juce::jmin (plotArea.getWidth(), plotArea.getHeight()) - 10);
         const auto sq = plotArea.withSizeKeepingCentre (side, side).toFloat();
@@ -398,6 +448,35 @@ public:
         g.drawText ("L", juce::Rectangle<float> (bx, y2 + 14.0f, 30.0f, 12.0f), juce::Justification::left, false);
         g.drawText ("C", juce::Rectangle<float> (bx + bw * 0.5f - 15.0f, y2 + 14.0f, 30.0f, 12.0f), juce::Justification::centred, false);
         g.drawText ("R", juce::Rectangle<float> (bx + bw - 30.0f, y2 + 14.0f, 30.0f, 12.0f), juce::Justification::right, false);
+
+        // v0.78: Mono & Phase Checker (estadisticas desde el ultimo reset).
+        {
+            const float corrMin = proc.chkCorrMin.load (std::memory_order_relaxed);
+            const double below0 = proc.chkBelowZeroSec.load (std::memory_order_relaxed);
+            const float monoDrop = proc.chkMonoDropDb.load (std::memory_order_relaxed);
+            const float sideRatio = proc.chkSideRatio.load (std::memory_order_relaxed);
+            const bool bad = corrMin < 0.0f || below0 > 0.5 || monoDrop > 3.0f;
+            const float y3 = y2 + 32.0f;
+            g.setColour (bad ? juce::Colour (0xffffa61e) : VizUi::blue());
+            g.setFont (10.5f);
+            auto sgn = [] (float v) { return juce::String (v >= 0.0f ? "+" : "") + juce::String (v, 2); };
+            g.drawText ("Checker: corr min " + sgn (corrMin)
+                        + " \u00b7 <0: " + juce::String (below0, 1) + " s"
+                        + " \u00b7 caida mono max " + juce::String (monoDrop, 1) + " dB"
+                        + " \u00b7 side " + juce::String (int (sideRatio * 100.0f)) + "%",
+                        juce::Rectangle<float> (bx, y3, bw, 13.0f), juce::Justification::centred, false);
+            g.setColour (VizUi::dim());
+            g.setFont (9.5f);
+            g.drawText (bad ? "REVISAR fase/mono \u00b7 clic = reiniciar chequeo"
+                            : "OK \u00b7 clic = reiniciar chequeo",
+                        juce::Rectangle<float> (bx, y3 + 13.0f, bw, 12.0f), juce::Justification::centred, false);
+        }
+    }
+
+    void mouseDown (const juce::MouseEvent&) override
+    {
+        proc.requestPhaseStatsReset();
+        repaint();
     }
 
 private:
@@ -466,7 +545,17 @@ class VuPanel : public VizPanelBase
 public:
     // v0.54: 60 Hz (antes 30 Hz: la aguja dibujada podia ir ~33 ms atrasada
     // frente a la referencia, lo que en ataques rapidos se lee como 1-3 dB)
-    explicit VuPanel (SpectrumProcessor& p) : VizPanelBase (p, "VU Meter", 60) {}
+    explicit VuPanel (SpectrumProcessor& p) : VizPanelBase (p, "VU Meter", 60)
+    {
+        // v0.78: trims L/R/M/S + LINK persistidos (uiSettings de la sesion).
+        for (int k = 0; k < 4; ++k)
+        {
+            const float t = float (double (proc.getUiSetting (juce::String ("vuTrim") + juce::String (k), 0.0)));
+            proc.vizVuTrim[k].store (juce::jlimit (-24.0f, 24.0f, t), std::memory_order_relaxed);
+        }
+        proc.vizVuLink.store (bool (proc.getUiSetting ("vuLink", false)), std::memory_order_relaxed);
+        dwellEnabled = bool (proc.getUiSetting ("vuDwell", false));
+    }
 
     void timerCallback() override
     {
@@ -504,6 +593,19 @@ public:
             }
         }
 
+        // v0.78: histograma de permanencia de la aguja (dwell, ~60 Hz).
+        if (dwellEnabled && isVisible())
+        {
+            for (int k = 0; k < 4; ++k)
+            {
+                const float v = valueAt (k);
+                if (v <= -99.0f) continue;
+                const int bin = juce::jlimit (0, 46, int ((v + 20.0f) * 2.0f));
+                ++dwellBins[k][bin];
+                ++dwellTotal[k];
+            }
+        }
+
         if (isVisible())
             repaint();
     }
@@ -529,8 +631,31 @@ public:
             // v0.51: LINK (L<->R y M<->S juntos) como el de VUMT
             if (e.x >= 172 && e.x < 222)
             {
-                proc.vizVuLink.store (! proc.vizVuLink.load (std::memory_order_relaxed),
-                                      std::memory_order_relaxed);
+                const bool nv = ! proc.vizVuLink.load (std::memory_order_relaxed);
+                proc.vizVuLink.store (nv, std::memory_order_relaxed);
+                proc.setUiSetting ("vuLink", nv); // v0.78: persistir
+                repaint();
+                return;
+            }
+
+            // v0.78: chip DWELL (histograma de permanencia) y FACTORY (defaults VU).
+            if (e.x >= 292 && e.x < 350)
+            {
+                dwellEnabled = ! dwellEnabled;
+                proc.setUiSetting ("vuDwell", dwellEnabled);
+                if (! dwellEnabled)
+                {
+                    for (auto& row : dwellBins) for (int& c : row) c = 0;
+                    for (int& t : dwellTotal) t = 0;
+                }
+                repaint();
+                return;
+            }
+            if (e.x >= 356 && e.x < 422)
+            {
+                proc.resetVuFactoryDefaults();
+                for (auto& row : dwellBins) for (int& c : row) c = 0;
+                for (int& t : dwellTotal) t = 0;
                 repaint();
                 return;
             }
@@ -665,6 +790,21 @@ public:
             g.drawText ("LINK", chipLink, juce::Justification::centred, false);
         }
 
+        // v0.78: chips DWELL (histograma) y FACTORY (defaults de fabrica VU)
+        {
+            const juce::Rectangle<float> chipDwell (292.0f, 6.0f, 58.0f, 22.0f);
+            g.setColour (dwellEnabled ? juce::Colour (0xff4b3b1f) : juce::Colour (0xff222222));
+            g.fillRoundedRectangle (chipDwell, 4.0f);
+            g.setColour (dwellEnabled ? VizUi::accent() : VizUi::dim());
+            g.drawText ("DWELL", chipDwell, juce::Justification::centred, false);
+
+            const juce::Rectangle<float> chipFact (356.0f, 6.0f, 66.0f, 22.0f);
+            g.setColour (juce::Colour (0xff222222));
+            g.fillRoundedRectangle (chipFact, 4.0f);
+            g.setColour (VizUi::dim());
+            g.drawText ("FACTORY", chipFact, juce::Justification::centred, false);
+        }
+
         // Leyenda de la aguja hold (naranja)
         g.setColour (juce::Colour (0xffffa61e));
         g.drawLine (228.0f, 17.0f, 242.0f, 17.0f, 1.6f);
@@ -698,9 +838,46 @@ public:
             const float dv = heldDispAt (k); // v0.58: numero retenido (display hold propio)
             // v0.63: numero actual con release de display (solo VU; PPM/RMS siguen a su aguja)
             const float tvalue = mode == 0 ? proc.vizVuVal[k].load (std::memory_order_relaxed) : value;
+            const int meterType = proc.uiChoice (ParamIDs::vuMeterType);
             drawGauge (g, gaugeCell (k), names[k], value, mode == 0 ? "VU" : "dB",
                        hv > -99.0f ? hv : value, hv > -99.0f, dv > -99.0f ? dv : value,
-                       tvalue, getTrim (k), peakLed[k], clipLed[k]);
+                       tvalue, getTrim (k), peakLed[k], clipLed[k],
+                       (mode == 1 && meterType >= 1 && meterType <= 4) ? 1 : 0, meterType);
+        }
+
+        // v0.78: histograma de permanencia + crest derivado (chips DWELL).
+        if (dwellEnabled)
+        {
+            const float stripY = float (getHeight()) - 36.0f;
+            const float stripX = 14.0f, stripW = float (getWidth()) - 28.0f;
+            const float cellW = stripW / 4.0f;
+            const char* names2[4] = { "L", "R", "M", "S" };
+            g.setFont (9.5f);
+            for (int k = 0; k < 4; ++k)
+            {
+                const float cx0 = stripX + float (k) * cellW;
+                int mx = 1;
+                for (int b = 0; b < 47; ++b) mx = juce::jmax (mx, dwellBins[k][b]);
+                for (int b = 0; b < 47; ++b)
+                {
+                    const float hgt = 16.0f * std::sqrt (float (dwellBins[k][b]) / float (mx));
+                    if (hgt < 0.5f) continue;
+                    g.setColour (VizUi::accent().withAlpha (0.75f));
+                    const float bw = cellW / 47.0f;
+                    g.fillRect (cx0 + float (b) * bw, stripY + 16.0f - hgt, juce::jmax (1.0f, bw - 0.5f), hgt);
+                }
+                int above0 = 0;
+                for (int b = 40; b < 47; ++b) above0 += dwellBins[k][b];
+                const float pct0 = dwellTotal[k] > 0 ? 100.0f * float (above0) / float (dwellTotal[k]) : 0.0f;
+                juce::String crestTxt;
+                if (k == 0) crestTxt = "crest " + VizUi::fmt (proc.measCrestDbL.load());
+                else if (k == 1) crestTxt = "crest " + VizUi::fmt (proc.measCrestDbR.load());
+                else crestTxt = "crest --";
+                g.setColour (VizUi::dim());
+                g.drawText (juce::String (names2[k]) + " " + crestTxt + " \u00b7 >0 VU " + juce::String (pct0, 0) + "%",
+                            juce::Rectangle<float> (cx0, stripY + 18.0f, cellW, 12.0f),
+                            juce::Justification::centred, false);
+            }
         }
     }
 
@@ -743,7 +920,8 @@ private:
     // para que en modulos anchos y bajos no se aplasten los indicadores.
     juce::Rectangle<float> gaugeCell (int k) const
     {
-        const auto area = getLocalBounds().withTrimmedTop (40).reduced (14, 8);
+        const auto area = getLocalBounds().withTrimmedTop (40)
+                                .withTrimmedBottom (dwellEnabled ? 38.0f : 0.0f).reduced (14, 8);
         const float W = (float) area.getWidth(), H = (float) area.getHeight();
         auto radiusFor = [] (float cw, float ch)
         {
@@ -801,6 +979,11 @@ private:
         {
             proc.vizVuTrim[k].store (newTrimDb, std::memory_order_relaxed);
         }
+
+        // v0.78: persistir trims (con LINK, el par tambien queda guardado).
+        for (int c = 0; c < 4; ++c)
+            proc.setUiSetting (juce::String ("vuTrim") + juce::String (c),
+                               double (proc.vizVuTrim[c].load (std::memory_order_relaxed)));
     }
 
     static float angleFor (float db)
@@ -815,11 +998,28 @@ private:
         return juce::degreesToRadians (-58.0f + 116.0f * t);
     }
 
+    // v0.78: angulo PPM por tipo (IEC 60268-10). El valor db llega relativo
+    // a la calibracion PPM (0 = tono de alineamiento). DIN se calibra
+    // contra el nivel maximo permitido (AL marca -9); BBC/EBU comparten
+    // geometria (4 / TEST = 0) y Nordic usa TEST = 0 con tope +9.
+    static float ppmAngleFor (float db, int type)
+    {
+        float u = 0.0f;
+        switch (type)
+        {
+            case 1:  u = (db + 41.0f) / 55.0f; break; // DIN: -50..+5 (AL=-9)
+            case 4:  u = (db + 36.0f) / 45.0f; break; // Nordic: -36..+9
+            default: u = (db + 12.0f) / 24.0f; break; // BBC/EBU: -12..+12
+        }
+        return juce::degreesToRadians (-58.0f + 116.0f * juce::jlimit (0.0f, 1.0f, u));
+    }
+
     // v0.46: gauge oscuro estilo VUMT (cara negra, numeros blancos fuera del
     // arco, banda roja gruesa 0..+3, escala % interior, aguja principal
     // conica blanca y aguja hold naranja fina).
     static void drawGauge (juce::Graphics& g, juce::Rectangle<float> r, const char* name, float db, const char* unit,
-                           float holdDb, bool showHold, float dispDb, float textDb, float trimDb, bool pkOn, bool clipOn)
+                           float holdDb, bool showHold, float dispDb, float textDb, float trimDb, bool pkOn, bool clipOn,
+                           int ppmScale = 0, int ppmType = 0) // v0.78: escala PPM IEC por tipo
     {
         const juce::Colour face (0xff171410);
         const juce::Colour ink  (0xffe9e1cf);
@@ -841,66 +1041,116 @@ private:
         // se solapen; a tamano completo (fs=1) no cambia nada.
         const float fs = juce::jlimit (0.52f, 1.0f, R / 210.0f);
 
+        // v0.78: escala visual segun modo/tipo. VU y RMS conservan exactamente
+        // la escala lograda (-20..+3, % interior); PPM DIN/BBC/EBU/Nordic usa
+        // las marcas IEC 60268-10 correspondientes (ver ppmAngleFor).
+        const bool ppm = ppmScale == 1;
+        float arcLoDb = -20.0f, arcHiDb = 3.0f, redFromDb = 0.0f;
+        struct ScaleMark { float db; const char* label; };
+        std::vector<ScaleMark> scaleMarks;
+        std::vector<float> scaleMinors;
+        if (! ppm)
+        {
+            scaleMarks = { { -20.0f, "-20" }, { -10.0f, "-10" }, { -7.0f, "-7" }, { -5.0f, "-5" },
+                           { -3.0f, "-3" }, { -2.0f, "-2" }, { -1.0f, "-1" }, { 0.0f, "0" },
+                           { 1.0f, "1" }, { 2.0f, "2" }, { 3.0f, "3" } };
+            scaleMinors = { -15.0f, -8.5f, -6.0f, -4.0f, -2.5f, -1.5f, -0.5f };
+        }
+        else if (ppmType == 1) // DIN (Type I): marcas -50..+5 re PML; AL=-9
+        {
+            arcLoDb = -41.0f; arcHiDb = 14.0f; redFromDb = 9.0f;
+            scaleMarks = { { -41.0f, "-50" }, { -31.0f, "-40" }, { -21.0f, "-30" }, { -11.0f, "-20" },
+                           { -1.0f, "-10" }, { 4.0f, "-5" }, { 9.0f, "0" }, { 14.0f, "+5" } };
+            scaleMinors = { -36.0f, -26.0f, -16.0f, -6.0f, 1.0f, 11.0f };
+        }
+        else if (ppmType == 4) // Nordic (N9): -36..+9, TEST = 0
+        {
+            arcLoDb = -36.0f; arcHiDb = 9.0f; redFromDb = 6.0f;
+            scaleMarks = { { -36.0f, "-36" }, { -30.0f, "-30" }, { -24.0f, "-24" }, { -18.0f, "-18" },
+                           { -12.0f, "-12" }, { -6.0f, "-6" }, { 0.0f, "TEST" }, { 6.0f, "+6" }, { 9.0f, "+9" } };
+            scaleMinors = { -33.0f, -27.0f, -21.0f, -15.0f, -9.0f, -3.0f, 3.0f };
+        }
+        else if (ppmType == 2) // BBC (Type IIa): 1..7, 4 = 0 dB (4 dB/div)
+        {
+            arcLoDb = -12.0f; arcHiDb = 12.0f; redFromDb = 8.0f;
+            scaleMarks = { { -12.0f, "1" }, { -8.0f, "2" }, { -4.0f, "3" }, { 0.0f, "4" },
+                           { 4.0f, "5" }, { 8.0f, "6" }, { 12.0f, "7" } };
+            scaleMinors = { -10.0f, -6.0f, -2.0f, 2.0f, 6.0f, 10.0f };
+        }
+        else // EBU (Type IIb): -12..+12, TEST = 0, PML +9
+        {
+            arcLoDb = -12.0f; arcHiDb = 12.0f; redFromDb = 9.0f;
+            scaleMarks = { { -12.0f, "-12" }, { -8.0f, "-8" }, { -4.0f, "-4" }, { 0.0f, "TEST" },
+                           { 4.0f, "+4" }, { 8.0f, "+8" }, { 9.0f, "+9" }, { 12.0f, "+12" } };
+            scaleMinors = { -10.0f, -6.0f, -2.0f, 2.0f, 6.0f, 10.0f };
+        }
+        auto ang = [&] (float v) { return ppm ? ppmAngleFor (v, ppmType) : angleFor (v); };
+
         // Arco principal blanco y banda roja gruesa (0 .. +3)
         juce::Path arc;
-        arc.addCentredArc (px, py, R, R, 0.0f, angleFor (-20.0f), angleFor (3.0f), true);
+        arc.addCentredArc (px, py, R, R, 0.0f, ang (arcLoDb), ang (arcHiDb), true);
         g.setColour (ink);
         g.strokePath (arc, juce::PathStrokeType (1.6f));
         juce::Path redArc;
-        redArc.addCentredArc (px, py, R - 6.5f, R - 6.5f, 0.0f, angleFor (0.0f), angleFor (3.0f), true);
+        redArc.addCentredArc (px, py, R - 6.5f, R - 6.5f, 0.0f, ang (redFromDb), ang (arcHiDb), true);
         g.setColour (red);
         g.strokePath (redArc, juce::PathStrokeType (9.0f));
 
         // Marcas y numeros: blancos y grandes fuera del arco (rojos desde 0).
         // Mayores hacia afuera (como VUMT), menores cortas hacia adentro cada 1 dB.
-        const float marks[] = { -20.0f, -10.0f, -7.0f, -5.0f, -3.0f, -2.0f, -1.0f, 0.0f, 1.0f, 2.0f, 3.0f };
+        // (marcas/minors de la escala elegida: ver scaleMarks arriba)
         // v0.49: menores HACIA AFUERA, uno entre cada par de mayores (como
         // VUMT: adentro del arco no hay ticks, solo la escala %). Nada de
         // peine cada 1 dB del lado de adentro.
-        const float minors[] = { -15.0f, -8.5f, -6.0f, -4.0f, -2.5f, -1.5f, -0.5f };
         g.setColour (ink);
-        for (float m : minors)
+        for (float m : scaleMinors)
         {
-            const float a = angleFor (m);
+            const float a = ang (m);
             const float s = std::sin (a), c = std::cos (a);
             g.drawLine (px + (R - 1.0f) * s, py - (R - 1.0f) * c, px + (R + 5.0f) * s, py - (R + 5.0f) * c, 1.3f);
         }
 
+        if (! ppm)
+        {
         // Tickcitos oscuros sobre la banda roja (+0.5/+1.5/+2.5) y en +1/+2
         const juce::Colour darkOnRed (0xff5e0f0a);
         const float redMinors[] = { 0.5f, 1.5f, 2.5f };
         g.setColour (darkOnRed);
         for (float m : redMinors)
         {
-            const float a = angleFor (m);
+            const float a = ang (m);
             const float s = std::sin (a), c = std::cos (a);
             g.drawLine (px + (R - 10.5f) * s, py - (R - 10.5f) * c, px + (R - 2.5f) * s, py - (R - 2.5f) * c, 1.4f);
         }
         const float redMajors[] = { 1.0f, 2.0f };
         for (float m : redMajors)
         {
-            const float a = angleFor (m);
+            const float a = ang (m);
             const float s = std::sin (a), c = std::cos (a);
             g.drawLine (px + (R - 10.5f) * s, py - (R - 10.5f) * c, px + (R + 1.0f) * s, py - (R + 1.0f) * c, 1.6f);
         }
 
+        } // fin ticks rojos (solo escala VU)
+
         // Ticks mayores hacia afuera (los de +1/+2 ya salieron sobre la
         // banda). Los NUMEROS se dibujan al final, sobre las agujas, para
         // que ninguna aguja los tape nunca (v0.48).
-        for (float m : marks)
+        for (const auto& mk : scaleMarks)
         {
-            if (m == 1.0f || m == 2.0f)
+            const float m = mk.db;
+            if (! ppm && (m == 1.0f || m == 2.0f))
                 continue;
 
-            const float a = angleFor (m);
+            const float a = ang (m);
             const float s = std::sin (a), c = std::cos (a);
-            g.setColour (m >= 3.0f ? red : ink);
+            g.setColour (ppm ? (m >= redFromDb ? red : ink) : (m >= 3.0f ? red : ink));
             g.drawLine (px + (R - 1.0f) * s, py - (R - 1.0f) * c, px + (R + 7.0f) * s, py - (R + 7.0f) * c, 1.7f);
         }
 
         // Tope inferior doble en -20 (clasico de VU analogico)
+        if (! ppm)
         {
-            const float a = angleFor (-20.0f) - 0.035f;
+            const float a = ang (-20.0f) - 0.035f;
             const float s = std::sin (a), c = std::cos (a);
             g.setColour (ink);
             g.drawLine (px + (R - 1.0f) * s, py - (R - 1.0f) * c, px + (R + 6.0f) * s, py - (R + 6.0f) * c, 1.6f);
@@ -908,6 +1158,8 @@ private:
 
         // Escala de modulacion % interior: punto junto al arco (debajo de la
         // banda roja) y numero grande debajo del punto, como en VUMT.
+        if (! ppm) // la escala % interior es propia del VU analogico
+        {
         g.setFont (10.5f * fs); // v0.70
         // v0.68: punto cada 10% pero numero solo cada 20% (como VUMT);
         // las posiciones ya logradas de los numeros no cambian.
@@ -915,7 +1167,7 @@ private:
         {
             const bool major = (pct % 20 == 0);
             const float pdb = pct == 0 ? -20.0f : float (20.0 * std::log10 (double (pct) / 100.0));
-            const float a = angleFor (pdb);
+            const float a = ang (pdb);
             const float s = std::sin (a), c = std::cos (a);
             g.setColour (ink); // v0.64: puntos y numeros % blancos, como VUMT
             const float dot = major ? 4.4f : 2.8f;
@@ -929,18 +1181,20 @@ private:
             }
         }
 
+        } // fin escala % (solo VU)
+
         // Aguja hold (naranja, fina): se dibuja debajo de la principal
         if (showHold)
         {
-            const float hv = juce::jlimit (-20.0f, 3.0f, holdDb <= -99.0f ? -20.0f : holdDb);
-            const float ha = angleFor (hv);
+            const float hv = juce::jlimit (arcLoDb, arcHiDb, holdDb <= -99.0f ? arcLoDb : holdDb);
+            const float ha = ang (hv);
             g.setColour (holdCol);
             g.drawLine (px, py, px + R * 1.02f * std::sin (ha), py - R * 1.02f * std::cos (ha), 1.6f);
         }
 
         // Aguja principal: conica (base ancha -> punta que pasa el arco) + contrapeso
-        const float v = juce::jlimit (-20.0f, 3.0f, db <= -99.0f ? -20.0f : db);
-        const float a = angleFor (v);
+        const float v = juce::jlimit (arcLoDb, arcHiDb, db <= -99.0f ? arcLoDb : db);
+        const float a = ang (v);
         const float dx = std::sin (a), dy = -std::cos (a);  // direccion de la aguja
         const float qx = std::cos (a), qy = std::sin (a);   // perpendicular
         juce::Path needle;
@@ -964,13 +1218,14 @@ private:
 
         // Numeros de escala ARRIBA de todo (las agujas nunca los tapan)
         g.setFont (juce::Font (juce::jmax (7.5f, 15.0f * fs)).boldened()); // v0.70
-        for (float m : marks)
+        for (const auto& mk : scaleMarks)
         {
-            const float a = angleFor (m);
+            const float m = mk.db;
+            const float a = ang (m);
             const float s = std::sin (a), c = std::cos (a);
             const float lr = R + 18.0f;
-            g.setColour (m >= 0.0f ? red : ink);
-            g.drawText (juce::String ((int) m),
+            g.setColour (ppm ? (m >= redFromDb ? red : ink) : (m >= 0.0f ? red : ink));
+            g.drawText (juce::String (mk.label),
                         juce::Rectangle<float> (px + lr * s - 17.0f, py - lr * c - 8.5f, 34.0f, 17.0f),
                         juce::Justification::centred, false);
         }
@@ -1032,6 +1287,11 @@ private:
             }
         }
     }
+
+    // v0.78: histograma de permanencia de la aguja (bins de 0.5 dB, -20..+3).
+    bool dwellEnabled = false;
+    int dwellBins[4][47] {};
+    int dwellTotal[4] {};
 
     // v0.51: arrastre de trim en curso (hilo de UI)
     int   dragChannel = -1;
