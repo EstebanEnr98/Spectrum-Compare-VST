@@ -415,8 +415,9 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     vuTestPhase = 0.0;
     vuTestBurstPos = 0;
     for (auto& f : monitorFilters) f.reset();
-    monCacheHpKey = monCacheLpKey = -1.0f;
-    monCacheHpQKey = monCacheLpQKey = -1.0f; // v0.81
+    monCacheHpKey = monCacheLpKey = monCacheBpKey = -1.0f;
+    monCacheHpQKey = monCacheLpQKey = monCacheBpQKey = -1.0f; // v0.81
+    monCacheSlopeKey = -1; // v0.83
 
 }
 
@@ -1024,20 +1025,37 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // mono). No entran en mediciones, analisis ni en la FIFO del editor.
     const bool monHpOn = flag (ParamIDs::monitorHpEnabled);
     const bool monLpOn = flag (ParamIDs::monitorLpEnabled);
-    if (monHpOn || monLpOn)
+    const bool monBpOn = flag (ParamIDs::monitorBpEnabled); // v0.83
+    int monHpSec = 1, monLpSec = 1, monBpSec = 2; // v0.83: secciones en cascada segun pendiente
+    if (monHpOn || monLpOn || monBpOn)
     {
         const double monSr = juce::jmax (1.0, sampleRate.load());
+        const int slopeIdx = juce::jlimit (0, 1, int (getApvts().getRawParameterValue (ParamIDs::monitorSlope)->load() + 0.5f));
+        monHpSec = slopeIdx + 1;
+        monLpSec = slopeIdx + 1;
+        monBpSec = 2 * (slopeIdx + 1);
+        const bool slopeChanged = slopeIdx != monCacheSlopeKey;
+        if (slopeChanged)
+            monCacheSlopeKey = slopeIdx;
+
+        // v0.83: la Q del parametro es la Q MOSTRADA; 1.0 = Butterworth real
+        // (maximamente plano, sin pico en el corte). El biquad RBJ usa la
+        // interna = mostrada * 0.7071. Antes Q=1.0 interna metia ~+1.5 dB de
+        // pico junto al corte, que se veia como una curva rara.
         if (monHpOn)
         {
             const float f = param (ParamIDs::monitorHpFreq);
-            const float q = param (ParamIDs::monitorHpQ); // v0.81
-            if (f != monCacheHpKey || q != monCacheHpQKey)
+            const float qd = param (ParamIDs::monitorHpQ);
+            if (f != monCacheHpKey || qd != monCacheHpQKey || slopeChanged)
             {
                 monCacheHpKey = f;
-                monCacheHpQKey = q;
-                const Biquad hp = Biquad::highPass (f, float (monSr), q);
-                monitorFilters[0] = hp;
-                monitorFilters[1] = hp;
+                monCacheHpQKey = qd;
+                const Biquad proto = Biquad::highPass (f, float (monSr), qd * 0.70710678f);
+                for (int sec = 0; sec < monHpSec; ++sec)
+                {
+                    monitorFilters[size_t (0 + sec * 2 + 0)] = proto;
+                    monitorFilters[size_t (0 + sec * 2 + 1)] = proto;
+                }
             }
         }
         else if (monCacheHpKey != -2.0f)
@@ -1047,19 +1065,42 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         if (monLpOn)
         {
             const float f = param (ParamIDs::monitorLpFreq);
-            const float q = param (ParamIDs::monitorLpQ); // v0.81
-            if (f != monCacheLpKey || q != monCacheLpQKey)
+            const float qd = param (ParamIDs::monitorLpQ);
+            if (f != monCacheLpKey || qd != monCacheLpQKey || slopeChanged)
             {
                 monCacheLpKey = f;
-                monCacheLpQKey = q;
-                const Biquad lp = Biquad::lowPass (f, float (monSr), q);
-                monitorFilters[2] = lp;
-                monitorFilters[3] = lp;
+                monCacheLpQKey = qd;
+                const Biquad proto = Biquad::lowPass (f, float (monSr), qd * 0.70710678f);
+                for (int sec = 0; sec < monLpSec; ++sec)
+                {
+                    monitorFilters[size_t (4 + sec * 2 + 0)] = proto;
+                    monitorFilters[size_t (4 + sec * 2 + 1)] = proto;
+                }
             }
         }
         else if (monCacheLpKey != -2.0f)
         {
             monCacheLpKey = -2.0f;
+        }
+        if (monBpOn)
+        {
+            const float f = param (ParamIDs::monitorBpFreq);
+            const float qd = param (ParamIDs::monitorBpQ);
+            if (f != monCacheBpKey || qd != monCacheBpQKey || slopeChanged)
+            {
+                monCacheBpKey = f;
+                monCacheBpQKey = qd;
+                const Biquad proto = Biquad::bandPass (f, qd * 0.70710678f, float (monSr));
+                for (int sec = 0; sec < monBpSec; ++sec)
+                {
+                    monitorFilters[size_t (8 + sec * 2 + 0)] = proto;
+                    monitorFilters[size_t (8 + sec * 2 + 1)] = proto;
+                }
+            }
+        }
+        else if (monCacheBpKey != -2.0f)
+        {
+            monCacheBpKey = -2.0f;
         }
     }
 
@@ -1498,11 +1539,29 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         {
             outL = monitorFilters[0].process (outL);
             outR = monitorFilters[1].process (outR);
+            if (monHpSec > 1)
+            {
+                outL = monitorFilters[2].process (outL);
+                outR = monitorFilters[3].process (outR);
+            }
         }
         if (monLpOn)
         {
-            outL = monitorFilters[2].process (outL);
-            outR = monitorFilters[3].process (outR);
+            outL = monitorFilters[4].process (outL);
+            outR = monitorFilters[5].process (outR);
+            if (monLpSec > 1)
+            {
+                outL = monitorFilters[6].process (outL);
+                outR = monitorFilters[7].process (outR);
+            }
+        }
+        if (monBpOn) // v0.83
+        {
+            for (int sec = 0; sec < monBpSec; ++sec)
+            {
+                outL = monitorFilters[size_t (8 + sec * 2 + 0)].process (outL);
+                outR = monitorFilters[size_t (8 + sec * 2 + 1)].process (outR);
+            }
         }
 
         buffer.setSample (0, i, outL);

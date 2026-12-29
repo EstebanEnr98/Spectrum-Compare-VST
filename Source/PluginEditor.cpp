@@ -599,7 +599,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                                &presetPrev, &presetNext, &presetActions, &saveButton, &favoriteButton,
                                &undoButton, &redoButton, &editButton, &graphMenuToggle,
                                &peakHoldButton,
-                               &stereoButton, &monoButton, &sideButton, &audioMonoButton, &hpFilterBtn, &lpFilterBtn, &tonalButton, &tonalOnlyButton,
+                               &stereoButton, &monoButton, &sideButton, &audioMonoButton, &hpFilterBtn, &bpFilterBtn, &lpFilterBtn, &filterBoxBtn, &tonalButton, &tonalOnlyButton,
                                &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &meterResetBtn, &meterHistBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &freezeButton, &overlayButton, &deltaButton,
                                &refEditor};
     for (auto* b : buttons)
@@ -791,17 +791,26 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     channel.addItemList (juce::StringArray ("Mono (L+R)/2", "L", "R", scUtf8 ("Estéreo (potencia L/R)"), "Side (L-R)/2"), 1);
     channel.setSelectedId (1);
 
-    // v0.78/v0.81: toggles HP/LP de monitor (solo escucha). La frecuencia y
-    // la Q se ajustan arrastrando el nodo de la curva en el grafico.
+    // v0.78/v0.81/v0.83: toggles HP/BP/LP de monitor (solo escucha). La
+    // frecuencia se mueve arrastrando el nodo de la curva (o escribiendo en
+    // el panel Filtros…); la Q quedo FIJA en 1.0 real (sin pico) y se cambia
+    // en Ajustes > Monitor.
     hpFilterBtn.setClickingTogglesState (true);
+    bpFilterBtn.setClickingTogglesState (true);
     lpFilterBtn.setClickingTogglesState (true);
-    hpFilterBtn.setToggleState (processor.uiFlag (ParamIDs::monitorHpEnabled), juce::dontSendNotification);
-    lpFilterBtn.setToggleState (processor.uiFlag (ParamIDs::monitorLpEnabled), juce::dontSendNotification);
-    hpFilterBtn.setTooltip (scUtf8 ("High-pass de escucha (afecta solo la salida). Arrastrar el nodo HP del grafico: horizontal = frecuencia, vertical = Q. Doble clic en el nodo: escribir frecuencia y Q exactas."));
-    lpFilterBtn.setTooltip (scUtf8 ("Low-pass de escucha (afecta solo la salida). Arrastrar el nodo LP del grafico: horizontal = frecuencia, vertical = Q. Doble clic en el nodo: escribir frecuencia y Q exactas."));
+    refreshMonitorFilterButtons();
+    hpFilterBtn.setTooltip (scUtf8 ("High-pass de escucha (afecta solo la salida). Arrastrar el nodo HP: horizontal = frecuencia. Q fija 1.0 real; se cambia en Ajustes > Monitor. Panel completo: boton Filtros…"));
+    bpFilterBtn.setTooltip (scUtf8 ("Band-pass de escucha (afecta solo la salida): aisla la banda alrededor del centro. Arrastrar el nodo BP: horizontal = centro. Q en Ajustes > Monitor. Panel completo: boton Filtros…"));
+    lpFilterBtn.setTooltip (scUtf8 ("Low-pass de escucha (afecta solo la salida). Arrastrar el nodo LP: horizontal = frecuencia. Q fija 1.0 real; se cambia en Ajustes > Monitor. Panel completo: boton Filtros…"));
+    filterBoxBtn.setTooltip (scUtf8 ("Panel de filtros de escucha: frecuencias escritas (HP/BP/LP), link HP-LP, pendiente 12/24 dB y secciones predefinidas (Sub/Bass/Low Mid/Mid/High)."));
     hpFilterBtn.onClick = [this]
     {
         processor.uiSetBool (ParamIDs::monitorHpEnabled, hpFilterBtn.getToggleState());
+        repaint();
+    };
+    bpFilterBtn.onClick = [this]
+    {
+        processor.uiSetBool (ParamIDs::monitorBpEnabled, bpFilterBtn.getToggleState());
         repaint();
     };
     lpFilterBtn.onClick = [this]
@@ -809,6 +818,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         processor.uiSetBool (ParamIDs::monitorLpEnabled, lpFilterBtn.getToggleState());
         repaint();
     };
+    filterBoxBtn.onClick = [this] { showMonitorFilterBox(); };
 
     // v0.78: Mono de AUDIO en la fila de acceso rapido (distinto del boton
     // Mono de analisis/canal). Queda sincronizado con el mono del panel de
@@ -2498,6 +2508,7 @@ void SpectrumEditor::showSettingsMenu()
     menu.addItem (15020, scUtf8 ("Canal Mid (L+R)/2"), true, channel.getSelectedId() == 1);
     menu.addItem (15021, scUtf8 ("Canal Side (L-R)/2"), true, channel.getSelectedId() == 5);
     menu.addItem (15024, scUtf8 ("Canal Stereo (potencia L/R)"), true, channel.getSelectedId() == 4); // v0.82
+    menu.addItem (15025, scUtf8 ("Panel de filtros de escucha…"), true, false); // v0.83
     menu.addItem (15012, scUtf8 ("Informe QC (HTML)..."));
     menu.addItem (15013, scUtf8 ("Informe QC (PDF)..."));
 
@@ -2729,6 +2740,11 @@ void SpectrumEditor::showSettingsMenu()
             safe->channel.setSelectedId (5, juce::sendNotificationSync);
             return;
         }
+        if (choice == 15025) // v0.83
+        {
+            safe->showMonitorFilterBox();
+            return;
+        }
         if (choice == 15024) // v0.82
         {
             safe->channel.setSelectedId (4, juce::sendNotificationSync);
@@ -2805,6 +2821,8 @@ void SpectrumEditor::updateVisibility()
     audioMonoButton.setVisible (!graphView || showGraphPanel);
     hpFilterBtn.setVisible (!graphView || showGraphPanel); // v0.81
     lpFilterBtn.setVisible (!graphView || showGraphPanel); // v0.81
+    bpFilterBtn.setVisible (!graphView || showGraphPanel);   // v0.83
+    filterBoxBtn.setVisible (!graphView || showGraphPanel);  // v0.83
     tonalButton.setVisible (!graphView || showGraphPanel);
     tonalOnlyButton.setVisible (!graphView || showGraphPanel); // v0.81
     eqButton.setVisible (!graphView || showGraphPanel);       // v0.79
@@ -2959,14 +2977,57 @@ void SpectrumEditor::setLufsHistoryEnabled (bool shouldShow)
     repaint();
 }
 
+// v0.83: helpers de filtros de monitor. kind: 0=HP, 1=LP, 2=BP (centro).
+static float monFilterFreqClamp (int kind, float freq)
+{
+    if (kind == 0)
+        return juce::jlimit (10.0f, 2000.0f, freq);
+    if (kind == 1)
+        return juce::jlimit (100.0f, 20000.0f, freq);
+    return juce::jlimit (20.0f, 18000.0f, freq);
+}
+
+static const char* monFreqParamId (int kind)
+{
+    return kind == 0 ? ParamIDs::monitorHpFreq
+                     : (kind == 1 ? ParamIDs::monitorLpFreq : ParamIDs::monitorBpFreq);
+}
+
+// Fija la frecuencia de un filtro de monitor; con link activo, HP y LP se
+// mueven conservando la proporcion entre ambos (como el link de la imagen 2).
+static void monSetFreqByKind (SpectrumProcessor& proc, int kind, float freq, bool link)
+{
+    freq = monFilterFreqClamp (kind, freq);
+    auto setP = [&proc] (const char* id, float v)
+    {
+        proc.getApvts().getParameterAsValue (id) = v;
+    };
+
+    if (link && (kind == 0 || kind == 1))
+    {
+        const float oldHp = proc.uiFloat (ParamIDs::monitorHpFreq);
+        const float oldLp = proc.uiFloat (ParamIDs::monitorLpFreq);
+        setP (monFreqParamId (kind), freq);
+        if (kind == 0 && oldHp > 0.0f)
+            setP (ParamIDs::monitorLpFreq, monFilterFreqClamp (1, oldLp * freq / oldHp));
+        else if (kind == 1 && oldLp > 0.0f)
+            setP (ParamIDs::monitorHpFreq, monFilterFreqClamp (0, oldHp * freq / oldLp));
+    }
+    else
+    {
+        setP (monFreqParamId (kind), freq);
+    }
+}
+
 // v0.81: respuesta en dB de un biquad HP/LP generico con Q ajustable.
 // v0.82: BUG corregido — antes diseniaba el filtro en `freq` y lo evaluaba en
 // la misma `freq` (w = w0), asi que la curva dibujada era una recta plana en
 // el valor del corte en vez de la forma real del filtro. Ahora el diseno usa
 // cutoffFreq y la evaluacion usa analysisFreq, como corresponde.
-float SpectrumEditor::monitorFilterResponseDb (bool isHighPass, float cutoffFreq, float q, float analysisFreq) const
+float SpectrumEditor::monitorFilterResponseDb (bool isHighPass, float cutoffFreq, float displayQ, float analysisFreq) const
 {
     const float sr = processor.getSampleRate() > 0.0 ? float (processor.getSampleRate()) : 48000.0f;
+    const float q = displayQ * 0.70710678f; // v0.83: Q mostrada 1.0 = Butterworth real (sin pico)
     const float w0 = 2.0f * 3.14159265358979323846f * cutoffFreq / sr;
     const float cosw = std::cos (w0);
     const float alpha = std::sin (w0) / (2.0f * (q < 0.05f ? 0.05f : q));
@@ -3030,118 +3091,398 @@ float SpectrumEditor::bandPassResponseDb (float fc, float q, float analysisFreq)
     return 10.0f * std::log10 (num / den);
 }
 
-void SpectrumEditor::filterNodeScreenPos (bool isHighPass, float& px, float& py) const
+int SpectrumEditor::monitorSlopeIndex() const // v0.83
 {
+    return juce::jlimit (0, 1, int (processor.getApvts().getRawParameterValue (ParamIDs::monitorSlope)->load() + 0.5f));
+}
+
+void SpectrumEditor::filterNodeScreenPos (int kind, float& px, float& py) const // v0.83: kind 0=HP 1=LP 2=BP
+{
+    const float secHpLp = float (monitorSlopeIndex() + 1);
+    if (kind == 2)
+    {
+        const float fc = processor.uiFloat (ParamIDs::monitorBpFreq);
+        const float qi = processor.uiFloat (ParamIDs::monitorBpQ) * 0.70710678f;
+        px = xForHz (fc);
+        py = yForDb (kFilterDrawOffsetDb + 2.0f * secHpLp * bandPassResponseDb (fc, qi, fc));
+        return;
+    }
+    const bool isHighPass = kind == 0;
     const float f = isHighPass ? processor.uiFloat (ParamIDs::monitorHpFreq)
                                : processor.uiFloat (ParamIDs::monitorLpFreq);
     const float q = isHighPass ? processor.uiFloat (ParamIDs::monitorHpQ)
                                : processor.uiFloat (ParamIDs::monitorLpQ);
     px = xForHz (f); // v0.81: xForHz/yForDb ya son coordenadas del editor
-    const float cutoffDb = monitorFilterResponseDb (isHighPass, f, q, f); // v0.82: evaluado en el propio corte
-    py = yForDb (kFilterDrawOffsetDb + cutoffDb);
+    const float cutoffDb = monitorFilterResponseDb (isHighPass, f, q, f);
+    py = yForDb (kFilterDrawOffsetDb + secHpLp * cutoffDb);
 }
 
-bool SpectrumEditor::hitFilterNode (juce::Point<float> pt, bool& isHighPass) const
+bool SpectrumEditor::hitFilterNode (juce::Point<float> pt, int& kind) const // v0.83
 {
     if (! graphView || ! modVisible[3] || graph.isEmpty())
         return false;
     float bestDist = 14.0f;
     bool hit = false;
-    const bool candidates[2] = { true, true };
-    for (int ci = 0; ci < 2; ++ci)
+    const bool on[3] = { processor.uiFlag (ParamIDs::monitorHpEnabled),
+                         processor.uiFlag (ParamIDs::monitorLpEnabled),
+                         processor.uiFlag (ParamIDs::monitorBpEnabled) };
+    for (int k = 0; k < 3; ++k)
     {
-        const bool hp = candidates[ci];
-        if (! (hp ? processor.uiFlag (ParamIDs::monitorHpEnabled)
-                  : processor.uiFlag (ParamIDs::monitorLpEnabled)))
+        if (! on[k])
             continue;
         float nx, ny;
-        filterNodeScreenPos (hp, nx, ny);
+        filterNodeScreenPos (k, nx, ny);
         const float d = juce::Point<float> (nx, ny).getDistanceFrom (pt);
         if (d < bestDist)
         {
             bestDist = d;
-            isHighPass = hp;
+            kind = k;
             hit = true;
         }
     }
     return hit;
 }
 
-void SpectrumEditor::updateFilterFromDrag (bool isHighPass, juce::Point<float> pt)
+void SpectrumEditor::updateFilterFromDrag (int kind, juce::Point<float> pt) // v0.83
 {
     const auto gr = graph.toFloat();
     pt.x = juce::jlimit (gr.getX(), gr.getRight(), pt.x);
-    pt.y = juce::jlimit (gr.getY(), gr.getBottom(), pt.y);
     const float freq = hzForX (pt.x); // hzForX espera x absoluta del editor
-    // Inversa de yForDb: dB del eje en esa Y (absoluta).
-    const float h = juce::jmax (1.0f, gr.getHeight());
-    const float frac = juce::jlimit (0.0f, 1.0f, (gr.getBottom() - pt.y) / h);
-    const float dbAtY = (topDb() - rangeDb()) + frac * rangeDb();
-    const float dbVertical = dbAtY - kFilterDrawOffsetDb; // v0.81: eje vertical = Q (sin ganancia)
-    const float qNorm = juce::jlimit (0.0f, 1.0f, (dbVertical + 18.0f) / 36.0f);
-    const float qLo = 0.3f, qHi = 8.0f;
-    const float q = std::exp (std::log (qLo) + qNorm * (std::log (qHi) - std::log (qLo)));
-    if (isHighPass)
-    {
-        setFloatParam (ParamIDs::monitorHpFreq, juce::jlimit (10.0f, 2000.0f, freq));
-        setFloatParam (ParamIDs::monitorHpQ, q);
-    }
-    else
-    {
-        setFloatParam (ParamIDs::monitorLpFreq, juce::jlimit (100.0f, 20000.0f, freq));
-        setFloatParam (ParamIDs::monitorLpQ, q);
-    }
+    // El arrastre mueve SOLO la frecuencia. La Q es fija en 1.0 real y se
+    // cambia en Ajustes > Monitor. Con Link, HP/LP se mueven en proporción.
+    monSetFreqByKind (processor, kind, freq,
+                      bool (processor.getUiSetting ("monitorFilterLink", false)));
     repaint();
 }
 
-void SpectrumEditor::editMonitorFilterByTyping (bool isHighPass) // v0.82: doble clic en el nodo
+void SpectrumEditor::refreshMonitorFilterButtons() // v0.83
 {
-    const float freq = isHighPass ? processor.uiFloat (ParamIDs::monitorHpFreq)
-                                  : processor.uiFloat (ParamIDs::monitorLpFreq);
-    const float q = isHighPass ? processor.uiFloat (ParamIDs::monitorHpQ)
-                               : processor.uiFloat (ParamIDs::monitorLpQ);
+    hpFilterBtn.setToggleState (processor.uiFlag (ParamIDs::monitorHpEnabled), juce::dontSendNotification);
+    bpFilterBtn.setToggleState (processor.uiFlag (ParamIDs::monitorBpEnabled), juce::dontSendNotification);
+    lpFilterBtn.setToggleState (processor.uiFlag (ParamIDs::monitorLpEnabled), juce::dontSendNotification);
+}
 
-    auto* dialog = new juce::AlertWindow (scUtf8 (isHighPass ? "Filtro HP de escucha" : "Filtro LP de escucha"),
-                                          scUtf8 ("Escriba la frecuencia (Hz) y la Q exactas. "
-                                                  "Q va de 0.3 a 8: 1.0 = suave, valores altos = pico marcado en el corte."),
-                                          juce::AlertWindow::QuestionIcon);
-    dialog->addTextEditor ("freq", juce::String (int (freq + 0.5f)), scUtf8 ("Frecuencia (Hz)"));
-    dialog->addTextEditor ("q", juce::String (q, 2), "Q");
-    dialog->addButton (scUtf8 ("Aplicar"), 1, juce::KeyPress (juce::KeyPress::returnKey));
-    dialog->addButton (scUtf8 ("Cancelar"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+// v0.83: panel de filtros de escucha estilo imagen de referencia: frecuencias
+// escritas HP/BP/LP, link HP-LP, pendiente 12/24 dB y secciones predefinidas.
+class MonitorFilterBox final : public juce::Component
+{
+public:
+    MonitorFilterBox (SpectrumProcessor& p, std::function<void()> onChangedCb)
+        : proc (p), onChanged (std::move (onChangedCb))
+    {
+        kindToggles[0] = &hpT;
+        kindToggles[1] = &lpT;
+        kindToggles[2] = &bpT;
+        kindEditors[0] = &hpE;
+        kindEditors[1] = &lpE;
+        kindEditors[2] = &bpE;
+
+        title.setText (scUtf8 ("Filtros de escucha"), juce::dontSendNotification);
+        title.setColour (juce::Label::textColourId, juce::Colour (0xffececec));
+        title.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)));
+        addAndMakeVisible (title);
+
+        closeBtn.setButtonText (scUtf8 ("Cerrar"));
+        closeBtn.onClick = [this] { exitModalState (0); };
+        addAndMakeVisible (closeBtn);
+
+        slopeLabel.setText (scUtf8 ("Pendiente"), juce::dontSendNotification);
+        slopeLabel.setColour (juce::Label::textColourId, juce::Colour (0xff8fa5b5));
+        addAndMakeVisible (slopeLabel);
+        slopeBox.addItemList ({ "12 dB/oct", "24 dB/oct" }, 1);
+        slopeBox.setSelectedId (slopeIndexNow() + 1, juce::dontSendNotification);
+        slopeBox.onChange = [this]
+        {
+            proc.getApvts().getParameterAsValue (ParamIDs::monitorSlope) = float (slopeBox.getSelectedId() - 1);
+            changed();
+        };
+        addAndMakeVisible (slopeBox);
+
+        linkBtn.setClickingTogglesState (true);
+        linkBtn.setButtonText (scUtf8 ("Link HP-LP"));
+        linkBtn.setToggleState (linkOn(), juce::dontSendNotification);
+        linkBtn.onClick = [this] { proc.setUiSetting ("monitorFilterLink", linkBtn.getToggleState()); };
+        addAndMakeVisible (linkBtn);
+        linkHint.setText (scUtf8 ("Con link, mover HP o LP arrastra el otro conservando la proporción."), juce::dontSendNotification);
+        linkHint.setColour (juce::Label::textColourId, juce::Colour (0xff5d6874));
+        linkHint.setFont (juce::Font (juce::FontOptions (11.0f)));
+        addAndMakeVisible (linkHint);
+
+        setupToggle (hpT, "HP", ParamIDs::monitorHpEnabled, 0, juce::Colour (0xffffb84d));
+        setupToggle (lpT, "LP", ParamIDs::monitorLpEnabled, 1, juce::Colour (0xff4dd2ff));
+        setupToggle (bpT, "BP", ParamIDs::monitorBpEnabled, 2, juce::Colour (0xff63d68a));
+        setupEditor (hpE, 0, juce::Colour (0xffffb84d));
+        setupEditor (lpE, 1, juce::Colour (0xff4dd2ff));
+        setupEditor (bpE, 2, juce::Colour (0xff63d68a));
+
+        rangeHints[0].setText ("10 Hz - 2 kHz", juce::dontSendNotification);
+        rangeHints[1].setText ("100 Hz - 20 kHz", juce::dontSendNotification);
+        rangeHints[2].setText ("20 Hz - 18 kHz (centro)", juce::dontSendNotification);
+        for (auto& h : rangeHints)
+        {
+            h.setColour (juce::Label::textColourId, juce::Colour (0xff5d6874));
+            h.setFont (juce::Font (juce::FontOptions (11.0f)));
+            addAndMakeVisible (h);
+        }
+
+        presetLabel.setText (scUtf8 ("Secciones de escucha"), juce::dontSendNotification);
+        presetLabel.setColour (juce::Label::textColourId, juce::Colour (0xff8fa5b5));
+        addAndMakeVisible (presetLabel);
+        const juce::String names[6] = { "Sub", "Bass", scUtf8 ("Low Mid"), "Mid", "High", scUtf8 ("Restablecer") };
+        for (int i = 0; i < 6; ++i)
+        {
+            presetBtns[i].setButtonText (names[i]);
+            presetBtns[i].onClick = [this, i] { applyPreset (i); };
+            addAndMakeVisible (presetBtns[i]);
+        }
+
+        hint.setText (scUtf8 ("La Q es fija en 1.0 real (sin pico en el corte) y se ajusta en Ajustes > Monitor."), juce::dontSendNotification);
+        hint.setColour (juce::Label::textColourId, juce::Colour (0xff5d6874));
+        hint.setFont (juce::Font (juce::FontOptions (11.0f)));
+        addAndMakeVisible (hint);
+
+        refreshAll();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (juce::Colour (0xff12161c));
+        g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 8.0f);
+        g.setColour (juce::Colour (0xff2b3947));
+        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 8.0f, 1.0f);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (14, 12);
+        auto top = r.removeFromTop (26);
+        title.setBounds (top.withWidth (top.getWidth() - 90));
+        closeBtn.setBounds (top.removeFromRight (80));
+        r.removeFromTop (10);
+        auto slopeRow = r.removeFromTop (28);
+        slopeLabel.setBounds (slopeRow.removeFromLeft (110));
+        slopeBox.setBounds (slopeRow.removeFromLeft (170));
+        r.removeFromTop (8);
+        auto linkRow = r.removeFromTop (28);
+        linkBtn.setBounds (linkRow.removeFromLeft (150));
+        linkHint.setBounds (linkRow.reduced (8, 0));
+        r.removeFromTop (12);
+        for (int k = 0; k < 3; ++k)
+        {
+            auto row = r.removeFromTop (30);
+            kindToggles[k]->setBounds (row.removeFromLeft (64));
+            row.removeFromLeft (6);
+            kindEditors[k]->setBounds (row.removeFromLeft (150));
+            row.removeFromLeft (6);
+            rangeHints[k].setBounds (row);
+            r.removeFromTop (6);
+        }
+        r.removeFromTop (6);
+        presetLabel.setBounds (r.removeFromTop (20));
+        r.removeFromTop (4);
+        for (int rowI = 0; rowI < 2; ++rowI)
+        {
+            auto prow = r.removeFromTop (30);
+            const int bw = (prow.getWidth() - 12) / 3;
+            for (int colI = 0; colI < 3; ++colI)
+            {
+                auto cell = prow.removeFromLeft (bw);
+                if (colI > 0)
+                    cell.setX (cell.getX() + 3);
+                if (colI < 2)
+                    cell.setRight (cell.getRight() - 3);
+                presetBtns[rowI * 3 + colI].setBounds (cell);
+            }
+            r.removeFromTop (6);
+        }
+        hint.setBounds (r.removeFromTop (20));
+    }
+
+    bool keyPressed (const juce::KeyPress& key) override
+    {
+        if (key == juce::KeyPress::escapeKey)
+        {
+            exitModalState (0);
+            return true;
+        }
+        return juce::Component::keyPressed (key);
+    }
+
+private:
+    bool linkOn() const { return bool (proc.getUiSetting ("monitorFilterLink", false)); }
+
+    int slopeIndexNow() const
+    {
+        return juce::jlimit (0, 1, int (proc.getApvts().getRawParameterValue (ParamIDs::monitorSlope)->load() + 0.5f));
+    }
+
+    void changed()
+    {
+        if (onChanged)
+            onChanged();
+    }
+
+    void setupToggle (juce::TextButton& btn, const char* text, const char* paramId, int kind, juce::Colour colour)
+    {
+        btn.setButtonText (text);
+        btn.setClickingTogglesState (true);
+        btn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1c232c));
+        btn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2b3947));
+        btn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff8fa5b5));
+        btn.setColour (juce::TextButton::textColourOnId, colour);
+        btn.setTooltip (scUtf8 ("Activa/desactiva este filtro de escucha. El nodo del grafico se arrastra en horizontal para la frecuencia."));
+        btn.onClick = [this, paramId, kind]
+        {
+            proc.uiSetBool (paramId, kindToggles[kind]->getToggleState());
+            changed();
+        };
+        addAndMakeVisible (btn);
+    }
+
+    void setupEditor (juce::TextEditor& ed, int kind, juce::Colour colour)
+    {
+        ed.setFont (juce::Font (juce::FontOptions (14.0f)));
+        ed.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff0d141b));
+        ed.setColour (juce::TextEditor::textColourId, juce::Colour (0xffececec));
+        ed.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xff2b3947));
+        ed.setColour (juce::TextEditor::focusedOutlineColourId, colour);
+        ed.onFocusLost = [this, kind] { commitEditor (kind); };
+        ed.onReturnKey = [this, kind] { commitEditor (kind); };
+        addAndMakeVisible (ed);
+    }
+
+    static juce::String freqDisplay (float v)
+    {
+        return v >= 1000.0f ? juce::String (v / 1000.0, 2) + "k"
+                            : juce::String (int (v + 0.5f));
+    }
+
+    static float parseFreqText (const juce::String& raw)
+    {
+        auto t = raw.trim().replace (" ", "");
+        if (t.endsWithIgnoreCase ("khz"))
+            return float (t.dropLastCharacters (3).getDoubleValue() * 1000.0);
+        if (t.endsWithIgnoreCase ("k"))
+            return float (t.dropLastCharacters (1).getDoubleValue() * 1000.0);
+        if (t.endsWithIgnoreCase ("hz"))
+            t = t.dropLastCharacters (2);
+        return float (t.getDoubleValue());
+    }
+
+    void commitEditor (int kind)
+    {
+        const float v = parseFreqText (kindEditors[kind]->getText());
+        if (v > 0.0f)
+            monSetFreqByKind (proc, kind, v, linkBtn.getToggleState());
+        refreshEditors();
+        changed();
+    }
+
+    void refreshEditors()
+    {
+        const float freqs[3] = { proc.uiFloat (ParamIDs::monitorHpFreq),
+                                 proc.uiFloat (ParamIDs::monitorLpFreq),
+                                 proc.uiFloat (ParamIDs::monitorBpFreq) };
+        for (int k = 0; k < 3; ++k)
+            kindEditors[k]->setText (freqDisplay (freqs[k]), juce::dontSendNotification);
+    }
+
+    void refreshAll()
+    {
+        const bool on[3] = { proc.uiFlag (ParamIDs::monitorHpEnabled),
+                             proc.uiFlag (ParamIDs::monitorLpEnabled),
+                             proc.uiFlag (ParamIDs::monitorBpEnabled) };
+        for (int k = 0; k < 3; ++k)
+            kindToggles[k]->setToggleState (on[k], juce::dontSendNotification);
+        linkBtn.setToggleState (linkOn(), juce::dontSendNotification);
+        slopeBox.setSelectedId (slopeIndexNow() + 1, juce::dontSendNotification);
+        refreshEditors();
+    }
+
+    void applyPreset (int idx)
+    {
+        auto setEn = [this] (const char* id, bool v) { proc.uiSetBool (id, v); };
+        auto setF = [this] (int kind, float f) { monSetFreqByKind (proc, kind, f, false); };
+        switch (idx)
+        {
+            case 0: // Sub: solo graves hasta 120 Hz
+                setEn (ParamIDs::monitorHpEnabled, false);
+                setEn (ParamIDs::monitorLpEnabled, true);
+                setEn (ParamIDs::monitorBpEnabled, false);
+                setF (1, 120.0f);
+                break;
+            case 1: // Bass: 25-250 Hz
+                setEn (ParamIDs::monitorHpEnabled, true);
+                setEn (ParamIDs::monitorLpEnabled, true);
+                setEn (ParamIDs::monitorBpEnabled, false);
+                setF (0, 25.0f);
+                setF (1, 250.0f);
+                break;
+            case 2: // Low Mid: 200-600 Hz
+                setEn (ParamIDs::monitorHpEnabled, true);
+                setEn (ParamIDs::monitorLpEnabled, true);
+                setEn (ParamIDs::monitorBpEnabled, false);
+                setF (0, 200.0f);
+                setF (1, 600.0f);
+                break;
+            case 3: // Mid: 600 Hz-4 kHz
+                setEn (ParamIDs::monitorHpEnabled, true);
+                setEn (ParamIDs::monitorLpEnabled, true);
+                setEn (ParamIDs::monitorBpEnabled, false);
+                setF (0, 600.0f);
+                setF (1, 4000.0f);
+                break;
+            case 4: // High: desde 6 kHz
+                setEn (ParamIDs::monitorHpEnabled, true);
+                setEn (ParamIDs::monitorLpEnabled, false);
+                setEn (ParamIDs::monitorBpEnabled, false);
+                setF (0, 6000.0f);
+                break;
+            default: // Restablecer: todo apagado
+                setEn (ParamIDs::monitorHpEnabled, false);
+                setEn (ParamIDs::monitorLpEnabled, false);
+                setEn (ParamIDs::monitorBpEnabled, false);
+                break;
+        }
+        refreshAll();
+        changed();
+    }
+
+    SpectrumProcessor& proc;
+    std::function<void()> onChanged;
+    juce::Label title, slopeLabel, linkHint, presetLabel, hint;
+    juce::Label rangeHints[3];
+    juce::TextButton hpT{ "HP" }, bpT{ "BP" }, lpT{ "LP" };
+    juce::TextButton linkBtn, closeBtn;
+    juce::TextEditor hpE, bpE, lpE;
+    juce::ComboBox slopeBox;
+    juce::TextButton presetBtns[6];
+    juce::TextButton* kindToggles[3] = {};
+    juce::TextEditor* kindEditors[3] = {};
+};
+
+void SpectrumEditor::showMonitorFilterBox() // v0.83
+{
+    auto* box = new MonitorFilterBox (processor, [this]
+    {
+        refreshMonitorFilterButtons();
+        repaint();
+    });
+    const int w = 470, h = 364;
+    box->setBounds (juce::jlimit (4, juce::jmax (4, getWidth() - w - 4), (getWidth() - w) / 2),
+                    juce::jlimit (4, juce::jmax (4, getHeight() - h - 4), (getHeight() - h) / 2), w, h);
+    addAndMakeVisible (box);
 
     juce::Component::SafePointer<SpectrumEditor> safe (this);
-    dialog->enterModalState (true,
-        juce::ModalCallbackFunction::create ([dialog, safe, isHighPass] (int result)
+    box->enterModalState (true,
+        juce::ModalCallbackFunction::create ([box, safe] (int)
         {
-            juce::String fTxt, qTxt;
-            if (result == 1)
+            delete box;
+            if (safe)
             {
-                fTxt = dialog->getTextEditorContents ("freq");
-                qTxt = dialog->getTextEditorContents ("q");
+                safe->refreshMonitorFilterButtons();
+                safe->repaint();
             }
-            delete dialog;
-
-            if (! safe || result != 1)
-                return;
-
-            const float fVal = fTxt.getFloatValue();
-            const float qVal = qTxt.getFloatValue();
-            if (isHighPass)
-            {
-                if (fVal > 0.0f)
-                    safe->setFloatParam (ParamIDs::monitorHpFreq, juce::jlimit (10.0f, 2000.0f, fVal));
-                if (qVal > 0.0f)
-                    safe->setFloatParam (ParamIDs::monitorHpQ, juce::jlimit (0.3f, 8.0f, qVal));
-            }
-            else
-            {
-                if (fVal > 0.0f)
-                    safe->setFloatParam (ParamIDs::monitorLpFreq, juce::jlimit (100.0f, 20000.0f, fVal));
-                if (qVal > 0.0f)
-                    safe->setFloatParam (ParamIDs::monitorLpQ, juce::jlimit (0.3f, 8.0f, qVal));
-            }
-            safe->repaint();
         }));
 }
 
@@ -3171,6 +3512,7 @@ void SpectrumEditor::drawMonitorFilterResponses (juce::Graphics& g)
     if (! graphView || graph.isEmpty())
         return;
     const bool panelOn = modVisible[3];
+    const float secHpLp = float (monitorSlopeIndex() + 1); // v0.83: 1=12dB, 2=24dB
     const float left = float (graph.getX()), right = float (graph.getRight());
     const float topY = float (graph.getY()), botY = float (graph.getBottom());
 
@@ -3282,8 +3624,8 @@ void SpectrumEditor::drawMonitorFilterResponses (juce::Graphics& g)
         const float f0 = processor.uiFloat (ParamIDs::monitorHpFreq);
         const float q = processor.uiFloat (ParamIDs::monitorHpQ);
         float nx, ny;
-        filterNodeScreenPos (true, nx, ny);
-        drawShaped ([&] (float hz) { return monitorFilterResponseDb (true, f0, q, hz); },
+        filterNodeScreenPos (0, nx, ny);
+        drawShaped ([&] (float hz) { return secHpLp * monitorFilterResponseDb (true, f0, q, hz); },
                     juce::Colour (0xffffb84d), nx, ny,
                     "HP " + fmtFreq (f0) + "  Q " + juce::String (q, 2));
     }
@@ -3293,10 +3635,25 @@ void SpectrumEditor::drawMonitorFilterResponses (juce::Graphics& g)
         const float f0 = processor.uiFloat (ParamIDs::monitorLpFreq);
         const float q = processor.uiFloat (ParamIDs::monitorLpQ);
         float nx, ny;
-        filterNodeScreenPos (false, nx, ny);
-        drawShaped ([&] (float hz) { return monitorFilterResponseDb (false, f0, q, hz); },
+        filterNodeScreenPos (1, nx, ny);
+        drawShaped ([&] (float hz) { return secHpLp * monitorFilterResponseDb (false, f0, q, hz); },
                     juce::Colour (0xff4dd2ff), nx, ny,
                     "LP " + fmtFreq (f0) + "  Q " + juce::String (q, 2));
+    }
+
+    // v0.83: band-pass de MONITOR (verde, arrastrable). Mismas secciones que
+    // el audio: 2 en cascada a 12 dB/oct, 4 a 24 dB/oct.
+    if (panelOn && processor.uiFlag (ParamIDs::monitorBpEnabled))
+    {
+        const float fc = processor.uiFloat (ParamIDs::monitorBpFreq);
+        const float qd = processor.uiFloat (ParamIDs::monitorBpQ);
+        const float qi = qd * 0.70710678f;
+        const float secBp = 2.0f * secHpLp;
+        float nx, ny;
+        filterNodeScreenPos (2, nx, ny);
+        drawShaped ([&] (float hz) { return secBp * bandPassResponseDb (fc, qi, hz); },
+                    juce::Colour (0xff63d68a), nx, ny,
+                    "BP " + fmtFreq (fc) + "  Q " + juce::String (qd, 2));
     }
 
     // v0.82: band-pass de la audicion por banda (dos secciones en cascada en
@@ -6935,7 +7292,7 @@ void SpectrumEditor::resized()
             placeInSection (secRect (0, 0), { { &plotStyle, 126 }, { &mode, 174 } });
             placeInSection (secRect (0, 1), { { &bands, 118 }, { &smoothing, 118 }, { &peakHoldButton, 92 } });
             placeInSection (secRect (0, 2), { { &channel, 186 }, { &refOpacity, 118 } });
-            placeInSection (secRect (1, 0), { { &hpFilterBtn, 64 }, { &lpFilterBtn, 64 }, { &audioMonoButton, 118 } });
+            placeInSection (secRect (1, 0), { { &hpFilterBtn, 52 }, { &bpFilterBtn, 52 }, { &lpFilterBtn, 52 }, { &audioMonoButton, 88 }, { &filterBoxBtn, 76 } }); // v0.83: +BP +panel
             placeInSection (secRect (1, 1), { { &tonalButton, 62 }, { &tonalOnlyButton, 88 }, { &eqButton, 84 }, { &snapButton, 72 } }); // v0.81: + Solo tonal
             placeInSection (secRect (1, 2), { { &midQuickButton, 76 }, { &sideQuickButton, 76 }, { &stereoQuickButton, 92 } }); // v0.82: + Stereo
 
@@ -8050,6 +8407,8 @@ void SpectrumEditor::paint (juce::Graphics& g)
                           processor.uiFloat (ParamIDs::monitorHpFreq), "HP");
         drawFilterMarker (processor.uiFlag (ParamIDs::monitorLpEnabled),
                           processor.uiFloat (ParamIDs::monitorLpFreq), "LP");
+        drawFilterMarker (processor.uiFlag (ParamIDs::monitorBpEnabled),
+                          processor.uiFloat (ParamIDs::monitorBpFreq), "BP"); // v0.83
     }
 
     // v0.79: barras de EQ sugerida (abajo del grafo, arriba del carril delta).
@@ -9679,6 +10038,7 @@ void SpectrumEditor::timerCallback()
         sideQuickButton.setToggleState (channel.getSelectedId() == 5, juce::dontSendNotification);
     if (stereoQuickButton.getToggleState() != (channel.getSelectedId() == 4)) // v0.82
         stereoQuickButton.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
+        refreshMonitorFilterButtons(); // v0.83: toggles HP/BP/LP sincronizados con Ajustes/panel
 
     // v0.78: timeline QC alineado (1 muestra/s).
     {
@@ -10496,12 +10856,12 @@ void SpectrumEditor::mouseDown (const juce::MouseEvent& e)
     // v0.81: agarrar un nodo HP/LP del grafico tiene prioridad.
     if (e.mods.isLeftButtonDown()) // v0.81
     {
-        bool isHp = true;
-        if (hitFilterNode (e.getPosition().toFloat(), isHp))
+        int filterKind = 0;
+        if (hitFilterNode (e.getPosition().toFloat(), filterKind))
         {
             filterDragActive = true;
-            filterDragIsHp = isHp;
-            updateFilterFromDrag (isHp, e.getPosition().toFloat());
+            filterDragKind = filterKind;
+            updateFilterFromDrag (filterKind, e.getPosition().toFloat());
             return;
         }
     }    dragRecorded = false;
@@ -10667,7 +11027,7 @@ void SpectrumEditor::mouseDrag (const juce::MouseEvent& e)
     // v0.81: arrastre del nodo HP/LP (horizontal = frecuencia, vertical = Q).
     if (filterDragActive)
     {
-        updateFilterFromDrag (filterDragIsHp, e.getPosition().toFloat());
+        updateFilterFromDrag (filterDragKind, e.getPosition().toFloat());
         return;
     }    if (drawingStroke)
     {
@@ -10855,15 +11215,9 @@ void SpectrumEditor::mouseDoubleClick (const juce::MouseEvent& e)
     // the middle of a drawing; the brush owns the plot until it is switched off.
     if (brushEnabled) return;
 
-    // v0.82: doble clic en el nodo HP/LP abre la edicion escrita (frecuencia + Q).
-    {
-        bool isHpDC = true;
-        if (hitFilterNode (e.getPosition().toFloat(), isHpDC))
-        {
-            editMonitorFilterByTyping (isHpDC);
-            return;
-        }
-    }
+    // v0.83: el doble clic vuelve a ser de las burbujas; la Q ya no se edita
+    // en el nodo (fija en 1.0 real, Ajustes > Monitor) y las frecuencias
+    // escritas viven en el panel Filtros….
 
     // Double-click on an existing label edits its name and frequency span.
     if (const int hit = bubbleAt (e.position); hit >= 0)

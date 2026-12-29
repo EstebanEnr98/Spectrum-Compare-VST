@@ -51,6 +51,9 @@ namespace
         if (id.containsIgnoreCase ("OverlapCoeff"))
             return juce::String (v, 2) + "x";
 
+        if (id.containsIgnoreCase ("monitor") && id.endsWith ("Q")) // v0.83
+            return juce::String (v, 2);
+
         return juce::String (v, 1);
     }
 
@@ -102,6 +105,12 @@ namespace
         { "Monitor", ParamIDs::monitorHpFreq,    "HP frequency"  },
         { "Monitor", ParamIDs::monitorLpEnabled, "LP filter on"  },
         { "Monitor", ParamIDs::monitorLpFreq,    "LP frequency"  },
+        { "Monitor", ParamIDs::monitorBpEnabled, "BP filter on"  }, // v0.83
+        { "Monitor", ParamIDs::monitorBpFreq,    "BP frequency"  }, // v0.83
+        { "Monitor", ParamIDs::monitorHpQ,       "HP Q"          }, // v0.83: Q fija 1.0 real, ajustable aca
+        { "Monitor", ParamIDs::monitorLpQ,       "LP Q"          }, // v0.83
+        { "Monitor", ParamIDs::monitorBpQ,       "BP Q"          }, // v0.83
+        { "Monitor", ParamIDs::monitorSlope,     "Slope"         }, // v0.83
 
         // ---- Phase -------------------------------------------------------
         { "Phase", ParamIDs::phaseScopeDisplayMode,   "Display"     },
@@ -170,6 +179,12 @@ namespace
             { ParamIDs::monitorHpFreq, "Frecuencia del high-pass de monitor (Hz). Los combos rapidos usan valores redondos (20 a 100 Hz)." },
             { ParamIDs::monitorLpEnabled, "Low-pass de MONITOR (solo escucha): recorta agudos al escuchar sin tocar las mediciones ni el analisis." },
             { ParamIDs::monitorLpFreq, "Frecuencia del low-pass de monitor (Hz/kHz). Los combos rapidos usan pasos de 8 a 20 kHz." },
+            { ParamIDs::monitorBpEnabled, "Band-pass de MONITOR (solo escucha): aisla la banda alrededor de su centro sin tocar mediciones ni analisis. Nodo BP arrastrable en el grafico y frecuencias escritas en el panel Filtros…" },
+            { ParamIDs::monitorBpFreq, "Centro del band-pass de monitor (Hz/kHz)." },
+            { ParamIDs::monitorHpQ, "Q del high-pass de monitor. 1.0 = Q REAL maximally plana (Butterworth, sin pico junto al corte); la interna del biquad es la mostrada x 0.7071. Valores mayores agregan resonancia en el corte. Fija por defecto: el nodo del grafico ya no la mueve." },
+            { ParamIDs::monitorLpQ, "Q del low-pass de monitor. 1.0 = Q REAL maximally plana (Butterworth, sin pico); ver HP Q." },
+            { ParamIDs::monitorBpQ, "Q del band-pass de monitor (ancho de banda alrededor del centro). 1.0 = banda ancha suave; valores altos = banda estrecha." },
+            { ParamIDs::monitorSlope, "Pendiente de los filtros de monitor: 12 dB/oct (una seccion; el BP usa dos) o 24 dB/oct (el doble de secciones en cascada)." }, // v0.83
             { ParamIDs::vuTestMode, "Senal de prueba INTERNA solo para el panel VU/RMS (no sale por audio, no entra en LUFS ni en el analisis): tono 1 kHz a -18 dBFS RMS (debe leer 0 VU con la calibracion de fabrica), rafagas de 100 ms o tono de 50 Hz." },
             { ParamIDs::phaseScopeDisplayMode, "Modo de dibujo del phase scope (puntos o lineas), segun las opciones." },
             { ParamIDs::phaseScopeResolution, "Resolucion del phase scope: cuantos puntos dibuja por cuadro." },

@@ -910,7 +910,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
                        public juce::FileDragAndDropTarget
 {
 public:
-    static constexpr const char* kReleaseVersion = "0.82";
+    static constexpr const char* kReleaseVersion = "0.83"; // v0.83
     static constexpr int kAllInstrumentsId = 100;
     static constexpr int kGraphPanelHeight = 190; // v0.81: panel en 3 secciones + ganancias + slots
     // Reffrey reference adaptation: compensate the display slope of the
@@ -1042,12 +1042,14 @@ private:
     void setTonalOnly (bool shouldSolo); // v0.81
     // v0.81: respuesta HP/LP dibujada y arrastrable en el grafico.
     float monitorFilterResponseDb (bool isHighPass, float cutoffFreq, float q, float analysisFreq) const; // v0.82: firma corregida
-    void filterNodeScreenPos (bool isHighPass, float& x, float& y) const;
-    bool hitFilterNode (juce::Point<float> p, bool& isHighPass) const;
-    void updateFilterFromDrag (bool isHighPass, juce::Point<float> p);
+    void filterNodeScreenPos (int kind, float& x, float& y) const; // v0.83: kind 0=HP 1=LP 2=BP
+    bool hitFilterNode (juce::Point<float> p, int& kind) const; // v0.83
+    void updateFilterFromDrag (int kind, juce::Point<float> p); // v0.83: solo frecuencia
     void drawMonitorFilterResponses (juce::Graphics&);
     float bandPassResponseDb (float fc, float q, float analysisFreq) const; // v0.82
-    void editMonitorFilterByTyping (bool isHighPass); // v0.82: doble clic en el nodo
+    int monitorSlopeIndex() const; // v0.83: 0=12 dB/oct, 1=24 dB/oct
+    void showMonitorFilterBox(); // v0.83: panel de frecuencias tipo imagen 2
+    void refreshMonitorFilterButtons(); // v0.83
     void drawSpectrumSections (juce::Graphics&); // v0.81
     void tonalCaptureAndPercentiles();
     void drawTonalBalance (juce::Graphics&);
@@ -1190,7 +1192,7 @@ private:
     // v0.81: arrastre de nodos HP/LP + secciones del panel del Espectro.
     static constexpr float kFilterDrawOffsetDb = -12.0f; // la respuesta se dibuja 12 dB bajo el 0 del eje
     bool filterDragActive = false;
-    bool filterDragIsHp = true;
+    int filterDragKind = 0; // v0.83: 0=HP 1=LP 2=BP (antes bool isHighPass)
     juce::Rectangle<float> spectrumSectionRects[6]; // v0.81: 2 filas x 3 secciones
     void setSoloBand (int index, bool enable);
 
@@ -1453,7 +1455,7 @@ public:
     WheelComboBox refOpacity;
     // v0.78/v0.81: monitor HP/LP (escucha). v0.81: toggles; la frecuencia y
     // la Q se arrastran desde la curva del grafico (sin presets fijos).
-    juce::TextButton hpFilterBtn{ "HP" }, lpFilterBtn{ "LP" };
+    juce::TextButton hpFilterBtn{ "HP" }, bpFilterBtn{ "BP" }, lpFilterBtn{ "LP" }, filterBoxBtn{ scUtf8 ("Filtros\u2026") }; // v0.83: + BP y panel
     juce::Slider menuGainA, menuGainB, menuGainTrack;
     float refOpacityMul = 1.0f;
     PresetComboBox songs;
