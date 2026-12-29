@@ -754,9 +754,26 @@ private:
     }
 
     // v0.51: layout compartido pintura/mouse de los 4 gauges
+    // v0.70: elige fila (1x4) o grilla (2x2) segun el radio resultante,
+    // para que en modulos anchos y bajos no se aplasten los indicadores.
     juce::Rectangle<float> gaugeCell (int k) const
     {
         const auto area = getLocalBounds().withTrimmedTop (40).reduced (14, 8);
+        const float W = (float) area.getWidth(), H = (float) area.getHeight();
+        auto radiusFor = [] (float cw, float ch)
+        {
+            return juce::jmin (ch * 0.74f, juce::jmin (cw * 0.46f, 0.85f * ch - 30.0f));
+        };
+        const float rRow  = radiusFor ((W - 30.0f) / 4.0f, H);
+        const float rGrid = radiusFor ((W - 10.0f) / 2.0f, (H - 10.0f) / 2.0f);
+
+        if (rRow > rGrid)
+        {
+            const float cw = (W - 30.0f) / 4.0f;
+            return juce::Rectangle<float> ((float) area.getX() + (float) k * (cw + 10.0f),
+                                           (float) area.getY(), cw, H);
+        }
+
         const int cw = (area.getWidth() - 10) / 2, ch = (area.getHeight() - 10) / 2;
         const int col = k % 2, row = k / 2;
         return juce::Rectangle<float> ((float) (area.getX() + col * (cw + 10)),
@@ -834,6 +851,10 @@ private:
         // v0.48: la escala llena el gauge (radio limitado por alto, ancho y
         // por el espacio de los numeros superiores) en vez de flotar chica.
         const float R = juce::jmin (h * 0.74f, juce::jmin (r.getWidth() * 0.46f, 0.85f * h - 30.0f));
+        // v0.70: la tipografia escala con R cuando el modulo esta
+        // comprimido (varios modulos a la vez) para que los numeros no
+        // se solapen; a tamano completo (fs=1) no cambia nada.
+        const float fs = juce::jlimit (0.52f, 1.0f, R / 210.0f);
 
         // Arco principal blanco y banda roja gruesa (0 .. +3)
         juce::Path arc;
@@ -902,7 +923,7 @@ private:
 
         // Escala de modulacion % interior: punto junto al arco (debajo de la
         // banda roja) y numero grande debajo del punto, como en VUMT.
-        g.setFont (10.5f);
+        g.setFont (10.5f * fs); // v0.70
         // v0.68: punto cada 10% pero numero solo cada 20% (como VUMT);
         // las posiciones ya logradas de los numeros no cambian.
         for (int pct = 0; pct <= 100; pct += 10)
@@ -914,7 +935,7 @@ private:
             g.setColour (ink); // v0.64: puntos y numeros % blancos, como VUMT
             const float dot = major ? 4.4f : 2.8f;
             g.fillEllipse (px + (R - 16.0f) * s - dot * 0.5f, py - (R - 16.0f) * c - dot * 0.5f, dot, dot);
-            if (major)
+            if (major && fs >= 0.62f) // v0.70: sin numeros % si esta muy comprimido (quedan los puntos)
             {
                 g.setColour (ink);
                 g.drawText (juce::String (pct),
@@ -950,13 +971,14 @@ private:
         g.setColour (ink);
         g.fillPath (needle);
         // Bolita sobre la aguja a la altura del arco (como en VUMT)
-        g.fillEllipse (px + dx * R - 4.4f, py + dy * R - 4.4f, 8.8f, 8.8f);
-        g.fillEllipse (px - 4.5f, py - 4.5f, 9.0f, 9.0f);
+        const float bs = 0.65f + 0.35f * fs; // v0.70: escala de bolita/pivote
+        g.fillEllipse (px + dx * R - 4.4f * bs, py + dy * R - 4.4f * bs, 8.8f * bs, 8.8f * bs);
+        g.fillEllipse (px - 4.5f * bs, py - 4.5f * bs, 9.0f * bs, 9.0f * bs);
         g.setColour (face);
-        g.fillEllipse (px - 2.0f, py - 2.0f, 4.0f, 4.0f);
+        g.fillEllipse (px - 2.0f * bs, py - 2.0f * bs, 4.0f * bs, 4.0f * bs);
 
         // Numeros de escala ARRIBA de todo (las agujas nunca los tapan)
-        g.setFont (juce::Font (15.0f).boldened());
+        g.setFont (juce::Font (juce::jmax (7.5f, 15.0f * fs)).boldened()); // v0.70
         for (float m : marks)
         {
             const float a = angleFor (m);
@@ -970,7 +992,7 @@ private:
 
         // Nombre del canal
         g.setColour (ink);
-        g.setFont (20.0f);
+        g.setFont (20.0f * fs); // v0.70
         g.drawText (name, juce::Rectangle<float> (r.getCentreX() - 40.0f, py - R * 0.40f, 80.0f, 24.0f),
                     juce::Justification::centred, false);
 
@@ -978,7 +1000,7 @@ private:
         if (std::abs (trimDb) > 0.01f)
         {
             g.setColour (holdCol);
-            g.setFont (11.0f);
+            g.setFont (11.0f * fs); // v0.70
             const juce::String tt = (trimDb >= 0.0f ? juce::String ("+") : juce::String ())
                                   + juce::String (trimDb, 1) + " dB";
             g.drawText (tt, juce::Rectangle<float> (r.getCentreX() - 40.0f, py - R * 0.40f + 23.0f, 80.0f, 14.0f),
@@ -997,7 +1019,7 @@ private:
         {
             const juce::String htxt = dispDb <= -99.0f ? juce::String ("-inf") : juce::String (dispDb, 1); // v0.65: -inf en silencio, como VUMT
             g.setColour (dispDb > 0.0f ? red : ink);
-            g.setFont (juce::Font (15.0f).boldened());
+            g.setFont (juce::Font (juce::jmax (10.0f, 15.0f * fs)).boldened()); // v0.70
             g.drawText (htxt, juce::Rectangle<float> (r.getX() + 8.0f, r.getBottom() - 23.0f, 98.0f, 17.0f),
                         juce::Justification::centredLeft, false);
         }
@@ -1005,7 +1027,7 @@ private:
         {
             const juce::String txt = textDb <= -99.0f ? juce::String ("-inf") : juce::String (textDb, 1); // v0.65
             g.setColour (ink);
-            g.setFont (juce::Font (15.0f).boldened());
+            g.setFont (juce::Font (juce::jmax (10.0f, 15.0f * fs)).boldened()); // v0.70
             g.drawText (txt, juce::Rectangle<float> (r.getRight() - 106.0f, r.getBottom() - 23.0f, 98.0f, 17.0f),
                         juce::Justification::centredRight, false);
         }
@@ -1014,12 +1036,15 @@ private:
         // derecha (cuadrado como en VUMT): naranja = peak, rojo = clip
         {
             const juce::Rectangle<float> sq (r.getRight() - 22.0f, r.getY() + 8.0f, 14.0f, 14.0f);
-            g.setColour (clipOn ? juce::Colour (0xffff3131)
+            g.setColour (clipOn ? juce::Colour (0xffff2020) // v0.70: rojo puro, sin borde/sombra
                                 : pkOn ? juce::Colour (0xffffa61e)
                                        : juce::Colour (0xff3a3a3a));
             g.fillEllipse (sq); // v0.69: circular
-            g.setColour (VizUi::dim());
-            g.drawEllipse (sq, 1.0f);
+            if (! clipOn && ! pkOn)
+            {
+                g.setColour (VizUi::dim());
+                g.drawEllipse (sq, 1.0f);
+            }
         }
     }
 
