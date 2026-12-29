@@ -1651,6 +1651,7 @@ public:
     float submenuHeightFor (int modIdx) const;
     float reservedSubmenuHeight() const;
     void layoutSubBarButtons (int modIdx, juce::Rectangle<float> bar);
+    void layoutSpectrumSectionControls(); // v0.84: secciones del Espectro (ambas vistas)
     void syncSubBarLabels();
     bool onlySpectrumModule() const { return modVisible[3] && ! (modVisible[0] || modVisible[1] || modVisible[2] || modVisible[4]); }
     void layoutVizArea();

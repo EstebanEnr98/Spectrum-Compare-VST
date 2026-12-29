@@ -3536,6 +3536,99 @@ void SpectrumEditor::showMonitorFilterBox() // v0.83
         }));
 }
 
+// v0.84: posiciona las secciones del Espectro (cajas + controles) dentro de
+// spectrumBarRect. Antes este codigo vivia solo en la rama de pantalla
+// completa: en vista normal los controles quedaban en posiciones viejas y
+// se montaban sobre la barra inferior.
+void SpectrumEditor::layoutSpectrumSectionControls()
+{
+    if (! (graphMenuExpanded && modVisible[3] && ! spectrumBarRect.isEmpty()))
+        return;
+
+            auto panel = spectrumBarRect.toType<int>(); // v0.80: pegado debajo del grafico
+            auto arrowRow = panel.removeFromTop (18);
+            graphMenuToggle.setBounds (arrowRow.getCentreX() - 11, arrowRow.getY(), 22, 18);
+
+            // v0.81: panel del Espectro reorganizado en secciones simetricas
+            // (estilo Metric AB): dos filas de tres cajas con rotulo.
+            //   ANALISIS | MAPA | ESCUCHA  /  FILTROS | TONAL | M/S RAPIDO
+            const int colGap = 8;
+            const float colW = float (panel.getWidth() - 12 - 2 * colGap) / 3.0f;
+            auto colX = [&] (int c) { return panel.getX() + 6 + int (float (c) * (colW + float (colGap))); };
+            const int secH = 44, secGap = 4;
+            auto secRect = [&] (int row, int col)
+            {
+                juce::Rectangle<int> r;
+                r.setX (colX (col));
+                r.setWidth (int (colW));
+                r.setY (panel.getY() + row * (secH + secGap));
+                r.setHeight (secH);
+                return r;
+            };
+            for (int rI = 0; rI < 2; ++rI)
+                for (int cI = 0; cI < 3; ++cI)
+                    spectrumSectionRects[rI * 3 + cI] = secRect (rI, cI).toFloat();
+            // v0.83: la columna derecha es UNA caja alta "CANAL" (canal+opacidad
+            // arriba, M/S/Stereo abajo); la entrada [5] queda vacia y no se dibuja.
+            spectrumSectionRects[2].setHeight (2.0f * float (secH + secGap) - float (secGap));
+            spectrumSectionRects[5] = {};
+
+            // v0.83 (fix): ajuste responsivo — si el total preferido supera el
+            // ancho de la seccion, los items se achican en proporcion (con
+            // piso) para que NUNCA se derramen sobre la seccion vecina ni
+            // invadan el grafico, a cualquier ancho de ventana.
+            auto placeInSection = [] (juce::Rectangle<int> sec,
+                                      std::initializer_list<std::pair<juce::Component*, int>> items)
+            {
+                const int gap = 6;
+                const int n = int (items.size());
+                std::vector<std::pair<juce::Component*, int>> list (items);
+                const int avail = juce::jmax (48, sec.getWidth() - 8);
+                int total = gap * juce::jmax (0, n - 1);
+                for (auto& it : list)
+                    total += it.second;
+
+                if (total > avail && total > 0)
+                {
+                    const float scale = float (avail) / float (total);
+                    int sum = gap * juce::jmax (0, n - 1);
+                    for (auto& it : list)
+                    {
+                        it.second = juce::jmax (40, int (float (it.second) * scale));
+                        sum += it.second;
+                    }
+                    while (sum > avail)
+                    {
+                        int widest = 0;
+                        for (int i = 1; i < n; ++i)
+                            if (list[size_t (i)].second > list[size_t (widest)].second)
+                                widest = i;
+                        if (list[size_t (widest)].second <= 40)
+                            break;
+                        --list[size_t (widest)].second;
+                        --sum;
+                    }
+                    total = sum;
+                }
+
+                int x = sec.getCentreX() - total / 2;
+                const int y = sec.getY() + 15;
+                for (auto& it : list)
+                {
+                    it.first->setBounds (x, y, it.second, 26);
+                    x += it.second + gap;
+                }
+            };
+
+            placeInSection (secRect (0, 0), { { &plotStyle, 112 }, { &mode, 158 } });
+            placeInSection (secRect (0, 1), { { &bands, 104 }, { &smoothing, 104 }, { &peakHoldButton, 84 } });
+            placeInSection (secRect (0, 2), { { &channel, 168 }, { &refOpacity, 104 } });
+            placeInSection (secRect (1, 0), { { &hpFilterBtn, 52 }, { &bpFilterBtn, 52 }, { &lpFilterBtn, 52 }, { &audioMonoButton, 88 }, { &filterBoxBtn, 76 } }); // v0.83: +BP +panel
+            placeInSection (secRect (1, 1), { { &tonalButton, 62 }, { &tonalOnlyButton, 88 }, { &eqButton, 84 }, { &snapButton, 72 } }); // v0.81: + Solo tonal
+            placeInSection (secRect (1, 2), { { &midQuickButton, 76 }, { &sideQuickButton, 76 }, { &stereoQuickButton, 92 } }); // v0.82: + Stereo
+
+}
+
 void SpectrumEditor::drawSpectrumSections (juce::Graphics& g)
 {
     static const char* labels[6] = { "ANALISIS", "MAPA", "CANAL", "FILTROS", "TONAL", "" }; // v0.83: sin ESCUCHA; derecha unificada en CANAL
@@ -7287,92 +7380,16 @@ void SpectrumEditor::resized()
         ab.setBounds (int (graph.getX() + 7), int (graph.getBottom() - 38), 88, 30);
         overlayButton.setBounds (int (graph.getX() + 101), int (graph.getBottom() - 36), 26, 26);
         deltaButton.setBounds (int (graph.getX() + 133), int (graph.getBottom() - 36), 26, 26);
+
+        layoutSpectrumSectionControls(); // v0.84: secciones tambien en vista normal
  
         if (graphMenuExpanded && modVisible[3] && ! spectrumBarRect.isEmpty())
         {
-            auto panel = spectrumBarRect.toType<int>(); // v0.80: pegado debajo del grafico
-            auto arrowRow = panel.removeFromTop (18);
-            graphMenuToggle.setBounds (arrowRow.getCentreX() - 11, arrowRow.getY(), 22, 18);
+            layoutSpectrumSectionControls();
 
-            // v0.81: panel del Espectro reorganizado en secciones simetricas
-            // (estilo Metric AB): dos filas de tres cajas con rotulo.
-            //   ANALISIS | MAPA | ESCUCHA  /  FILTROS | TONAL | M/S RAPIDO
-            const int colGap = 8;
-            const float colW = float (panel.getWidth() - 12 - 2 * colGap) / 3.0f;
-            auto colX = [&] (int c) { return panel.getX() + 6 + int (float (c) * (colW + float (colGap))); };
-            const int secH = 44, secGap = 4;
-            auto secRect = [&] (int row, int col)
-            {
-                juce::Rectangle<int> r;
-                r.setX (colX (col));
-                r.setWidth (int (colW));
-                r.setY (panel.getY() + row * (secH + secGap));
-                r.setHeight (secH);
-                return r;
-            };
-            for (int rI = 0; rI < 2; ++rI)
-                for (int cI = 0; cI < 3; ++cI)
-                    spectrumSectionRects[rI * 3 + cI] = secRect (rI, cI).toFloat();
-            // v0.83: la columna derecha es UNA caja alta "CANAL" (canal+opacidad
-            // arriba, M/S/Stereo abajo); la entrada [5] queda vacia y no se dibuja.
-            spectrumSectionRects[2].setHeight (2.0f * float (secH + secGap) - float (secGap));
-            spectrumSectionRects[5] = {};
-
-            // v0.83 (fix): ajuste responsivo — si el total preferido supera el
-            // ancho de la seccion, los items se achican en proporcion (con
-            // piso) para que NUNCA se derramen sobre la seccion vecina ni
-            // invadan el grafico, a cualquier ancho de ventana.
-            auto placeInSection = [] (juce::Rectangle<int> sec,
-                                      std::initializer_list<std::pair<juce::Component*, int>> items)
-            {
-                const int gap = 6;
-                const int n = int (items.size());
-                std::vector<std::pair<juce::Component*, int>> list (items);
-                const int avail = juce::jmax (48, sec.getWidth() - 8);
-                int total = gap * juce::jmax (0, n - 1);
-                for (auto& it : list)
-                    total += it.second;
-
-                if (total > avail && total > 0)
-                {
-                    const float scale = float (avail) / float (total);
-                    int sum = gap * juce::jmax (0, n - 1);
-                    for (auto& it : list)
-                    {
-                        it.second = juce::jmax (40, int (float (it.second) * scale));
-                        sum += it.second;
-                    }
-                    while (sum > avail)
-                    {
-                        int widest = 0;
-                        for (int i = 1; i < n; ++i)
-                            if (list[size_t (i)].second > list[size_t (widest)].second)
-                                widest = i;
-                        if (list[size_t (widest)].second <= 40)
-                            break;
-                        --list[size_t (widest)].second;
-                        --sum;
-                    }
-                    total = sum;
-                }
-
-                int x = sec.getCentreX() - total / 2;
-                const int y = sec.getY() + 15;
-                for (auto& it : list)
-                {
-                    it.first->setBounds (x, y, it.second, 26);
-                    x += it.second + gap;
-                }
-            };
-
-            placeInSection (secRect (0, 0), { { &plotStyle, 112 }, { &mode, 158 } });
-            placeInSection (secRect (0, 1), { { &bands, 104 }, { &smoothing, 104 }, { &peakHoldButton, 84 } });
-            placeInSection (secRect (0, 2), { { &channel, 168 }, { &refOpacity, 104 } });
-            placeInSection (secRect (1, 0), { { &hpFilterBtn, 52 }, { &bpFilterBtn, 52 }, { &lpFilterBtn, 52 }, { &audioMonoButton, 88 }, { &filterBoxBtn, 76 } }); // v0.83: +BP +panel
-            placeInSection (secRect (1, 1), { { &tonalButton, 62 }, { &tonalOnlyButton, 88 }, { &eqButton, 84 }, { &snapButton, 72 } }); // v0.81: + Solo tonal
-            placeInSection (secRect (1, 2), { { &midQuickButton, 76 }, { &sideQuickButton, 76 }, { &stereoQuickButton, 92 } }); // v0.82: + Stereo
-
-            panel.removeFromTop (2 * secH + secGap + 2);
+            auto panel = spectrumBarRect.toType<int>();
+            panel.removeFromTop (18);
+            panel.removeFromTop (2 * 44 + 4 + 2); // secciones (44+4)*2 + 2
 
             // v0.39: las tres ganancias del panel de referencia, en el menu.
             auto gainRow = panel.removeFromTop (34);
