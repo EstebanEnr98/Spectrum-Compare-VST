@@ -872,14 +872,14 @@ private:
     // los diales pierden legibilidad, asi que se dibuja solo el numero.
     bool isMinimized() const
     {
-        return getHeight() < 320.0f || gaugeCell (0).getWidth() < 160.0f;
+        return getHeight() < 200.0f || gaugeCell (0).getWidth() < 160.0f; // v0.84: el dial completo se mantiene hasta 200 px
     }
 
     // v0.84: muy minimizado: version D (mini dial sin numeros, aguja corta
     // sin cola bajo el pivote y valor digital protagonista).
     bool isVeryMinimized() const
     {
-        return getHeight() < 200.0f;
+        return getHeight() < 120.0f; // v0.84: D solo en el minimo extremo
     }
 
     // v0.84: modo minimizado: chips de modo arriba y, en el cuerpo, la
@@ -915,10 +915,11 @@ private:
                     juce::Justification::centredLeft, false);
 
         const float colW = areaW / 4.0f;
-        const float valFs = juce::jlimit (20.0f, 44.0f, areaH * 0.40f);
         const float letFs = juce::jlimit (12.0f, 15.0f, areaH * 0.12f);
+        const float letBlock = letFs * 1.45f; // franja propia de la letra (sin pisar el valor)
+        const float valFs = juce::jlimit (15.0f, 44.0f, (areaH - letBlock - 6.0f) * 0.52f);
+        const float valTop = bodyY + letBlock;
         const char* names[4] = { "L", "R", "M", "S" };
-        const float cy = bodyY + areaH * 0.5f;
 
         for (int k = 0; k < 4; ++k)
         {
@@ -935,21 +936,21 @@ private:
 
             g.setColour (VizUi::dim());
             g.setFont (juce::Font (letFs).boldened());
-            g.drawText (names[k], juce::Rectangle<float> (cx - colW * 0.5f, bodyY + 2.0f, colW, letFs + 2.0f),
+            g.drawText (names[k], juce::Rectangle<float> (cx - colW * 0.5f, bodyY, colW, letBlock),
                         juce::Justification::centred, false);
 
             g.setColour (value >= 0.0f ? juce::Colour (0xffe0342b) : VizUi::text());
             g.setFont (juce::Font (valFs).boldened());
             g.drawText (juce::String (value, 1),
-                        juce::Rectangle<float> (cx - colW * 0.5f, cy - valFs * 0.62f, colW, valFs * 1.24f),
+                        juce::Rectangle<float> (cx - colW * 0.5f, valTop, colW, valFs * 1.3f),
                         juce::Justification::centred, false);
 
-            if (hv > -99.0f && areaH > 110.0f)
+            if (hv > -99.0f && valTop + valFs * 1.3f + 15.0f <= bodyY + areaH)
             {
                 g.setColour (juce::Colour (0xffffa61e));
                 g.setFont (12.0f);
                 g.drawText (juce::String (hv, 1),
-                            juce::Rectangle<float> (cx - colW * 0.5f, cy + valFs * 0.72f, colW, 14.0f),
+                            juce::Rectangle<float> (cx - colW * 0.5f, valTop + valFs * 1.3f + 1.0f, colW, 13.0f),
                             juce::Justification::centred, false);
             }
         }
@@ -1009,9 +1010,43 @@ private:
 
         if (RD < 40.0f)
         {
-            const float valFs = juce::jlimit (15.0f, 30.0f, areaH * 0.45f);
+            // v0.84: franjas disjuntas letra -> valor -> hold (nada se pisa);
+            // en alturas infimas (< 56 px de cuerpo), una sola fila:
+            // letra a la izquierda y valor a su derecha.
+            if (areaH < 56.0f)
+            {
+                const float rowValFs = juce::jlimit (14.0f, 26.0f, areaH * 0.55f);
+                const float rowLetFs = juce::jlimit (11.0f, 14.0f, areaH * 0.30f);
+
+                for (int k = 0; k < 4; ++k)
+                {
+                    const float cx = areaX + colW * (float (k) + 0.5f);
+                    const float value = valueFor (k);
+
+                    if (k > 0)
+                    {
+                        g.setColour (juce::Colour (0xff2c2c2c));
+                        g.drawVerticalLine (int (areaX + colW * float (k)), bodyY + 4.0f, bodyY + areaH - 4.0f);
+                    }
+
+                    g.setColour (VizUi::dim());
+                    g.setFont (juce::Font (rowLetFs).boldened());
+                    g.drawText (names[k], juce::Rectangle<float> (cx - colW * 0.5f + 6.0f, bodyY, 22.0f, areaH),
+                                juce::Justification::centredLeft, false);
+
+                    g.setColour (value >= 0.0f ? red : VizUi::text());
+                    g.setFont (juce::Font (rowValFs).boldened());
+                    g.drawText (juce::String (value, 1),
+                                juce::Rectangle<float> (cx - 12.0f, bodyY, colW - 24.0f, areaH),
+                                juce::Justification::centred, false);
+                }
+                return;
+            }
+
             const float letFs = juce::jlimit (11.0f, 14.0f, areaH * 0.18f);
-            const float cy = bodyY + areaH * 0.5f;
+            const float letBlock = letFs * 1.45f;
+            const float valFs = juce::jlimit (15.0f, 30.0f, (areaH - letBlock - 6.0f) * 0.52f);
+            const float valTop = bodyY + letBlock;
 
             for (int k = 0; k < 4; ++k)
             {
@@ -1027,21 +1062,21 @@ private:
 
                 g.setColour (VizUi::dim());
                 g.setFont (juce::Font (letFs).boldened());
-                g.drawText (names[k], juce::Rectangle<float> (cx - colW * 0.5f, bodyY + 2.0f, colW, letFs + 4.0f),
+                g.drawText (names[k], juce::Rectangle<float> (cx - colW * 0.5f, bodyY, colW, letBlock),
                             juce::Justification::centred, false);
 
                 g.setColour (value >= 0.0f ? red : VizUi::text());
                 g.setFont (juce::Font (valFs).boldened());
                 g.drawText (juce::String (value, 1),
-                            juce::Rectangle<float> (cx - colW * 0.5f, cy - valFs * 0.65f, colW, valFs * 1.3f),
+                            juce::Rectangle<float> (cx - colW * 0.5f, valTop, colW, valFs * 1.3f),
                             juce::Justification::centred, false);
 
-                if (hv > -99.0f && areaH > 66.0f)
+                if (hv > -99.0f && valTop + valFs * 1.3f + 14.0f <= bodyY + areaH)
                 {
                     g.setColour (juce::Colour (0xffffa61e));
                     g.setFont (11.0f);
                     g.drawText (juce::String (hv, 1),
-                                juce::Rectangle<float> (cx - colW * 0.5f, cy + valFs * 0.78f, colW, 13.0f),
+                                juce::Rectangle<float> (cx - colW * 0.5f, valTop + valFs * 1.3f + 1.0f, colW, 13.0f),
                                 juce::Justification::centred, false);
                 }
             }
