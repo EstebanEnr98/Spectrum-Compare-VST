@@ -886,9 +886,9 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
                        public juce::FileDragAndDropTarget
 {
 public:
-    static constexpr const char* kReleaseVersion = "0.78";
+    static constexpr const char* kReleaseVersion = "0.79";
     static constexpr int kAllInstrumentsId = 100;
-    static constexpr int kGraphPanelHeight = 212; // v0.78: + fila Mono/HP/LP/Tonal
+    static constexpr int kGraphPanelHeight = 242; // v0.79: + fila EQ/Snap/M/S
     // Reffrey reference adaptation: compensate the display slope of the
     // source analyzer (SPAN-like, 4.5 dB/oct by default) when projecting its
     // transcribed marks onto Ultimate Reference's RTA scale. This is a display
@@ -1020,6 +1020,14 @@ private:
     void syncMonitorFilterCombos();
     void tonalCaptureAndPercentiles();
     void drawTonalBalance (juce::Graphics&);
+    // v0.79: EQ sugerida por octavas, snapshot de curvas, M/S rapido.
+    void setEqSuggestEnabled (bool shouldShow);
+    void computeEqSuggest();
+    void drawEqSuggest (juce::Graphics&);
+    void captureSnapshot();
+    void setSnapEnabled (bool shouldShow);
+    void drawSnapshots (juce::Graphics&);
+    void copyEqSuggestToClipboard();
     void copyScopeView();
     bool deltaCurveEnabled = false;
     bool referenceAverageEnabled = false;
@@ -1051,6 +1059,20 @@ private:
     juce::int64 qcLastMs = 0;
     float qcClockSec = 0.0f;
     int lastTargetPreset = -1; // v0.78: ultimo preset LUFS aplicado
+    // v0.79: EQ sugerida por octavas (delta nivelado ref-mix) y snapshot.
+    static constexpr float eqCentres[10] = { 31.5f, 63.0f, 125.0f, 250.0f, 500.0f,
+                                             1000.0f, 2000.0f, 4000.0f, 8000.0f, 16000.0f };
+    bool eqSuggestEnabled = false;
+    bool eqValid = false;
+    bool eqBandValid[10] = {};
+    float eqDb[10] = {};
+    juce::int64 eqLastMs = 0;
+    bool snapEnabled = false;
+    bool snapValid = false;
+    bool snapHaveRef = false;
+    int snapBandCount = 0;
+    std::array<float, 512> snapMix{}, snapRef{};
+    juce::int64 snapTimeMs = 0;
     void setSoloBand (int index, bool enable);
 
     // Plot presentation: TDR Prism-style styles (bars / line / fill / half
@@ -1312,7 +1334,9 @@ public:
                      graphMenuToggle{juce::String::fromUTF8("\xE2\x96\xB2")},
                      peakHoldButton{"Hold"},
                      stereoButton{scUtf8 ("Estéreo")}, monoButton{"Mono"}, sideButton{"Side"},
-                     audioMonoButton{scUtf8 ("Mono (audio)")}, tonalButton{"Tonal"}; // v0.78
+                     audioMonoButton{scUtf8 ("Mono (audio)")}, tonalButton{"Tonal"},
+                     eqButton{scUtf8 ("EQ sug.")}, snapButton{"Snap"},
+                     midQuickButton{"M (Mid)"}, sideQuickButton{"S (Side)"}; // v0.78/v0.79
     SaveIconButton saveButton;
     ABButton ab;
     GraphViewButton graphOnly;

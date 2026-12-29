@@ -254,7 +254,11 @@ namespace
             { "qcPdf", "Genera el informe QC/delivery como PDF de dos paginas (resumen + timeline)." },
             { "abx", "Ensayo ABX ciego: iguala la referencia con la mezcla en loudness, pone X (=A o B) al azar y registra aciertos." },
             { "tonal", "Mapa tonal estilo Tonal Balance Control sobre el grafico: contornos p10-p90 de mezcla (ambar) y referencia (azul) de los ultimos 5 minutos." },
-            { "lufsReset", "Reinicia la medicion LUFS completa (integrado, maximos, LRA, por canal, TP y detectores QC)." }
+            { "lufsReset", "Reinicia la medicion LUFS completa (integrado, maximos, LRA, por canal, TP y detectores QC)." },
+            { "eqSuggest", "Muestra barras de EQ sugerida por octavas (31 Hz a 16 kHz) abajo del grafico: ganancia que igualaria el tono de la mezcla a la referencia, nivelada en banda ancha. Verde: subir esa zona; naranja: bajarla. Valores en dB, sin tilt." },
+            { "snapShow", "Superpone el snapshot de curvas capturado (mix en guiones claros, referencia en puntos celestes) sobre el analisis en vivo." },
+            { "snapCapture", "Congela las curvas RTA actuales de mezcla y referencia como snapshot para comparar despues contra otra parte de la cancion." },
+            { "eqCopy", "Copia al portapapeles la curva de EQ sugerida por octavas con sus valores en dB." }
         };
 
         for (const auto& entry : entries)
@@ -499,6 +503,10 @@ void MeteringSettingsPanel::build()
         addActionRow ("ABX ciego (nuevo ensayo)", "abx", gGen);
         addActionRow ("Reiniciar medici\u00f3n LUFS", "lufsReset", gGen);
         addToggleRow ("Mapa tonal (Tonal Balance)", "tonal", gGen);
+        addToggleRow ("EQ sugerida por octavas", "eqSuggest", gGen); // v0.79
+        addToggleRow ("Mostrar snapshot de curvas", "snapShow", gGen); // v0.79
+        addActionRow ("Capturar snapshot de curvas", "snapCapture", gGen); // v0.79
+        addActionRow ("Copiar curva EQ sugerida", "eqCopy", gGen); // v0.79
     }
 
     if (! groupNames.isEmpty())

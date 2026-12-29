@@ -435,6 +435,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         if (k == "deltaAvg")   return referenceAverageEnabled;
         if (k == "lufs")       return lufsHistoryEnabled;
         if (k == "tonal")      return tonalEnabled;
+        if (k == "eqSuggest")  return eqSuggestEnabled;
+        if (k == "snapShow")   return snapEnabled;
         if (k == "refNormLufs") return int (processor.getUiSetting ("refNormLufs", 1)) != 0;
         return false;
     };
@@ -445,6 +447,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         else if (k == "lufs")       setLufsHistoryEnabled (v);
         else if (k == "refNormLufs") { processor.setUiSetting ("refNormLufs", v); repaint(); }
         else if (k == "tonal")       setTonalEnabled (v);
+        else if (k == "eqSuggest")  setEqSuggestEnabled (v);
+        else if (k == "snapShow")   setSnapEnabled (v);
     };
     settingsPanel.onCustomAction = [this] (const juce::String& k)
     {
@@ -458,6 +462,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         else if (k == "qcPdf")        exportQcPdf();
         else if (k == "abx")          startAbxTrial();
         else if (k == "lufsReset")    { processor.resetLoudnessMeasurement(); status.setText ("Medicion LUFS reiniciada", juce::dontSendNotification); }
+        else if (k == "snapCapture")  captureSnapshot();
+        else if (k == "eqCopy")       copyEqSuggestToClipboard();
     };
     settingsPanel.customComboState = [this] (const juce::String& key) -> int
     {
@@ -521,7 +527,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                                &presetPrev, &presetNext, &presetActions, &saveButton, &favoriteButton,
                                &undoButton, &redoButton, &editButton, &graphMenuToggle,
                                &peakHoldButton,
-                               &stereoButton, &monoButton, &sideButton, &audioMonoButton, &tonalButton, &freezeButton, &overlayButton, &deltaButton,
+                               &stereoButton, &monoButton, &sideButton, &audioMonoButton, &tonalButton,
+                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &freezeButton, &overlayButton, &deltaButton,
                                &refEditor};
     for (auto* b : buttons)
     {
@@ -745,6 +752,36 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     tonalButton.setToggleState (tonalEnabled, juce::dontSendNotification);
     tonalButton.setTooltip (scUtf8 ("Mapa Tonal Balance: contornos p10-p90 de mezcla y referencia (ultimos 5 min), nivelados en banda ancha"));
     tonalButton.onClick = [this] { setTonalEnabled (tonalButton.getToggleState()); };
+    // v0.79: EQ sugerida por octavas + snapshot de curvas + M/S rapido.
+    eqSuggestEnabled = bool (processor.getUiSetting ("eqSuggest", false));
+    eqButton.setClickingTogglesState (true);
+    eqButton.setToggleState (eqSuggestEnabled, juce::dontSendNotification);
+    eqButton.setTooltip (scUtf8 ("Curva de EQ sugerida por octavas: ganancia para igualar el tono de la mezcla a la referencia (nivelada en banda ancha)"));
+    eqButton.onClick = [this] { setEqSuggestEnabled (eqButton.getToggleState()); };
+
+    snapEnabled = bool (processor.getUiSetting ("snapShow", false));
+    snapButton.setClickingTogglesState (true);
+    snapButton.setToggleState (snapEnabled, juce::dontSendNotification);
+    snapButton.setTooltip (scUtf8 ("Capturar snapshot de las curvas actuales (mix punteada / ref punteada) para comparar despues"));
+    snapButton.onClick = [this]
+    {
+        if (snapButton.getToggleState())
+            captureSnapshot();
+        else
+            setSnapEnabled (false);
+    };
+
+    // M/S rapido del panel del grafo: reutiliza el canal de analisis
+    // (1 = Mid (L+R)/2, 5 = Side (L-R)/2) para mezcla y referencia.
+    midQuickButton.setClickingTogglesState (true);
+    midQuickButton.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
+    midQuickButton.setTooltip (scUtf8 ("Analizar el canal Mid (L+R)/2 de mezcla y referencia"));
+    midQuickButton.onClick = [this] { channel.setSelectedId (1, juce::sendNotificationSync); };
+    sideQuickButton.setClickingTogglesState (true);
+    sideQuickButton.setToggleState (channel.getSelectedId() == 5, juce::dontSendNotification);
+    sideQuickButton.setTooltip (scUtf8 ("Analizar el canal Side (L-R)/2 de mezcla y referencia"));
+    sideQuickButton.onClick = [this] { channel.setSelectedId (5, juce::sendNotificationSync); };
+
     lastTargetPreset = processor.uiChoice (ParamIDs::loudnessTargetPreset);
 
     // v0.39: transparencia de la referencia en el analizador (10-100 %).
@@ -2313,6 +2350,13 @@ void SpectrumEditor::showSettingsMenu()
     menu.addItem (15011, scUtf8 ("Mapa tonal (Tonal Balance)"), true, tonalEnabled);
     menu.addItem (15014, scUtf8 ("ABX ciego (nuevo ensayo)"));
     menu.addItem (15015, scUtf8 ("Reiniciar medición LUFS"));
+    // v0.79: EQ sugerida / snapshot / M-S rapido
+    menu.addItem (15016, scUtf8 ("EQ sugerida por octavas"), true, eqSuggestEnabled);
+    menu.addItem (15017, scUtf8 ("Capturar snapshot de curvas"));
+    menu.addItem (15018, scUtf8 ("Mostrar snapshot"), true, snapEnabled);
+    menu.addItem (15019, scUtf8 ("Copiar curva EQ sugerida"));
+    menu.addItem (15020, scUtf8 ("Canal Mid (L+R)/2"), true, channel.getSelectedId() == 1);
+    menu.addItem (15021, scUtf8 ("Canal Side (L-R)/2"), true, channel.getSelectedId() == 5);
     menu.addItem (15012, scUtf8 ("Informe QC (HTML)..."));
     menu.addItem (15013, scUtf8 ("Informe QC (PDF)..."));
 
@@ -2428,6 +2472,36 @@ void SpectrumEditor::showSettingsMenu()
             safe->status.setText (scUtf8 ("Medición LUFS reiniciada"), juce::dontSendNotification);
             return;
         }
+        if (choice == 15016)
+        {
+            safe->setEqSuggestEnabled (! safe->eqSuggestEnabled);
+            return;
+        }
+        if (choice == 15017)
+        {
+            safe->captureSnapshot();
+            return;
+        }
+        if (choice == 15018)
+        {
+            safe->setSnapEnabled (! safe->snapEnabled);
+            return;
+        }
+        if (choice == 15019)
+        {
+            safe->copyEqSuggestToClipboard();
+            return;
+        }
+        if (choice == 15020)
+        {
+            safe->channel.setSelectedId (1, juce::sendNotificationSync);
+            return;
+        }
+        if (choice == 15021)
+        {
+            safe->channel.setSelectedId (5, juce::sendNotificationSync);
+            return;
+        }
 
         if (choice == 15001)
         {
@@ -2500,6 +2574,10 @@ void SpectrumEditor::updateVisibility()
     hpFilter.setVisible (!graphView || showGraphPanel);
     lpFilter.setVisible (!graphView || showGraphPanel);
     tonalButton.setVisible (!graphView || showGraphPanel);
+    eqButton.setVisible (!graphView || showGraphPanel);       // v0.79
+    snapButton.setVisible (!graphView || showGraphPanel);     // v0.79
+    midQuickButton.setVisible (graphView && showGraphPanel);  // v0.79 (vista normal: botones M/S existentes)
+    sideQuickButton.setVisible (graphView && showGraphPanel); // v0.79
     for (auto* s : { &menuGainA, &menuGainB, &menuGainTrack })
         s->setVisible (showGraphPanel);
 
@@ -3960,6 +4038,298 @@ void SpectrumEditor::showAbxResult (bool correct)
     }), true);
 }
 
+// v0.79: EQ sugerida por octavas. Ganancia (dB) que habria que aplicar a la
+// mezcla para igualar el tono de la referencia, nivelada en banda ancha
+// (100 Hz - 10 kHz) para comparar TONO y no nivel. Se calcula cada 0.5 s
+// desde las bandas RTA vivas; sesgo de tilt no incluido.
+void SpectrumEditor::setEqSuggestEnabled (bool shouldShow)
+{
+    eqSuggestEnabled = shouldShow;
+    processor.setUiSetting ("eqSuggest", shouldShow);
+    eqButton.setToggleState (shouldShow, juce::dontSendNotification);
+    if (shouldShow)
+    {
+        eqLastMs = 0;
+        computeEqSuggest();
+    }
+    settingsPanel.refreshCustom();
+    repaint();
+}
+
+void SpectrumEditor::computeEqSuggest()
+{
+    const juce::int64 nowMs = juce::Time::getMillisecondCounter();
+    if (nowMs - eqLastMs < 500)
+        return;
+    eqLastMs = nowMs;
+    eqValid = false;
+    for (int k = 0; k < 10; ++k)
+    {
+        eqBandValid[k] = false;
+        eqDb[k] = 0.0f;
+    }
+
+    if (! shouldUseRta() || ! processor.hasLoadedReference())
+        return;
+    const auto& centres = rtaLive.getBandCentersHz();
+    const int n = std::min ({ 512, int (centres.size()), int (bandSmoothed.size()),
+                              int (referenceBandSmoothed.size()) });
+    if (n < 8)
+        return;
+
+    const float sqrt2 = 1.41421356f;
+    auto deltaForRange = [&] (float lo, float hi, bool& ok) -> float
+    {
+        double mixPow = 0.0, refPow = 0.0;
+        int cnt = 0;
+        for (int i = 0; i < n; ++i)
+        {
+            const float f = centres[size_t (i)];
+            if (f < lo || f >= hi)
+                continue;
+            const float mv = bandSmoothed[size_t (i)];
+            const float rv = referenceBandSmoothed[size_t (i)];
+            if (mv <= -100.0f || rv <= -100.0f)
+                continue;
+            mixPow += std::pow (10.0, double (mv) / 10.0);
+            refPow += std::pow (10.0, double (rv) / 10.0);
+            ++cnt;
+        }
+        ok = cnt >= 2 && mixPow > 0.0 && refPow > 0.0;
+        return ok ? float (10.0 * std::log10 (refPow / mixPow)) : 0.0f;
+    };
+
+    bool bbOk = false;
+    const float broadband = deltaForRange (100.0f, 10000.0f, bbOk);
+    if (! bbOk)
+        return;
+
+    float raw[10] = {};
+    int validCount = 0;
+    for (int k = 0; k < 10; ++k)
+    {
+        bool ok = false;
+        const float d = deltaForRange (eqCentres[k] / sqrt2, eqCentres[k] * sqrt2, ok);
+        eqBandValid[k] = ok;
+        raw[k] = ok ? juce::jlimit (-18.0f, 18.0f, d - broadband) : 0.0f;
+        if (ok)
+            ++validCount;
+    }
+    if (validCount < 3)
+        return;
+
+    // Suavizado 3 puntos (bordes con el vecino valido mas cercano).
+    for (int k = 0; k < 10; ++k)
+    {
+        if (! eqBandValid[k])
+            continue;
+        float sum = raw[k] * 2.0f;
+        float wsum = 2.0f;
+        if (k > 0 && eqBandValid[k - 1]) { sum += raw[k - 1]; wsum += 1.0f; }
+        if (k < 9 && eqBandValid[k + 1]) { sum += raw[k + 1]; wsum += 1.0f; }
+        eqDb[k] = juce::jlimit (-12.0f, 12.0f, sum / wsum);
+    }
+    eqValid = true;
+}
+
+void SpectrumEditor::copyEqSuggestToClipboard()
+{
+    if (! eqValid)
+    {
+        eqLastMs = 0;
+        computeEqSuggest();
+    }
+    if (! eqValid)
+    {
+        status.setText (scUtf8 ("EQ sugerida: sin datos (carga una referencia y reproduce audio con el RTA activo)"),
+                        juce::dontSendNotification);
+        return;
+    }
+    static const char* labels[] = { "31 Hz", "63 Hz", "125 Hz", "250 Hz", "500 Hz",
+                                    "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz" };
+    juce::String text;
+    text << scUtf8 ("EQ sugerida (dB, nivelada en banda ancha):\n");
+    bool first = true;
+    for (int k = 0; k < 10; ++k)
+    {
+        if (! eqBandValid[k])
+            continue;
+        if (! first)
+            text << " · ";
+        first = false;
+        text << labels[k] << " " << (eqDb[k] >= 0.0f ? "+" : "") << juce::String (eqDb[k], 1);
+    }
+    text << "\n";
+    juce::SystemClipboard::copyTextToClipboard (text);
+    status.setText (scUtf8 ("Curva EQ sugerida copiada al portapapeles"), juce::dontSendNotification);
+}
+
+void SpectrumEditor::drawEqSuggest (juce::Graphics& g)
+{
+    if (! eqSuggestEnabled || ! eqValid)
+        return;
+    float viewLo = 0.0f, viewHi = 0.0f;
+    viewRangeHz (viewLo, viewHi);
+
+    const float zeroY = graph.getBottom() - 24.0f;
+    if (zeroY < graph.getY() + 60.0f)
+        return;
+    const float pxPerDb = 1.5f;
+    const float sqrt2 = 1.41421356f;
+    // En graphView los botones A/B ocupan la esquina inferior izquierda.
+    const float leftLimit = graphView ? graph.getX() + 168.0f : graph.getX() + 8.0f;
+
+    g.saveState();
+    g.reduceClipRegion (graph.toNearestInt());
+    g.setColour (juce::Colour (0xaa14161a));
+    g.fillRect (graph.getX(), zeroY - 27.0f, graph.getWidth(), 54.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.45f));
+    g.drawHorizontalLine (int (zeroY), graph.getX(), graph.getRight());
+
+    g.setFont (9.5f);
+    g.setColour (juce::Colour (0xff9adcff));
+    g.drawText (scUtf8 ("EQ sug. (dB)"), juce::Rectangle<float> (leftLimit, zeroY - 26.0f, 110.0f, 12.0f),
+                juce::Justification::centredLeft, false);
+
+    for (int k = 0; k < 10; ++k)
+    {
+        if (! eqBandValid[k])
+            continue;
+        const float c = eqCentres[k];
+        if (c < viewLo || c > viewHi)
+            continue;
+        const float x = xForHz (c);
+        if (x < leftLimit || x > graph.getRight() - 8.0f)
+            continue;
+        const float lo = c / sqrt2;
+        const float hi = juce::jmin (viewHi, c * sqrt2);
+        float w = (xForHz (hi) - xForHz (lo)) * 0.55f;
+        w = juce::jlimit (12.0f, 64.0f, w);
+        const float db = eqDb[k];
+        const float h = std::abs (db) * pxPerDb;
+        const float y0 = juce::jmin (zeroY, zeroY - db * pxPerDb);
+        g.setColour ((db >= 0.0f ? juce::Colour (0xff35c4b5) : juce::Colour (0xffe8833a)).withAlpha (0.85f));
+        g.fillRect (x - w * 0.5f, y0, w, juce::jmax (1.5f, h));
+        g.setColour (juce::Colour (0xffececec));
+        const juce::String label = (db >= 0.0f ? "+" : "") + juce::String (db, 1);
+        const float ly = db >= 0.0f ? y0 - 12.0f : zeroY + 2.0f;
+        g.drawText (label, juce::Rectangle<float> (x - 20.0f, ly, 40.0f, 11.0f),
+                    juce::Justification::centred, false);
+    }
+    g.restoreState();
+}
+
+// v0.79: snapshot de curvas. Copia las bandas RTA actuales (mix y ref) para
+// superponerlas despues como guia punteada, con la misma inclinacion (tilt)
+// que las curvas vivas del momento de la captura... se redibuja con el tilt
+// actual, igual que el resto de las curvas.
+void SpectrumEditor::captureSnapshot()
+{
+    const auto& centres = rtaLive.getBandCentersHz();
+    const int n = std::min ({ 512, int (centres.size()), int (bandSmoothed.size()),
+                              int (referenceBandSmoothed.size()) });
+    if (! shouldUseRta() || n < 4)
+    {
+        status.setText (scUtf8 ("Snapshot: sin datos de RTA (reproduce audio primero)"),
+                        juce::dontSendNotification);
+        snapButton.setToggleState (false, juce::dontSendNotification);
+        return;
+    }
+    snapMix.fill (-200.0f);
+    snapRef.fill (-200.0f);
+    snapHaveRef = false;
+    for (int i = 0; i < n; ++i)
+    {
+        snapMix[size_t (i)] = bandSmoothed[size_t (i)];
+        snapRef[size_t (i)] = referenceBandSmoothed[size_t (i)];
+        if (snapRef[size_t (i)] > -150.0f)
+            snapHaveRef = true;
+    }
+    snapBandCount = n;
+    snapValid = true;
+    snapTimeMs = juce::Time::getCurrentTime().toMilliseconds();
+    setSnapEnabled (true);
+    status.setText (juce::String ("Snapshot capturado ") + juce::Time (snapTimeMs).formatted ("%H:%M:%S"),
+                    juce::dontSendNotification);
+}
+
+void SpectrumEditor::setSnapEnabled (bool shouldShow)
+{
+    snapEnabled = shouldShow;
+    processor.setUiSetting ("snapShow", shouldShow);
+    snapButton.setToggleState (shouldShow, juce::dontSendNotification);
+    settingsPanel.refreshCustom();
+    repaint();
+}
+
+void SpectrumEditor::drawSnapshots (juce::Graphics& g)
+{
+    if (! snapEnabled || ! snapValid)
+        return;
+    const auto& centres = rtaLive.getBandCentersHz();
+    if (centres.empty())
+        return;
+    float viewLo = 0.0f, viewHi = 0.0f;
+    viewRangeHz (viewLo, viewHi);
+    const int n = std::min ({ 512, snapBandCount, int (centres.size()) });
+    if (n < 4)
+        return;
+
+    const float tiltDbPerOct = tiltSlope(); // igual que en paint()
+    auto makePath = [&] (const std::array<float, 512>& arr)
+    {
+        juce::Path path;
+        bool started = false;
+        for (int i = 0; i < n; ++i)
+        {
+            const float v0 = arr[size_t (i)];
+            if (v0 <= -150.0f || ! std::isfinite (v0))
+                continue;
+            const float f = centres[size_t (i)];
+            if (f < viewLo || f > viewHi)
+                continue;
+            const float v = v0 + tiltDbPerOct * std::log2 (f / 1000.0f);
+            const float x = xForHz (f), y = yForDb (v);
+            if (! started) { path.startNewSubPath (x, y); started = true; }
+            else path.lineTo (x, y);
+        }
+        return path;
+    };
+
+    g.saveState();
+    g.reduceClipRegion (graph.toNearestInt());
+
+    static const float dashMix[] = { 7.0f, 4.0f };
+    static const float dashRef[] = { 2.0f, 3.0f };
+    // createDashedStroke (JUCE 8) rellena destPath con el contorno guionado.
+    const juce::Path refPath = makePath (snapRef);
+    if (snapHaveRef && ! refPath.isEmpty())
+    {
+        juce::Path dashed;
+        juce::PathStrokeType (1.1f).createDashedStroke (dashed, refPath, dashRef, 2);
+        g.setColour (juce::Colour (0xff6db9ec).withAlpha (0.85f));
+        g.fillPath (dashed);
+    }
+    const juce::Path mixPath = makePath (snapMix);
+    if (! mixPath.isEmpty())
+    {
+        juce::Path dashed;
+        juce::PathStrokeType (1.2f).createDashedStroke (dashed, mixPath, dashMix, 2);
+        g.setColour (juce::Colour (0xffd8d8d8).withAlpha (0.9f));
+        g.fillPath (dashed);
+    }
+
+    const juce::String label = "Snap " + juce::Time (snapTimeMs).formatted ("%H:%M:%S");
+    g.setFont (10.0f);
+    const float lw = 108.0f;
+    g.setColour (juce::Colour (0xcc14161a));
+    g.fillRoundedRectangle (graph.getX() + 8.0f, graph.getY() + 26.0f, lw, 16.0f, 4.0f);
+    g.setColour (juce::Colour (0xffececec));
+    g.drawText (label, juce::Rectangle<float> (graph.getX() + 8.0f, graph.getY() + 26.0f, lw, 16.0f),
+                juce::Justification::centred, false);
+    g.restoreState();
+}
+
 void SpectrumEditor::showFingerprintTable()
 {
     juce::String text;
@@ -4134,6 +4504,15 @@ void SpectrumEditor::resized()
             lpFilter.setBounds (mx, monitorRow.getY() + 2, lpW, 26); mx += lpW + 6;
             tonalButton.setBounds (mx, monitorRow.getY() + 2, tnW, 26);
 
+            // v0.79: EQ sugerida + snapshot + M/S rapido.
+            auto tonalRow = panel.removeFromTop (30);
+            const int eqW = 118, snW = 104, mW = 104, sW = 104;
+            int tx = tonalRow.getCentreX() - (eqW + snW + mW + sW + 18) / 2;
+            eqButton.setBounds (tx, tonalRow.getY() + 2, eqW, 26); tx += eqW + 6;
+            snapButton.setBounds (tx, tonalRow.getY() + 2, snW, 26); tx += snW + 6;
+            midQuickButton.setBounds (tx, tonalRow.getY() + 2, mW, 26); tx += mW + 6;
+            sideQuickButton.setBounds (tx, tonalRow.getY() + 2, sW, 26);
+
             // v0.39: las tres ganancias del panel de referencia, en el menu.
             auto gainRow = panel.removeFromTop (34);
             const int gW = 150;
@@ -4216,6 +4595,8 @@ void SpectrumEditor::resized()
     presetAdapt.setBounds (r4.removeFromLeft (195).reduced (3));
     hpFilter.setBounds (r4.removeFromLeft (140).reduced (3)); // v0.78: monitor HP/LP
     lpFilter.setBounds (r4.removeFromLeft (140).reduced (3));
+    eqButton.setBounds (r4.removeFromLeft (104).reduced (3));   // v0.79: EQ sugerida
+    snapButton.setBounds (r4.removeFromLeft (92).reduced (3));  // v0.79: snapshot
 
     row.removeFromTop (20);
     auto r5 = row.removeFromTop (32);
@@ -5209,7 +5590,9 @@ void SpectrumEditor::paint (juce::Graphics& g)
             drawReferenceOverlay();
     }
 
-    // v0.78: mapa tonal (contornos p10-p90) y marcadores HP/LP de monitor.
+    // v0.79: snapshot congelado + mapa tonal (contornos p10-p90).
+    if (snapEnabled)
+        drawSnapshots (g);
     if (tonalEnabled)
         drawTonalBalance (g);
     {
@@ -5233,6 +5616,10 @@ void SpectrumEditor::paint (juce::Graphics& g)
         drawFilterMarker (processor.uiFlag (ParamIDs::monitorLpEnabled),
                           processor.uiFloat (ParamIDs::monitorLpFreq), "LP");
     }
+
+    // v0.79: barras de EQ sugerida (abajo del grafo, arriba del carril delta).
+    if (eqSuggestEnabled)
+        drawEqSuggest (g);
 
     // Master Scope: delta curve or zone bars share this lane; in curve view
     // the selected deltaSpan maps to the half-height. Orange = mix above ref.
@@ -6818,6 +7205,14 @@ void SpectrumEditor::timerCallback()
     // v0.78: captura para el mapa tonal (percentiles p10/p50/p90).
     if (tonalEnabled)
         tonalCaptureAndPercentiles();
+
+    // v0.79: refresco de la EQ sugerida y sync de botones M/S rapidos.
+    if (eqSuggestEnabled)
+        computeEqSuggest();
+    if (midQuickButton.getToggleState() != (channel.getSelectedId() == 1))
+        midQuickButton.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
+    if (sideQuickButton.getToggleState() != (channel.getSelectedId() == 5))
+        sideQuickButton.setToggleState (channel.getSelectedId() == 5, juce::dontSendNotification);
 
     // v0.78: timeline QC alineado (1 muestra/s).
     {
