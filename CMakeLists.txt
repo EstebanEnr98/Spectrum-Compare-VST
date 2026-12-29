@@ -66,6 +66,7 @@ target_compile_definitions(
     UltimateReference PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
+    JUCE_USE_MP3AUDIOFORMAT=1 # v0.82: decodificar MP3 (referencias y banco)
     JUCE_VST3_CAN_REPLACE_VST2=0
     _USE_MATH_DEFINES
 )

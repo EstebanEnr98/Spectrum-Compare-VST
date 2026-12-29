@@ -1077,6 +1077,15 @@ private:
     static void bankFindPeak (const std::vector<float>& centres, const std::vector<float>& db,
                               float lo, float hi, float& freqOut, float& relOut, float broadbandAvgDb);
     static float bankEntryScore (const BankEntry& cand, const BankEntry& mix, float scores[5]);
+    static juce::String bankSourceLabel (int src); // v0.82
+    static float bankParseBpmText (const juce::String& text);
+    static float bankFindBpmInText (const juce::String& text);
+    static bool bankFindKeyInText (const juce::String& text, int& tonic, int& mode, bool allowBareNote);
+    static bool bankParseKeyText (const juce::String& text, int& tonic, int& mode);
+    static void bankReadId3Tags (const juce::File&, juce::StringPairArray& out);
+    static void bankReadFlacTags (const juce::File&, juce::StringPairArray& out);
+    static juce::String bankMetaValue (const juce::StringPairArray& tags, const char* key);
+    void editBankEntry (int bankIndex); // v0.82
     void computeEqSuggest();
     void drawEqSuggest (juce::Graphics&);
     void captureSnapshot();
@@ -1151,6 +1160,12 @@ private:
         float keyConfidence = 0.0f;
         float bpm = 0.0f;
         float bpmConfidence = 0.0f;
+        // v0.82: metadatos del archivo (tags) y origen de key/BPM.
+        // Precedencia: manual > tag > nombre de archivo > estimacion por audio.
+        juce::String artist, album, genre;
+        int year = 0;
+        enum Source { srcNone = 0, srcTag = 1, srcFile = 2, srcEstimate = 3, srcManual = 4 };
+        int bpmSrc = srcNone, keySrc = srcNone;
     };
 
     std::vector<BankEntry> refBank;

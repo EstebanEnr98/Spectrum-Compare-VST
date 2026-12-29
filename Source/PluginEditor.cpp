@@ -2489,6 +2489,7 @@ void SpectrumEditor::showSettingsMenu()
         bankMenu.addSubMenu (scUtf8 ("Quitar del banco"), removeMenu);
         bankMenu.addSeparator();
         bankMenu.addItem (15206, scUtf8 ("Vaciar el banco"), ! refBank.empty());
+        bankMenu.addItem (15207, scUtf8 ("Corregir Key/BPM a mano..."), ! refBank.empty()); // v0.82 metadatos
         menu.addSubMenu (scUtf8 ("Banco de referencias"), bankMenu);
     }
     menu.addItem (15017, scUtf8 ("Capturar snapshot de curvas"));
@@ -2660,6 +2661,33 @@ void SpectrumEditor::showSettingsMenu()
         if (choice == 15206) // v0.82
         {
             safe->clearRefBank();
+            return;
+        }
+        if (choice == 15207) // v0.82 metadatos: correccion manual de una entrada
+        {
+            auto* dialog = new juce::AlertWindow (scUtf8 ("Banco de referencias"),
+                                                  scUtf8 ("Numero de entrada a corregir (segun 'Ver banco'):"),
+                                                  juce::AlertWindow::QuestionIcon);
+            dialog->addTextEditor ("idx", juce::String(), "Nro.");
+            dialog->addButton (scUtf8 ("Continuar"), 1, juce::KeyPress (juce::KeyPress::returnKey));
+            dialog->addButton (scUtf8 ("Cancelar"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+            dialog->enterModalState (true,
+                juce::ModalCallbackFunction::create ([dialog, safe] (int result)
+                {
+                    juce::String txt;
+                    if (result == 1)
+                        txt = dialog->getTextEditorContents ("idx");
+                    delete dialog;
+                    if (! safe || result != 1)
+                        return;
+                    const int n = txt.getIntValue();
+                    if (n >= 1 && n <= int (safe->refBank.size()))
+                        safe->editBankEntry (n - 1);
+                    else
+                        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                                scUtf8 ("Banco de referencias"),
+                                                                scUtf8 ("Numero fuera de rango."));
+                }));
             return;
         }
         if (choice >= 15400) // v0.82: quitar del banco
@@ -4689,6 +4717,7 @@ float SpectrumEditor::bankEntryScore (const BankEntry& cand, const BankEntry& mi
         float sc = juce::jmax (0.05f, 1.0f - 0.22f * float (d));
         if (d == 0)
             sc = 1.0f;
+        sc *= 0.65f + 0.35f * cand.keyConfidence; // v0.82: key estimada pesa menos que tag/manual
         scores[3] = sc * 100.0f;
     }
 
@@ -4718,6 +4747,489 @@ float SpectrumEditor::bankEntryScore (const BankEntry& cand, const BankEntry& mi
     return wsum > 0.0f ? total / wsum : 0.0f;
 }
 
+//==============================================================================
+// v0.82: metadatos del banco. Precedencia para BPM/Key: tag (ID3/Vorbis/
+// LIST) > nombre de archivo > estimacion por audio > correccion manual.
+
+juce::String SpectrumEditor::bankSourceLabel (int src)
+{
+    switch (src)
+    {
+        case BankEntry::srcTag:      return "tag";
+        case BankEntry::srcFile:     return "archivo";
+        case BankEntry::srcEstimate: return "estimado";
+        case BankEntry::srcManual:   return "manual";
+        default:          return {};
+    }
+}
+
+juce::String SpectrumEditor::bankMetaValue (const juce::StringPairArray& tags, const char* key)
+{
+    const juce::String want (key);
+    const auto& keys = tags.getAllKeys();
+    const auto& vals = tags.getAllValues();
+    for (int i = 0; i < keys.size(); ++i)
+        if (keys.getReference (i).equalsIgnoreCase (want))
+            return vals.getReference (i).trim();
+    return {};
+}
+
+float SpectrumEditor::bankParseBpmText (const juce::String& text)
+{
+    for (int i = 0; i < text.length(); ++i)
+    {
+        const char32_t c = text[i];
+        if (c < '0' || c > '9')
+            continue;
+        int j = i;
+        while (j < text.length())
+        {
+            const char32_t d = text[j];
+            if ((d >= '0' && d <= '9') || d == '.' || d == ',')
+                ++j;
+            else
+                break;
+        }
+        const juce::String token = text.substring (i, j).replace (",", ".");
+        const double v = token.getDoubleValue();
+        return (v >= 40.0 && v <= 300.0) ? float (v) : 0.0f;
+    }
+    return 0.0f;
+}
+
+float SpectrumEditor::bankFindBpmInText (const juce::String& textIn)
+{
+    const juce::String lower = textIn.toLowerCase();
+    int at = 0;
+    while (at >= 0 && at < lower.length())
+    {
+        at = lower.indexOf (at, "bpm");
+        if (at < 0)
+            break;
+        int end = at;
+        while (end > 0)
+        {
+            const char32_t c = lower[end - 1];
+            if (c == ' ' || c == '-' || c == '_')
+                --end;
+            else
+                break;
+        }
+        int start = end;
+        while (start > 0)
+        {
+            const char32_t c = lower[start - 1];
+            if ((c >= '0' && c <= '9') || c == '.' || c == ',')
+                --start;
+            else
+                break;
+        }
+        if (start < end)
+        {
+            const double v = lower.substring (start, end).replace (",", ".").getDoubleValue();
+            if (v >= 40.0 && v <= 300.0)
+                return float (v);
+        }
+        at += 3;
+    }
+    return 0.0f;
+}
+
+bool SpectrumEditor::bankFindKeyInText (const juce::String& textIn, int& tonicOut, int& modeOut,
+                                        bool allowBareNote)
+{
+    tonicOut = -1;
+    modeOut = -1;
+    const juce::String lower = textIn.toLowerCase();
+    const int len = lower.length();
+    auto chAt = [&] (int idx) -> char32_t { return lower[idx]; };
+    auto isDigit = [] (char32_t c) { return c >= '0' && c <= '9'; };
+    auto isSep = [] (char32_t c)
+    {
+        return ! ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'));
+    };
+
+    // Camelot: 8A = La menor, 8B = Do mayor, etc.
+    static const int camelotMinor[12] = { 8, 3, 10, 5, 0, 7, 2, 9, 4, 11, 6, 1 };
+    static const int camelotMajor[12] = { 11, 6, 1, 8, 3, 10, 5, 0, 7, 2, 9, 4 };
+    for (int i = 0; i < len; ++i)
+    {
+        if (! isDigit (chAt (i)) || (i > 0 && ! isSep (chAt (i - 1))))
+            continue;
+        int j = i;
+        while (j < len && isDigit (chAt (j)))
+            ++j;
+        if (j - i > 2 || j >= len)
+            continue;
+        const char32_t c = chAt (j);
+        if (c != 'a' && c != 'b')
+            continue;
+        if (j + 1 < len && ! isSep (chAt (j + 1)))
+            continue;
+        const int num = lower.substring (i, j).getIntValue();
+        if (num < 1 || num > 12)
+            continue;
+        if (c == 'b') { tonicOut = camelotMajor[num - 1]; modeOut = 0; }
+        else          { tonicOut = camelotMinor[num - 1]; modeOut = 1; }
+        return true;
+    }
+
+    // Nota con nombre: C, C#, Db, F#m, Amin, G major... (A B C D E F G)
+    static const int basePc[7] = { 9, 11, 0, 2, 4, 5, 7 };
+    for (int i = 0; i < len; ++i)
+    {
+        const char32_t c = chAt (i);
+        if (c < 'a' || c > 'g' || (i > 0 && ! isSep (chAt (i - 1))))
+            continue;
+
+        int pc = basePc[c - 'a'];
+        int j = i + 1;
+        if (j < len && chAt (j) == '#')
+        {
+            ++pc;
+            ++j;
+        }
+        else if (j < len && chAt (j) == 'b')
+        {
+            const bool flatOk = (j + 1 >= len) || isSep (chAt (j + 1)) || chAt (j + 1) == 'm';
+            if (flatOk)
+            {
+                --pc;
+                ++j;
+            }
+        }
+        while (j < len && chAt (j) == ' ')
+            ++j;
+
+        int mode = -1;
+        int end = j;
+        if (lower.substring (j).startsWith ("major"))      { mode = 0; end = j + 5; }
+        else if (lower.substring (j).startsWith ("minor")) { mode = 1; end = j + 5; }
+        else if (lower.substring (j).startsWith ("maj"))   { mode = 0; end = j + 3; }
+        else if (lower.substring (j).startsWith ("min"))   { mode = 1; end = j + 3; }
+        else if (j < len && chAt (j) == 'm' && (j + 1 >= len || isSep (chAt (j + 1))))
+        {
+            mode = 1;
+            end = j + 1;
+        }
+
+        if (mode < 0)
+        {
+            if (allowBareNote && j == len)
+            {
+                mode = 0;
+                end = j;
+            }
+            else
+            {
+                continue;
+            }
+        }
+        if (end < len && ! isSep (chAt (end)))
+            continue;
+
+        tonicOut = ((pc % 12) + 12) % 12;
+        modeOut = mode;
+        return true;
+    }
+    return false;
+}
+
+bool SpectrumEditor::bankParseKeyText (const juce::String& text, int& tonic, int& mode)
+{
+    const juce::String t = text.trim();
+    if (t.isEmpty())
+        return false;
+    return bankFindKeyInText (t, tonic, mode, true);
+}
+
+void SpectrumEditor::bankReadId3Tags (const juce::File& file, juce::StringPairArray& out)
+{
+    juce::FileInputStream in (file);
+    if (! in.openedOk())
+        return;
+
+    auto appendUtf8 = [] (std::string& dst, unsigned int cp)
+    {
+        if (cp < 0x80)         dst += char (cp);
+        else if (cp < 0x800)   { dst += char (0xC0 | (cp >> 6)); dst += char (0x80 | (cp & 0x3F)); }
+        else if (cp < 0x10000) { dst += char (0xE0 | (cp >> 12)); dst += char (0x80 | ((cp >> 6) & 0x3F)); dst += char (0x80 | (cp & 0x3F)); }
+        else                   { dst += char (0xF0 | (cp >> 18)); dst += char (0x80 | ((cp >> 12) & 0x3F)); dst += char (0x80 | ((cp >> 6) & 0x3F)); dst += char (0x80 | (cp & 0x3F)); }
+    };
+
+    auto decodeText = [&] (const unsigned char* data, int len, int enc) -> juce::String
+    {
+        std::string utf8;
+        if (enc == 3)
+        {
+            for (int i = 0; i < len && data[i] != 0; ++i)
+                utf8 += char (data[i]);
+        }
+        else if (enc == 1 || enc == 2)
+        {
+            bool little = (enc == 1);
+            int i = 0;
+            if (enc == 1 && len >= 2)
+            {
+                if (data[0] == 0xFF && data[1] == 0xFE)      { little = true;  i = 2; }
+                else if (data[0] == 0xFE && data[1] == 0xFF) { little = false; i = 2; }
+            }
+            while (i + 1 < len)
+            {
+                unsigned int cp = little ? (unsigned (data[i]) | (unsigned (data[i + 1]) << 8))
+                                         : ((unsigned (data[i]) << 8) | unsigned (data[i + 1]));
+                i += 2;
+                if (cp == 0)
+                    break;
+                if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < len)
+                {
+                    const unsigned int lo = little ? (unsigned (data[i]) | (unsigned (data[i + 1]) << 8))
+                                                   : ((unsigned (data[i]) << 8) | unsigned (data[i + 1]));
+                    if (lo >= 0xDC00 && lo <= 0xDFFF)
+                    {
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                        i += 2;
+                    }
+                }
+                appendUtf8 (utf8, cp);
+            }
+        }
+        else // 0: ISO-8859-1
+        {
+            for (int i = 0; i < len && data[i] != 0; ++i)
+                appendUtf8 (utf8, data[i]);
+        }
+        return juce::String (juce::CharPointer_UTF8 (utf8.c_str())).trim();
+    };
+
+    // Divide descriptor/texto (COMM, TXXX) segun la terminacion de la codificacion.
+    auto splitFirst = [&] (const unsigned char* data, int len, int enc,
+                           juce::String& first, juce::String& rest)
+    {
+        first.clear();
+        rest.clear();
+        int termAt = -1, termLen = 0;
+        if (enc == 1 || enc == 2)
+        {
+            for (int i = 0; i + 1 < len; i += 2)
+                if (data[i] == 0 && data[i + 1] == 0) { termAt = i; termLen = 2; break; }
+            if (termAt < 0)
+                for (int i = 0; i + 1 < len; ++i)
+                    if (data[i] == 0 && data[i + 1] == 0) { termAt = i; termLen = 2; break; }
+        }
+        else
+        {
+            for (int i = 0; i < len; ++i)
+                if (data[i] == 0) { termAt = i; termLen = 1; break; }
+        }
+        if (termAt < 0)
+        {
+            first = decodeText (data, len, enc);
+            return;
+        }
+        first = decodeText (data, termAt, enc);
+        const int restAt = termAt + termLen;
+        if (restAt < len)
+            rest = decodeText (data + restAt, len - restAt, enc);
+    };
+
+    // ---- ID3v2 (al inicio del archivo: MP3, AIFF con ID3) ----
+    unsigned char hdr[10] = {};
+    if (in.read (hdr, 10) == 10 && std::memcmp (hdr, "ID3", 3) == 0)
+    {
+        const int version = hdr[3];
+        const int flags = hdr[5];
+        auto syncsafe = [&] (const unsigned char* b)
+        {
+            return (int (b[0] & 0x7F) << 21) | (int (b[1] & 0x7F) << 14)
+                 | (int (b[2] & 0x7F) << 7) | int (b[3] & 0x7F);
+        };
+        const juce::int64 declared = syncsafe (hdr + 6);
+        const juce::int64 take = std::min (declared, juce::int64 (16) << 20);
+        if (take > 0)
+        {
+            std::vector<unsigned char> buf;
+            buf.resize (size_t (take));
+            if (in.read (buf.data(), int (take)) == take)
+            {
+                const unsigned char* d = buf.data();
+                const int total = int (take);
+                int pos = 0;
+                if ((flags & 0x40) != 0 && total >= 4) // extended header
+                {
+                    if (version >= 4)
+                        pos = juce::jlimit (0, total, syncsafe (d));
+                    else
+                        pos = juce::jlimit (0, total, 4 + (d[0] << 24 | d[1] << 16 | d[2] << 8 | d[3]));
+                }
+
+                while (pos + 10 <= total)
+                {
+                    if (d[pos] == 0)
+                        break;
+                    char idBuf[5] = {};
+                    for (int k = 0; k < 4; ++k)
+                        idBuf[k] = char (d[pos + k]);
+                    const juce::String id (idBuf);
+                    int fsize = 0;
+                    if (version >= 4)
+                    {
+                        fsize = syncsafe (d + pos + 4);
+                    }
+                    else
+                    {
+                        fsize = (d[pos + 4] << 24) | (d[pos + 5] << 16) | (d[pos + 6] << 8) | d[pos + 7];
+                    }
+                    const unsigned char* payload = d + pos + 10;
+                    const int plen = fsize;
+                    pos += 10;
+                    if (plen < 0 || pos + plen > total)
+                        break;
+
+                    auto textFrame = [&] (const char* key)
+                    {
+                        if (plen >= 1)
+                            out.set (key, decodeText (payload + 1, plen - 1, payload[0]));
+                    };
+
+                    if (id == "TIT2")      textFrame ("title");
+                    else if (id == "TPE1") textFrame ("artist");
+                    else if (id == "TALB") textFrame ("album");
+                    else if (id == "TCON") textFrame ("genre");
+                    else if (id == "TDRC" || id == "TYER") textFrame ("date");
+                    else if (id == "TBPM") textFrame ("bpm");
+                    else if (id == "TKEY") textFrame ("key");
+                    else if (id == "COMM" && plen >= 4)
+                    {
+                        juce::String desc, text;
+                        splitFirst (payload + 4, plen - 4, payload[0], desc, text);
+                        if (text.isNotEmpty() && bankMetaValue (out, "comment").isEmpty())
+                            out.set ("comment", text);
+                    }
+                    else if (id == "TXXX" && plen >= 1)
+                    {
+                        juce::String desc, text;
+                        splitFirst (payload + 1, plen - 1, payload[0], desc, text);
+                        const juce::String dl = desc.toLowerCase();
+                        if (text.isNotEmpty() && dl.contains ("bpm"))
+                            out.set ("bpm", text);
+                        else if (text.isNotEmpty() && (dl.contains ("key") || dl.contains ("initialkey")))
+                            out.set ("key", text);
+                    }
+                    pos += plen;
+                }
+            }
+        }
+    }
+
+    // ---- ID3v1 (ultimos 128 bytes) ----
+    const juce::int64 fileSize = in.getTotalLength();
+    if (fileSize >= 128 && in.setPosition (fileSize - 128))
+    {
+        unsigned char tag[128] = {};
+        if (in.read (tag, 128) == 128 && std::memcmp (tag, "TAG", 3) == 0)
+        {
+            auto field = [&] (int offset, int len)
+            {
+                std::string bytes;
+                for (int i = 0; i < len && tag[offset + i] != 0; ++i)
+                    bytes += char (tag[offset + i]);
+                return juce::String (juce::CharPointer_UTF8 (bytes.c_str())).trim();
+            };
+            const juce::String title = field (3, 30);
+            const juce::String artist = field (33, 30);
+            const juce::String album = field (63, 30);
+            const juce::String year = field (93, 4);
+            if (title.isNotEmpty() && bankMetaValue (out, "title").isEmpty())
+                out.set ("title", title);
+            if (artist.isNotEmpty() && bankMetaValue (out, "artist").isEmpty())
+                out.set ("artist", artist);
+            if (album.isNotEmpty() && bankMetaValue (out, "album").isEmpty())
+                out.set ("album", album);
+            if (year.isNotEmpty() && bankMetaValue (out, "date").isEmpty())
+                out.set ("date", year);
+        }
+    }
+}
+
+void SpectrumEditor::bankReadFlacTags (const juce::File& file, juce::StringPairArray& out)
+{
+    juce::FileInputStream in (file);
+    if (! in.openedOk())
+        return;
+
+    unsigned char magic[4] = {};
+    if (in.read (magic, 4) != 4 || std::memcmp (magic, "fLaC", 4) != 0)
+        return;
+
+    for (int guard = 0; guard < 64; ++guard)
+    {
+        unsigned char hdr[4] = {};
+        if (in.read (hdr, 4) != 4)
+            return;
+        const bool last = (hdr[0] & 0x80) != 0;
+        const int type = hdr[0] & 0x7F;
+        const juce::int64 len = (juce::int64 (hdr[1]) << 16) | (juce::int64 (hdr[2]) << 8) | hdr[3];
+        if (len < 0 || len > (juce::int64 (1) << 28))
+            return;
+
+        if (type == 4 && len <= (juce::int64 (16) << 20))
+        {
+            std::vector<unsigned char> block;
+            block.resize (size_t (len));
+            if (len > 0 && in.read (block.data(), int (len)) != len)
+                return;
+
+            size_t pos = 0;
+            auto u32le = [&] (juce::int64& v) -> bool
+            {
+                if (pos + 4 > block.size())
+                    return false;
+                v = juce::int64 (block[pos]) | (juce::int64 (block[pos + 1]) << 8)
+                  | (juce::int64 (block[pos + 2]) << 16) | (juce::int64 (block[pos + 3]) << 24);
+                pos += 4;
+                return true;
+            };
+
+            juce::int64 vendorLen = 0, count = 0;
+            if (! u32le (vendorLen) || vendorLen < 0 || pos + size_t (vendorLen) > block.size())
+                return;
+            pos += size_t (vendorLen);
+            if (! u32le (count))
+                return;
+
+            for (juce::int64 c = 0; c < count; ++c)
+            {
+                juce::int64 entryLen = 0;
+                if (! u32le (entryLen) || entryLen < 0 || pos + size_t (entryLen) > block.size())
+                    return;
+                const auto* entryData = block.data() + pos;
+                const int entryLenInt = int (entryLen);
+                pos += size_t (entryLen);
+
+                int eqAt = -1;
+                for (int i = 0; i < entryLenInt; ++i)
+                    if (entryData[i] == '=')
+                    {
+                        eqAt = i;
+                        break;
+                    }
+                if (eqAt <= 0)
+                    continue;
+                const juce::String key (juce::CharPointer_UTF8 (std::string ((const char*) entryData, size_t (eqAt)).c_str()));
+                const juce::String value (juce::CharPointer_UTF8 (std::string ((const char*) (entryData + eqAt + 1), size_t (entryLenInt - eqAt - 1)).c_str()));
+                out.set (key.trim(), value.trim());
+            }
+            return;
+        }
+
+        if (last)
+            return;
+        if (! in.setPosition (in.getPosition() + len))
+            return;
+    }
+}
+
 bool SpectrumEditor::analyseBankFile (const juce::File& file, BankEntry& out)
 {
     out = BankEntry();
@@ -4732,6 +5244,115 @@ bool SpectrumEditor::analyseBankFile (const juce::File& file, BankEntry& out)
 
     const double sr = reader->sampleRate;
     out.durationSec = double (reader->lengthInSamples) / sr;
+
+    // v0.82: metadatos primero (tags del lector + ID3 + FLAC), despues el
+    // nombre de archivo; la estimacion por audio completa lo que falta.
+    {
+        juce::StringPairArray tags = reader->metadataValues;
+        bankReadId3Tags (file, tags);
+        bankReadFlacTags (file, tags);
+
+        auto firstMeta = [&tags] (std::initializer_list<const char*> keys)
+        {
+            for (const char* k : keys)
+            {
+                const auto v = bankMetaValue (tags, k);
+                if (v.isNotEmpty())
+                    return v;
+            }
+            return juce::String();
+        };
+
+        const juce::String title = firstMeta ({ "title", juce::WavAudioFormat::riffInfoTitle, "INAM", "name" });
+        const juce::String artist = firstMeta ({ "artist", juce::WavAudioFormat::riffInfoArtist, "IART", "originator", "Originator" });
+        out.artist = artist;
+        out.album = firstMeta ({ "album", juce::WavAudioFormat::riffInfoProductName, "IPRD" });
+        out.genre = firstMeta ({ "genre", juce::WavAudioFormat::riffInfoGenre, "IGNR" });
+        const juce::String dateText = firstMeta ({ "date", "year", juce::WavAudioFormat::riffInfoDateCreated, "ICRD", "TDRC", "TYER" });
+        const juce::String comment = firstMeta ({ "comment", juce::WavAudioFormat::riffInfoComment2, juce::WavAudioFormat::riffInfoComment, "ICMT", "CMNT" });
+
+        for (int i = 0; i + 3 < dateText.length() && out.year == 0; ++i)
+        {
+            bool digits = true;
+            for (int k = 0; k < 4; ++k)
+            {
+                const char32_t dc = dateText[i + k];
+                if (dc < '0' || dc > '9')
+                    digits = false;
+            }
+            if (digits)
+            {
+                const int y = dateText.substring (i, i + 4).getIntValue();
+                if (y >= 1900 && y <= 2099)
+                    out.year = y;
+            }
+        }
+
+        if (title.isNotEmpty() || artist.isNotEmpty())
+            out.name = (artist.isNotEmpty() && title.isNotEmpty())
+                           ? artist + " - " + title
+                           : (title.isNotEmpty() ? title : artist);
+
+        float bpmTag = 0.0f;
+        for (const char* k : { "bpm", "tbpm", "tempo" })
+        {
+            const auto v = bankMetaValue (tags, k);
+            if (v.isNotEmpty() && (bpmTag = bankParseBpmText (v)) > 0.0f)
+                break;
+        }
+        if (bpmTag <= 0.0f && comment.isNotEmpty())
+            bpmTag = bankFindBpmInText (comment);
+        if (bpmTag > 0.0f)
+        {
+            out.bpm = bpmTag;
+            out.bpmConfidence = 1.0f;
+            out.bpmSrc = BankEntry::srcTag;
+        }
+
+        int tagTonic = -1, tagMode = -1;
+        bool hasKeyTag = false;
+        for (const char* k : { "initialkey", "key", "tkey", "musicalkey" })
+        {
+            const auto v = bankMetaValue (tags, k);
+            if (v.isNotEmpty() && bankParseKeyText (v, tagTonic, tagMode))
+            {
+                hasKeyTag = true;
+                break;
+            }
+        }
+        if (! hasKeyTag && comment.isNotEmpty())
+            hasKeyTag = bankFindKeyInText (comment, tagTonic, tagMode, false);
+        if (hasKeyTag)
+        {
+            out.keyTonic = tagTonic;
+            out.keyMode = tagMode;
+            out.keyConfidence = 1.0f;
+            out.keySrc = BankEntry::srcTag;
+        }
+
+        const juce::String fileBase = file.getFileNameWithoutExtension();
+        if (out.bpm <= 0.0f)
+        {
+            const float fb = bankFindBpmInText (fileBase);
+            if (fb > 0.0f)
+            {
+                out.bpm = fb;
+                out.bpmConfidence = 0.9f;
+                out.bpmSrc = BankEntry::srcFile;
+            }
+        }
+        if (out.keyTonic < 0)
+        {
+            int fTonic = -1, fMode = -1;
+            if (bankFindKeyInText (fileBase, fTonic, fMode, false))
+            {
+                out.keyTonic = fTonic;
+                out.keyMode = fMode;
+                out.keyConfidence = 0.9f;
+                out.keySrc = BankEntry::srcFile;
+            }
+        }
+    }
 
     // Extracto de hasta 75 s corrido un 30 % (el centro del tema, sin intro
     // ni outro): alcanza para espectro/key/BPM sin leer temas enteros.
@@ -4853,7 +5474,18 @@ bool SpectrumEditor::analyseBankFile (const juce::File& file, BankEntry& out)
 
     bankFindPeak (fineCentres, fineDb, 20.0f, 250.0f, out.lowPeakHz, out.lowPeakRelDb, bbAvgDb);
     bankFindPeak (fineCentres, fineDb, 3000.0f, 17000.0f, out.highPeakHz, out.highPeakRelDb, bbAvgDb);
-    bankKeyFromChroma (chroma, out.keyTonic, out.keyMode, out.keyConfidence);
+    {
+        int estTonic = -1, estMode = -1;
+        float estConf = 0.0f;
+        bankKeyFromChroma (chroma, estTonic, estMode, estConf);
+        if (out.keyTonic < 0 && estTonic >= 0) // v0.82: solo si no vino de tag/archivo
+        {
+            out.keyTonic = estTonic;
+            out.keyMode = estMode;
+            out.keyConfidence = estConf;
+            out.keySrc = BankEntry::srcEstimate;
+        }
+    }
 
     // ---- BPM: flujo espectral (FFT 2048, hop 512) + autocorrelacion ----
     {
@@ -4953,10 +5585,11 @@ bool SpectrumEditor::analyseBankFile (const juce::File& file, BankEntry& out)
                         bestAc = acC;
                     }
                 }
-                if (bestBpm > 0.0)
+                if (bestBpm > 0.0 && out.bpm <= 0.0f) // v0.82: tag/archivo mandan
                 {
                     out.bpm = float (bestBpm);
                     out.bpmConfidence = juce::jlimit (0.0f, 1.0f, float (bestAc) * 1.6f);
+                    out.bpmSrc = BankEntry::srcEstimate;
                 }
             }
         }
@@ -5088,6 +5721,16 @@ void SpectrumEditor::loadRefBank() // v0.82
                 e.keyConfidence = float (double (obj->getProperty ("keyConfidence")));
                 e.bpm = float (double (obj->getProperty ("bpm")));
                 e.bpmConfidence = float (double (obj->getProperty ("bpmConfidence")));
+                e.artist = obj->getProperty ("artist").toString();
+                e.album = obj->getProperty ("album").toString();
+                e.genre = obj->getProperty ("genre").toString();
+                e.year = int (obj->getProperty ("year"));
+                e.bpmSrc = int (obj->getProperty ("bpmSrc"));
+                e.keySrc = int (obj->getProperty ("keySrc"));
+                if (e.bpmSrc == 0 && e.bpm > 0.0f)
+                    e.bpmSrc = BankEntry::srcEstimate;
+                if (e.keySrc == 0 && e.keyTonic >= 0)
+                    e.keySrc = BankEntry::srcEstimate;
                 if (auto* oct = obj->getProperty ("octaveDb").getArray())
                     for (int k = 0; k < 10 && k < oct->size(); ++k)
                         e.octaveDb[k] = float (double (oct->getUnchecked (k)));
@@ -5120,6 +5763,12 @@ void SpectrumEditor::saveRefBank() // v0.82
         obj->setProperty ("keyConfidence", double (e.keyConfidence));
         obj->setProperty ("bpm", double (e.bpm));
         obj->setProperty ("bpmConfidence", double (e.bpmConfidence));
+        obj->setProperty ("artist", e.artist);
+        obj->setProperty ("album", e.album);
+        obj->setProperty ("genre", e.genre);
+        obj->setProperty ("year", e.year);
+        obj->setProperty ("bpmSrc", e.bpmSrc);
+        obj->setProperty ("keySrc", e.keySrc);
         arr.add (juce::var (obj));
     }
 
@@ -5335,6 +5984,83 @@ void SpectrumEditor::loadBankEntry (int bankIndex) // v0.82
     repaint();
 }
 
+void SpectrumEditor::editBankEntry (int bankIndex) // v0.82 metadatos: correccion manual
+{
+    if (bankIndex < 0 || bankIndex >= int (refBank.size()))
+        return;
+
+    const auto& e0 = refBank[size_t (bankIndex)];
+    auto* dialog = new juce::AlertWindow (scUtf8 ("Banco de referencias — correccion manual"),
+                                          e0.name + "\n\n" + scUtf8 ("Escriba la Key (Am, C, F#, 8A...) y/o el BPM correctos. "
+                                                                      "Vacio o 0 quita el dato. Lo escrito queda guardado como [manual]."),
+                                          juce::AlertWindow::QuestionIcon);
+    dialog->addTextEditor ("key", bankKeyName (e0.keyTonic, e0.keyMode), scUtf8 ("Key"));
+    dialog->addTextEditor ("bpm", e0.bpm > 1.0f ? juce::String (e0.bpm, 1) : juce::String ("0"), "BPM");
+    dialog->addButton (scUtf8 ("Aplicar"), 1, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton (scUtf8 ("Cancelar"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    dialog->enterModalState (true,
+        juce::ModalCallbackFunction::create ([dialog, safe, bankIndex] (int result)
+        {
+            juce::String keyText, bpmText;
+            if (result == 1)
+            {
+                keyText = dialog->getTextEditorContents ("key").trim();
+                bpmText = dialog->getTextEditorContents ("bpm").trim();
+            }
+            delete dialog;
+
+            if (! safe || result != 1)
+                return;
+            if (bankIndex < 0 || bankIndex >= int (safe->refBank.size()))
+                return;
+
+            auto& e = safe->refBank[size_t (bankIndex)];
+
+            int tonic = -1, mode = -1;
+            if (keyText.isEmpty())
+            {
+                e.keyTonic = -1;
+                e.keyMode = -1;
+                e.keyConfidence = 0.0f;
+                e.keySrc = BankEntry::srcNone;
+            }
+            else if (bankParseKeyText (keyText, tonic, mode))
+            {
+                e.keyTonic = tonic;
+                e.keyMode = mode;
+                e.keyConfidence = 1.0f;
+                e.keySrc = BankEntry::srcManual;
+            }
+            else
+            {
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                        scUtf8 ("Banco de referencias"),
+                                                        scUtf8 ("No pude interpretar esa Key. Ejemplos validos: C, Am, F#, F#m, 8A, 11B."));
+                return;
+            }
+
+            const float newBpm = bankParseBpmText (bpmText);
+            if (newBpm > 0.0f)
+            {
+                e.bpm = newBpm;
+                e.bpmConfidence = 1.0f;
+                e.bpmSrc = BankEntry::srcManual;
+            }
+            else
+            {
+                e.bpm = 0.0f;
+                e.bpmConfidence = 0.0f;
+                e.bpmSrc = BankEntry::srcNone;
+            }
+
+            safe->saveRefBank();
+            safe->status.setText (scUtf8 ("Banco: corregida: ") + e.name, juce::dontSendNotification);
+            safe->repaint();
+        }));
+}
+
 void SpectrumEditor::showRefBankTable() // v0.82
 {
     if (refBank.empty())
@@ -5353,17 +6079,28 @@ void SpectrumEditor::showRefBankTable() // v0.82
         const auto& e = refBank[size_t (i)];
         const juce::String dur = juce::String (int (e.durationSec) / 60) + ":"
             + (int (e.durationSec) % 60 < 10 ? "0" : "") + juce::String (int (e.durationSec) % 60);
-        text << juce::String (i + 1) << ". " << e.name.substring (0, 42) << "\n"
-             << "   " << scUtf8 ("Key: ") << bankKeyName (e.keyTonic, e.keyMode)
+        text << juce::String (i + 1) << ". " << e.name.substring (0, 42) << "\n";
+        const juce::String keySrcL = bankSourceLabel (e.keySrc);
+        const juce::String bpmSrcL = bankSourceLabel (e.bpmSrc);
+        text << "   " << scUtf8 ("Key: ") << bankKeyName (e.keyTonic, e.keyMode)
+             << (keySrcL.isNotEmpty() ? " [" + keySrcL + "]" : juce::String())
              << " · BPM: " << (e.bpm > 1.0f ? juce::String (e.bpm, 1) : juce::String ("--"))
+             << (bpmSrcL.isNotEmpty() ? " [" + bpmSrcL + "]" : juce::String())
              << " · " << scUtf8 ("pico graves: ") << bankFreqLabel (e.lowPeakHz)
              << " · " << scUtf8 ("pico agudos: ") << bankFreqLabel (e.highPeakHz)
-             << " · " << dur << "\n";
+             << " · " << dur;
+        if (e.genre.isNotEmpty())
+            text << " · " << e.genre;
+        if (e.year > 0)
+            text << " (" << juce::String (e.year) << ")";
+        text << "\n";
     }
     if (int (refBank.size()) > shown)
         text << "... " << scUtf8 ("y ") << juce::String (int (refBank.size()) - shown) << scUtf8 (" mas\n");
-    text << "\n" << scUtf8 ("Key y BPM se estiman automaticamente al importar (no siempre "
-                            "aciertan en temas ambiguos). El analisis usa un extracto "
+    text << "\n" << scUtf8 ("Si el archivo trae Key/BPM en sus etiquetas se usan tal cual "
+                            "[tag]; si estan en el nombre, [archivo]; si no, se estiman "
+                            "por audio [estimado]. Para corregir: engranaje > Banco > "
+                            "'Corregir Key/BPM a mano'. El analisis usa un extracto "
                             "central de hasta 75 s.");
 
     juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
@@ -5459,8 +6196,8 @@ void SpectrumEditor::showBankRecommendations() // v0.82
              << "   " << scUtf8 ("Tono: ") << partLabel (s.scores[0])
              << " · " << scUtf8 ("Graves: ") << partLabel (s.scores[1]) << " (" << bankFreqLabel (e.lowPeakHz) << ")"
              << " · " << scUtf8 ("Agudos: ") << partLabel (s.scores[2]) << " (" << bankFreqLabel (e.highPeakHz) << ")"
-             << " · Key: " << partLabel (s.scores[3]) << " (" << bankKeyName (e.keyTonic, e.keyMode) << ")"
-             << " · BPM: " << partLabel (s.scores[4]) << (e.bpm > 1.0f ? " (" + juce::String (e.bpm, 1) + ")" : juce::String()) << "\n";
+             << " · Key: " << partLabel (s.scores[3]) << " (" << bankKeyName (e.keyTonic, e.keyMode) << (bankSourceLabel (e.keySrc).isNotEmpty() ? " [" + bankSourceLabel (e.keySrc) + "]" : juce::String()) << ")"
+             << " · BPM: " << partLabel (s.scores[4]) << (e.bpm > 1.0f ? " (" + juce::String (e.bpm, 1) + ")" : juce::String()) << (bankSourceLabel (e.bpmSrc).isNotEmpty() ? " [" + bankSourceLabel (e.bpmSrc) + "]" : juce::String()) << "\n";
     }
 
     auto* dialog = new juce::AlertWindow (scUtf8 ("Banco de referencias — recomendadas para tu mezcla"),
