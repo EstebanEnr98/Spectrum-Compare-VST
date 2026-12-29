@@ -6700,15 +6700,21 @@ void SpectrumEditor::mouseWheelMove (const juce::MouseEvent& e,
                             || e.mods.isShiftDown();
     // v0.50: rueda sobre el boton Hold = ciclar el tiempo de retencion
     // (Apagado -> 1 s -> 2 s -> 3 s -> 10 s -> Infinito) sin abrir menus.
+    // v0.76 (rebuild): el ciclo es circular/infinito en ambos sentidos.
     if (peakHoldButton.isVisible() && peakHoldButton.getBoundsInParent().contains (e.position.toInt()))
     {
-        const int dir = wheel.deltaY >= 0.0f ? 1 : -1;
-        const int nid = juce::jlimit (1, 6, hold.getSelectedId() + dir);
-
-        if (nid != hold.getSelectedId())
+        const int count = hold.getNumItems();
+        if (count > 0)
         {
-            hold.setSelectedId (nid, juce::sendNotificationSync);
-            status.setText ("Peak hold: " + hold.getText(), juce::dontSendNotification);
+            const int dir = wheel.deltaY >= 0.0f ? 1 : -1;
+            const int cur = juce::jlimit (0, count - 1, hold.getSelectedItemIndex());
+            const int nid = hold.getItemId ((cur + dir + count) % count); // v0.76: infinito entre extremos
+
+            if (nid != hold.getSelectedId())
+            {
+                hold.setSelectedId (nid, juce::sendNotificationSync);
+                status.setText ("Peak hold: " + hold.getText(), juce::dontSendNotification);
+            }
         }
 
         return;

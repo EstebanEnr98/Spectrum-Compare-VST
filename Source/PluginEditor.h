@@ -26,7 +26,7 @@ inline juce::String scUtf8 (const char* text)
 // previous/next buttons and saved UI state keep working) but the drop-down is
 // presented as folders: one submenu per genre, plus a favourites folder. The
 // item text also carries the favourite star so the selected preset shows it.
-class PresetComboBox : public juce::ComboBox
+class PresetComboBox : public WheelComboBox // v0.76 (rebuild): rueda circular
 {
 public:
     std::function<void (juce::PopupMenu&)> buildFolders;
@@ -1262,8 +1262,8 @@ public:
     struct Bubble { juce::String genre, element, name; float hz, db; float widthOct = 0.5f; juce::uint32 colour = 0; float heightDb = 0.0f; bool locked = false; };
 
     // UI Controls
-    juce::ComboBox analyzerProfile, mode, hold, refs, bands, top, range, rate, tilt, anchor, zoom, detail, channel, axis, graphHeight, plotStyle, smoothing, presetAdapt, analyzerFilters;
-    juce::ComboBox refOpacity;
+    WheelComboBox analyzerProfile, mode, hold, refs, bands, top, range, rate, tilt, anchor, zoom, detail, channel, axis, graphHeight, plotStyle, smoothing, presetAdapt, analyzerFilters; // v0.76 (rebuild): rueda circular
+    WheelComboBox refOpacity;
     juce::Slider menuGainA, menuGainB, menuGainTrack;
     float refOpacityMul = 1.0f;
     PresetComboBox songs;

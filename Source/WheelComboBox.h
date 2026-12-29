@@ -5,6 +5,9 @@
 
 // ComboBox que cambia de opcion con la rueda del raton, sin abrir el menu.
 // Rueda hacia arriba = opcion anterior; hacia abajo = siguiente.
+// v0.76 (rebuild): la rueda es circular/infinita entre los extremos: pasar
+// de la ultima opcion a la primera (y viceversa) permite volver sobre los
+// mismos pasos sin detenerse en los bordes.
 class WheelComboBox : public juce::ComboBox
 {
 public:
@@ -17,8 +20,10 @@ public:
             return;
         }
 
-        const int cur  = juce::jmax (0, getSelectedItemIndex());
-        const int next = juce::jlimit (0, getNumItems() - 1, cur + (d < 0.0f ? 1 : -1));
+        const int numItems = getNumItems();
+        const int cur  = juce::jlimit (0, numItems - 1, getSelectedItemIndex());
+        const int step = d < 0.0f ? 1 : -1;
+        const int next = (cur + step + numItems) % numItems;
         if (next != getSelectedItemIndex())
             setSelectedItemIndex (next, juce::sendNotificationSync);
     }
