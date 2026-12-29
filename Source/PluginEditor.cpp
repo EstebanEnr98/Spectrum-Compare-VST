@@ -524,7 +524,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                                &presetPrev, &presetNext, &presetActions, &saveButton, &favoriteButton,
                                &undoButton, &redoButton, &editButton, &graphMenuToggle,
                                &peakHoldButton,
-                               &stereoButton, &monoButton, &sideButton, &freezeButton, &overlayButton, &deltaButton, &threadsButton,
+                               &stereoButton, &monoButton, &sideButton, &freezeButton, &overlayButton, &deltaButton,
                                &refEditor};
     for (auto* b : buttons)
     {
@@ -868,21 +868,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     deltaButton.onClick = [this] { setDeltaCurveEnabled (! deltaCurveEnabled); };
     deltaButton.onRightClick = [this] { showDeltaViewMenu(); };
 
-    // v0.76: hilos = lineas que unen las puntas de las barras en estilo Barras (mezcla y referencia).
-    threadsButton.setTitle (scUtf8 ("Líneas"));
-    threadsButton.setTooltip (scUtf8 ("Líneas sobre las barras (hilos): unen las puntas con la curva RMS de la mezcla y de la referencia. Apagado: solo barras. Solo aplica al estilo Barras."));
-    threadsButton.setToggleState (bool (processor.getUiSetting ("barThreads", true)), juce::dontSendNotification);
-    threadsButton.setVisible (modVisible[3]); // v0.76: respeta el estado guardado del modulo Espectro al abrir
-    threadsButton.onClick = [this]
-    {
-        const bool on = ! bool (processor.getUiSetting ("barThreads", true));
-        processor.setUiSetting ("barThreads", on);
-        threadsButton.setToggleState (on, juce::dontSendNotification);
-        status.setText (on ? scUtf8 ("Líneas sobre las barras: activas") : scUtf8 ("Líneas sobre las barras: desactivadas"),
-                        juce::dontSendNotification);
-        repaint();
-    };
-
+ 
     deltaCurveEnabled = bool (processor.getUiSetting ("deltaCurveEnabled", false));
     referenceAverageEnabled = bool (processor.getUiSetting ("referenceAverageEnabled", false));
     lufsHistoryEnabled = bool (processor.getUiSetting ("lufsHistoryEnabled", false));
@@ -2307,6 +2293,8 @@ void SpectrumEditor::showSettingsMenu()
         menu.addSubMenu ("Estilo del medidor", st);
     }
     menu.addItem (15008, scUtf8 ("Osciloscopio (mezcla / ref)"), true, scopeEnabled);
+    menu.addItem (18080, scUtf8 ("Líneas sobre las barras (hilos)"), true,
+                  static_cast<bool> (processor.getUiSetting ("barThreads", false))); // v0.77
 
     menu.addSeparator();
     menu.addItem (13001, scUtf8 ("Estado de medición"));
@@ -2993,8 +2981,7 @@ void SpectrumEditor::resized()
         ab.setBounds (int (graph.getX() + 7), int (graph.getBottom() - 38), 88, 30);
         overlayButton.setBounds (int (graph.getX() + 101), int (graph.getBottom() - 36), 26, 26);
         deltaButton.setBounds (int (graph.getX() + 133), int (graph.getBottom() - 36), 26, 26);
-        threadsButton.setBounds (int (graph.getX() + 165), int (graph.getBottom() - 36), 26, 26); // v0.76
-
+ 
         if (graphMenuExpanded)
         {
             auto panel = all.removeFromBottom (kGraphPanelHeight);
@@ -3078,12 +3065,11 @@ void SpectrumEditor::resized()
     load.setBounds (r1.removeFromLeft (135).reduced (2));
     refs.setBounds (r1.removeFromLeft (155).reduced (2));
     refEditor.setBounds (r1.removeFromLeft (62).reduced (2));
-    auto abArea = r1.removeFromLeft (204); // v0.76: +32 para el boton de lineas
+    auto abArea = r1.removeFromLeft (172);
     ab.setBounds (abArea.removeFromLeft (100).reduced (2));
     overlayButton.setBounds (abArea.removeFromLeft (32).reduced (1));
     deltaButton.setBounds (abArea.removeFromLeft (32).reduced (1));
-    threadsButton.setBounds (abArea.removeFromLeft (32).reduced (1)); // v0.76
-    analyzerProfile.setBounds (r1.removeFromLeft (125).reduced (2));
+     analyzerProfile.setBounds (r1.removeFromLeft (125).reduced (2));
     status.setBounds (r1.reduced (5, 0));
 
     row.removeFromTop (19);
@@ -3499,7 +3485,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
     getBandLayout (count, firstBand, divisions);
     float slot = graph.getWidth() / count;
     int md = mode.getSelectedId();
-    const bool barThreads = static_cast<bool> (processor.getUiSetting ("barThreads", true)); // v0.76: hilos sobre las barras
+    const bool barThreads = static_cast<bool> (processor.getUiSetting ("barThreads", false)); // v0.77: hilos sobre las barras (menu del engranaje, apagado por defecto)
 
     const float tiltDbPerOct = tiltSlope();
     std::vector<juce::Rectangle<float>> meteringBars;
@@ -6997,6 +6983,15 @@ void SpectrumEditor::handleBandMenu (int id)
         repaint();
         return;
     }
+    if (id == 18080) // v0.77: hilos sobre las barras (solo estilo Barras)
+    {
+        const bool on = ! static_cast<bool> (processor.getUiSetting ("barThreads", false));
+        processor.setUiSetting ("barThreads", on);
+        status.setText (on ? scUtf8 ("Líneas sobre las barras: activas") : scUtf8 ("Líneas sobre las barras: desactivadas"),
+                        juce::dontSendNotification);
+        repaint();
+        return;
+    }
     if (id == 18040)
     {
         const auto now = juce::Time::getCurrentTime();
@@ -9787,8 +9782,7 @@ void SpectrumEditor::applyModVisibility()
     ab.setVisible (modVisible[3]);
     overlayButton.setVisible (modVisible[3]);
     deltaButton.setVisible (modVisible[3]);
-    threadsButton.setVisible (modVisible[3]); // v0.76
-    brushButton.setVisible (modVisible[3]);
+     brushButton.setVisible (modVisible[3]);
     repaint();
 }
 
