@@ -508,7 +508,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // Style combo boxes
     juce::ComboBox* comboBoxes[] = {&analyzerProfile, &mode, &hold, &refs, &genre, &element,
                                     &bands, &top, &range, &rate, &songs, &tilt, &anchor, &zoom, &detail, &channel, &axis, &graphHeight,
-                                    &plotStyle, &smoothing, &presetAdapt, &refOpacity, &analyzerFilters};
+                                    &plotStyle, &smoothing, &presetAdapt, &refOpacity};
     for (auto* c : comboBoxes)
     {
         addAndMakeVisible (c);
@@ -587,11 +587,10 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
 
     // v0.50: el desplegable de hold ya no se muestra (era redundante con el
     // boton Hold ON/OFF, que ahora muestra el tiempo y lo cambia con la
-    // rueda del mouse; el combo queda como estado interno oculto). En su
-    // lugar, la barra rapida muestra los filtros del analizador (RTA).
-    analyzerFilters.addItemList ({"1/3 oct", "1/6 oct", "1/12 oct"}, 1);
-    analyzerFilters.setSelectedId (2);
-    analyzerFilters.setTooltip (scUtf8 ("Filtros del analizador (RTA): densidad del banco de filtros por octava"));
+    // rueda del mouse; el combo queda como estado interno oculto).
+    // v0.76 (rebuild 3): eliminado el selector de filtros (1/3, 1/6, 1/12 oct)
+    // de la barra rapida: era dependiente de barras/detalle (mismo parametro
+    // RTA); la densidad se cambia una sola vez desde alli.
 
     peakHoldButton.setClickingTogglesState (true);
     peakHoldButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff4b3b1f));
@@ -1184,8 +1183,6 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     {
         const int idx = id == 5 ? 0 : id == 3 ? 1 : id == 6 ? 2 : -1;
         if (idx >= 0) setChoiceParam (ParamIDs::rtaFiltersPerOct, idx);
-        if (idx >= 0 && analyzerFilters.getSelectedId() != idx + 1)
-            analyzerFilters.setSelectedId (idx + 1, juce::dontSendNotification);
 
         // Keep the "Cantidad de barras" selector in step with the RTA filter
         // density. The band engine is driven by `detail`, so both controls must
@@ -1193,21 +1190,6 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         const int b = id == 5 ? 1 : id == 6 ? 3 : id == 3 ? 2 : 0;
         if (b > 0 && bands.getSelectedId() != b)
             bands.setSelectedId (b, juce::dontSendNotification);
-    });
-
-    // v0.50: filtros del analizador desde la barra rapida (mismo parametro
-    // que `detail`): al cambiar, `detail` y `bands` quedan en sincronia.
-    chainChange (analyzerFilters, [this] (int id)
-    {
-        const int idx = juce::jlimit (0, 2, id - 1);
-        setChoiceParam (ParamIDs::rtaFiltersPerOct, idx);
-
-        const int d = idx == 0 ? 5 : idx == 1 ? 3 : 6;
-        if (detail.getSelectedId() != d)
-            detail.setSelectedId (d, juce::dontSendNotification);
-
-        if (bands.getSelectedId() != idx + 1)
-            bands.setSelectedId (idx + 1, juce::dontSendNotification);
     });
 
     // The bar-count quick control used to be ignored whenever the RTA engine
@@ -1277,8 +1259,6 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         const int d = detail.getSelectedId();
         const int di = d == 5 ? 0 : d == 3 ? 1 : d == 6 ? 2 : -1;
         if (di >= 0) setChoiceParam (ParamIDs::rtaFiltersPerOct, di);
-        if (di >= 0)
-            analyzerFilters.setSelectedId (di + 1, juce::dontSendNotification);
 
         const int c = channel.getSelectedId();
         const int ci = c == 1 ? 0 : c == 2 ? 1 : c == 3 ? 2 : -1;
@@ -2461,7 +2441,6 @@ void SpectrumEditor::updateVisibility()
     smoothing.setVisible (!graphView || showGraphPanel);
     plotStyle.setVisible (!graphView || showGraphPanel);
     hold.setVisible (false); // v0.50: estado interno oculto; manda el boton Hold con rueda
-    analyzerFilters.setVisible (showGraphPanel);
     peakHoldButton.setVisible (!graphView || showGraphPanel);
     referenceSlots.setVisible (!graphView || showGraphPanel);
     graphMenuToggle.setVisible (graphView);
@@ -2988,16 +2967,16 @@ void SpectrumEditor::resized()
             auto arrowRow = panel.removeFromTop (18);
             graphMenuToggle.setBounds (arrowRow.getCentreX() - 11, arrowRow.getY(), 22, 18);
 
-            // One horizontal row keeps the panel short: style, detection mode,
-            // hold time and the hold on/off switch, all side by side.
+            // One horizontal row keeps the panel short: style, detection mode
+            // and the hold on/off switch, all side by side. (v0.76 rebuild 3:
+            // sin selector de filtros 1/6; esa densidad la define barras/detalle.)
             auto quick = panel.removeFromTop (30);
             const int gap = 6;
-            const int styleW = 126, modeW = 174, filtersW = 96, toggleW = 100;
-            const int totalW = styleW + modeW + filtersW + toggleW + gap * 3;
+            const int styleW = 126, modeW = 174, toggleW = 100;
+            const int totalW = styleW + modeW + toggleW + gap * 2;
             int x = quick.getCentreX() - totalW / 2;
             plotStyle.setBounds (x, quick.getY() + 2, styleW, 26); x += styleW + gap;
             mode.setBounds (x, quick.getY() + 2, modeW, 26); x += modeW + gap;
-            analyzerFilters.setBounds (x, quick.getY() + 2, filtersW, 26); x += filtersW + gap;
             peakHoldButton.setBounds (x, quick.getY() + 2, toggleW, 26);
 
             auto controls = panel.removeFromTop (30);

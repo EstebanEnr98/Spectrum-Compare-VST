@@ -1262,7 +1262,7 @@ public:
     struct Bubble { juce::String genre, element, name; float hz, db; float widthOct = 0.5f; juce::uint32 colour = 0; float heightDb = 0.0f; bool locked = false; };
 
     // UI Controls
-    WheelComboBox analyzerProfile, mode, hold, refs, bands, top, range, rate, tilt, anchor, zoom, detail, channel, axis, graphHeight, plotStyle, smoothing, presetAdapt, analyzerFilters; // v0.76 (rebuild): rueda circular
+    WheelComboBox analyzerProfile, mode, hold, refs, bands, top, range, rate, tilt, anchor, zoom, detail, channel, axis, graphHeight, plotStyle, smoothing, presetAdapt; // v0.76 (rebuild): rueda circular. Sin selector de filtros 1/6 (rebuild 3): la densidad se define desde barras/detalle.
     WheelComboBox refOpacity;
     juce::Slider menuGainA, menuGainB, menuGainTrack;
     float refOpacityMul = 1.0f;
