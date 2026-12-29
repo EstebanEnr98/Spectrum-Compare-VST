@@ -3344,6 +3344,8 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
     label (displayGain, "Ganancia burbujas");
     label (presetAdapt, "Refs Reffrey");
 
+    if (modVisible[3]) // v0.75: sin modulo Espectro no se dibuja el mobiliario del grafico en la capa estatica (con el rect ficticio de alto 1 quedaban restos visibles en la franja superior)
+    {
     // Graph background
     g.setColour (darkMode ? VizUi::darkBg() : juce::Colour (0xff1f1e1e));
     g.fillRect (graph.expanded (0, 1));
@@ -3438,6 +3440,7 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
                     int ((deltaStripActive() ? deltaLane.getBottom() : graph.getBottom()) + 8),
                     40, 16, juce::Justification::centred);
     }
+    } // if (modVisible[3]) v0.75
 }
 
 //==============================================================================
@@ -4763,6 +4766,7 @@ juce::uint64 SpectrumEditor::computeStaticLayerSig()
     mixInt (getWidth());
     mixInt (getHeight());
     mixInt (graphView ? 1 : 0);
+    mixInt (modVisible[3] ? 1 : 0); // v0.75: el mobiliario del grafico entra/sale de la capa estatica
     mixRectF (graph);
     mixInt (deltaStripActive() ? 1 : 0);
     mixRectF (deltaLane);
