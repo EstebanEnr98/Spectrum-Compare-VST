@@ -7273,25 +7273,56 @@ void SpectrumEditor::resized()
                 for (int cI = 0; cI < 3; ++cI)
                     spectrumSectionRects[rI * 3 + cI] = secRect (rI, cI).toFloat();
 
+            // v0.83 (fix): ajuste responsivo — si el total preferido supera el
+            // ancho de la seccion, los items se achican en proporcion (con
+            // piso) para que NUNCA se derramen sobre la seccion vecina ni
+            // invadan el grafico, a cualquier ancho de ventana.
             auto placeInSection = [] (juce::Rectangle<int> sec,
                                       std::initializer_list<std::pair<juce::Component*, int>> items)
             {
-                int total = 0;
-                for (auto& it : items) total += it.second;
-                if (items.size() > 1)
-                    total += 6 * int (items.size() - 1);
+                const int gap = 6;
+                const int n = int (items.size());
+                std::vector<std::pair<juce::Component*, int>> list (items);
+                const int avail = juce::jmax (48, sec.getWidth() - 8);
+                int total = gap * juce::jmax (0, n - 1);
+                for (auto& it : list)
+                    total += it.second;
+
+                if (total > avail && total > 0)
+                {
+                    const float scale = float (avail) / float (total);
+                    int sum = gap * juce::jmax (0, n - 1);
+                    for (auto& it : list)
+                    {
+                        it.second = juce::jmax (40, int (float (it.second) * scale));
+                        sum += it.second;
+                    }
+                    while (sum > avail)
+                    {
+                        int widest = 0;
+                        for (int i = 1; i < n; ++i)
+                            if (list[size_t (i)].second > list[size_t (widest)].second)
+                                widest = i;
+                        if (list[size_t (widest)].second <= 40)
+                            break;
+                        --list[size_t (widest)].second;
+                        --sum;
+                    }
+                    total = sum;
+                }
+
                 int x = sec.getCentreX() - total / 2;
                 const int y = sec.getY() + 15;
-                for (auto& it : items)
+                for (auto& it : list)
                 {
                     it.first->setBounds (x, y, it.second, 26);
-                    x += it.second + 6;
+                    x += it.second + gap;
                 }
             };
 
-            placeInSection (secRect (0, 0), { { &plotStyle, 126 }, { &mode, 174 } });
-            placeInSection (secRect (0, 1), { { &bands, 118 }, { &smoothing, 118 }, { &peakHoldButton, 92 } });
-            placeInSection (secRect (0, 2), { { &channel, 186 }, { &refOpacity, 118 } });
+            placeInSection (secRect (0, 0), { { &plotStyle, 112 }, { &mode, 158 } });
+            placeInSection (secRect (0, 1), { { &bands, 104 }, { &smoothing, 104 }, { &peakHoldButton, 84 } });
+            placeInSection (secRect (0, 2), { { &channel, 168 }, { &refOpacity, 104 } });
             placeInSection (secRect (1, 0), { { &hpFilterBtn, 52 }, { &bpFilterBtn, 52 }, { &lpFilterBtn, 52 }, { &audioMonoButton, 88 }, { &filterBoxBtn, 76 } }); // v0.83: +BP +panel
             placeInSection (secRect (1, 1), { { &tonalButton, 62 }, { &tonalOnlyButton, 88 }, { &eqButton, 84 }, { &snapButton, 72 } }); // v0.81: + Solo tonal
             placeInSection (secRect (1, 2), { { &midQuickButton, 76 }, { &sideQuickButton, 76 }, { &stereoQuickButton, 92 } }); // v0.82: + Stereo
