@@ -14548,7 +14548,9 @@ void SpectrumEditor::dragModuleTo (int idx, int dxPx, int dyPx)
     r.setX (juce::jlimit (a.getX(), juce::jmax (a.getX(), a.getRight() - r.getWidth()), r.getX()));
     r.setY (juce::jlimit (a.getY(), juce::jmax (a.getY(), a.getBottom() - r.getHeight()), r.getY()));
     setModuleRectNorm (idx, r);
+    staticLayerSig = 0; // v0.84: regenera la capa estatica (sin fantasmas al mover)
     resized();
+    repaint();
 }
 
 void SpectrumEditor::resizeModuleBy (int idx, int dwPx, int dhPx)
@@ -14583,7 +14585,9 @@ void SpectrumEditor::resizeModuleBy (int idx, int dwPx, int dhPx)
     if (r.getRight() > a.getRight())  r.setWidth (juce::jmax (minW, a.getRight() - r.getX()));
     if (r.getBottom() > a.getBottom()) r.setHeight (juce::jmax (minH, a.getBottom() - r.getY()));
     setModuleRectNorm (idx, r);
+    staticLayerSig = 0; // v0.84: regenera la capa estatica (sin fantasmas al mover)
     resized();
+    repaint();
 }
 
 void SpectrumEditor::toggleModuleLock (int idx)
@@ -14706,7 +14710,8 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
             }
 
             modHandles[i].lockedState = modLocked[i];
-            modHandles[i].setBounds (int (r.getRight()) - 46, int (r.getY()) + 2, 44, 18);
+            const int handleY = i == 3 ? int (r.getY()) + 34 : int (r.getY()) + 2; // v0.84: bajo el pincel (brush) del grafico
+            modHandles[i].setBounds (int (r.getRight()) - 46, handleY, 44, 18);
             modHandles[i].setVisible (true);
             modHandles[i].toFront (false);
             modHandles[i].repaint();
