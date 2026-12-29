@@ -507,6 +507,19 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 vuDispInit[k] = false;
             }
 
+        // v0.71: clic en el LED o en un numero digital = reiniciar la
+        // medicion de ese modulo (holds VU/PPM/RMS + seguidor de pico)
+        {
+            const int rstCh = vizVuResetCh.exchange (-1, std::memory_order_relaxed);
+            if (rstCh >= 0 && rstCh < 4)
+            {
+                vuHoldInit[rstCh] = vuDispInit[rstCh] = false;
+                vuHoldInit[rstCh + 4] = vuDispInit[rstCh + 4] = false;
+                vuHoldInit[rstCh + 8] = vuDispInit[rstCh + 8] = false;
+                vuPpm.resetPeakChannel (rstCh);
+            }
+        }
+
         auto updHoldVals = [dtB] (bool& init, float& heldDb, double& age, float curDb, double retention)
         {
             if (! init || curDb > heldDb)

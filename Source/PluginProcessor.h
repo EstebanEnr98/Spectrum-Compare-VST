@@ -481,6 +481,7 @@ public:
     std::atomic<int>   vizVuMode { 0 };   // v0.45: 0 VU, 1 PPM, 2 RMS movil (chips del panel VU)
     std::atomic<float> vizPeakL { -100.0f }, vizPeakR { -100.0f };
     std::atomic<float> vizPeakDb[4] { -100.0f, -100.0f, -100.0f, -100.0f }; // v0.68: pico de bloque dBFS L/R/M/S
+    std::atomic<int>   vizVuResetCh { -1 }; // v0.71: canal a reiniciar por clic en LED/numero (-1 = ninguno)
     std::atomic<float> vizRmsDb { -100.0f }, vizCorr { 0.0f };
     std::atomic<float> vizVu[8] { { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f },
                                   { -100.0f }, { -100.0f }, { -100.0f }, { -100.0f } };

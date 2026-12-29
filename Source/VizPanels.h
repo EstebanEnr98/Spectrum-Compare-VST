@@ -561,6 +561,7 @@ public:
                     && e.y >= cell.getY() + 4.0f && e.y < cell.getY() + 28.0f)
                 {
                     clipLatched[k] = false;
+                    proc.vizVuResetCh.store (k, std::memory_order_relaxed); // v0.71: reinicia la medicion del modulo
                     repaint();
                     return;
                 }
@@ -607,6 +608,21 @@ public:
 
         if (k >= 0)
         {
+            // v0.71: clic sobre un numero digital (retenido izq. / pico
+            // der.) = reiniciar la medicion del modulo (se confirma en
+            // mouseUp si no hubo arrastre)
+            const auto cell = gaugeCell (k);
+            const juce::Rectangle<float> leftNum (cell.getX() + 8.0f, cell.getBottom() - 23.0f, 98.0f, 17.0f);
+            const juce::Rectangle<float> rightNum (cell.getRight() - 106.0f, cell.getBottom() - 23.0f, 98.0f, 17.0f);
+
+            if (leftNum.contains (e.position) || rightNum.contains (e.position))
+            {
+                pendingResetCh = k;
+                pendingResetX = e.x;
+                pendingResetY = e.y;
+                return;
+            }
+
             dragChannel = k;
             dragStartY = e.y;
             dragStartTrim = getTrim (k);
@@ -622,8 +638,18 @@ public:
         }
     }
 
-    void mouseUp (const juce::MouseEvent&) override
+    void mouseUp (const juce::MouseEvent& e) override
     {
+        // v0.71: clic sin arrastre sobre un numero = reinicio de la medicion
+        if (pendingResetCh >= 0
+            && std::abs (e.x - pendingResetX) < 6 && std::abs (e.y - pendingResetY) < 6)
+        {
+            proc.vizVuResetCh.store (pendingResetCh, std::memory_order_relaxed);
+            clipLatched[pendingResetCh] = false;
+            repaint();
+        }
+
+        pendingResetCh = -1;
         dragChannel = -1;
     }
 
@@ -1050,6 +1076,8 @@ private:
 
     // v0.51: arrastre de trim en curso (hilo de UI)
     int   dragChannel = -1;
+    int   pendingResetCh = -1; // v0.71: clic en numero en curso (se dispara en mouseUp)
+    int   pendingResetX = 0, pendingResetY = 0;
     int   dragStartY = 0;
     float dragStartTrim = 0.0f;
 

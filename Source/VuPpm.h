@@ -114,6 +114,16 @@ public:
         valueReleaseMs = ms;
         valueReleaseCoef = ms > 0.5f ? (float) std::exp (-1.0 / (((double) ms / 1000.0) * sr)) : 0.0f;
     }
+
+    // v0.71: reinicio del seguidor de pico de un canal (clic en LED/numero)
+    void resetPeakChannel (int k) noexcept
+    {
+        if (k >= 0 && k < 4)
+        {
+            vuPeakDbfs[k] = 0.0;
+            peakHoldCnt[k] = 0.0;
+        }
+    }
     // v0.58: resuelve el resorte desde los ajustes de Meter Settings.
     // VU-mode 0 (VUMT 2): cascada detector RMS tau10ms + resorte — RISE =
     // primer cruce del 99 %, FALLBACK = caida al 1 %, OVERSHOOT = pico de
