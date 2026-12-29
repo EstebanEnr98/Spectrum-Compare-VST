@@ -14358,7 +14358,7 @@ void SpectrumEditor::restoreModSettings()
 // historial + reset), Fase (modo + reset del chequeo) y Espectrograma
 // (FFT/ventana/canal). El Espectro reserva su panel clasico de controles
 // solo en graphView con el menu desplegado; el VU ya lleva sus chips
-// (VU/PPM/RMS/LINK/FACTORY) dentro de su propio panel.
+// (VU/PPM/RMS/LINK) dentro de su propio panel.
 float SpectrumEditor::submenuHeightFor (int modIdx) const
 {
     if (modIdx < 0 || modIdx > 4 || ! modVisible[modIdx])

@@ -260,7 +260,6 @@ public:
     void resetLoudnessMeasurement();
     void requestPhaseStatsReset() { chkResetRequested.store (true, std::memory_order_relaxed); }
     // v0.78: valores VU de fabrica (solo parametros APVTS + trims/holds).
-    void resetVuFactoryDefaults();
     // v0.78: ABX ciego (X = A o B al azar, igualado en loudness al arrancar).
     bool startAbxTrial();
     bool answerAbx (bool guessIsB);

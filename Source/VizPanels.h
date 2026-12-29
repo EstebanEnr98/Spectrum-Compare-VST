@@ -634,13 +634,6 @@ public:
                 return;
             }
 
-            // v0.84: chip FACTORY (defaults VU). DWELL eliminado.
-            if (e.x >= 292 && e.x < 358)
-            {
-                proc.resetVuFactoryDefaults();
-                repaint();
-                return;
-            }
 
             int mode = -1;
             if (e.x >= 8 && e.x < 58)        mode = 0; // VU
@@ -745,14 +738,15 @@ public:
     void paint (juce::Graphics& g) override
     {
         g.fillAll (bg());
-        // v0.84: titulo a la izquierda tras los chips; el titulo centrado de
-        // la base quedaba tapado por el chip FACTORY en paneles angostos.
+        // v0.84: titulo a la izquierda tras los chips (el titulo centrado de
+        // la base quedaba tapado en paneles angostos). Sin chip FACTORY:
+        // no hay presets que restaurar.
         // Con mas de un modulo visible no se dibuja (mismo criterio que la base).
         if (! hideTitle)
         {
         g.setColour (VizUi::text());
         g.setFont (14.0f);
-        g.drawText (title, juce::Rectangle<float> (370.0f, 6.0f, 170.0f, 18.0f),
+        g.drawText (title, juce::Rectangle<float> (292.0f, 6.0f, 170.0f, 18.0f),
                     juce::Justification::centredLeft, false);
         }
         const int mode = effectiveMode(); // 0 VU, 1 PPM, 2 RMS (segun Meter Type)
@@ -781,14 +775,6 @@ public:
             g.drawText ("LINK", chipLink, juce::Justification::centred, false);
         }
 
-        // v0.84: chip FACTORY (defaults de fabrica VU). DWELL eliminado.
-        {
-            const juce::Rectangle<float> chipFact (292.0f, 6.0f, 66.0f, 22.0f);
-            g.setColour (juce::Colour (0xff222222));
-            g.fillRoundedRectangle (chipFact, 4.0f);
-            g.setColour (VizUi::dim());
-            g.drawText ("FACTORY", chipFact, juce::Justification::centred, false);
-        }
 
         // Leyenda de la aguja hold (naranja)
         g.setColour (juce::Colour (0xffffa61e));

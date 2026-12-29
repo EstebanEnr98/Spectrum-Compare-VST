@@ -2349,38 +2349,6 @@ void SpectrumProcessor::resetLoudnessMeasurement()
     loudnessResetRequested.store (true, std::memory_order_relaxed);
 }
 
-void SpectrumProcessor::resetVuFactoryDefaults()
-{
-    // Defaults de fabrica de la captura Standard VU (ver Parameters.cpp).
-    // Solo parametros: las constantes del motor medido no se tocan.
-    uiSetChoice (ParamIDs::vuMeterType, 0);
-    uiSetChoice (ParamIDs::vuMeterVuMode, 3); // VUMT 2 medido
-    uiSetFloat  (ParamIDs::vuMeterRiseMs, 300.0f);
-    uiSetFloat  (ParamIDs::vuMeterFallbackMs, 300.0f);
-    uiSetFloat  (ParamIDs::vuMeterOvershootPct, 1.0f);
-    uiSetFloat  (ParamIDs::vuMeterVUCalibration, -18.0f);
-    uiSetFloat  (ParamIDs::vuMeterPPMCalibration, -18.0f);
-    uiSetFloat  (ParamIDs::vuMeterRmsCalibration, -18.0f);
-    uiSetFloat  (ParamIDs::vuMeterRmsWindowMs, 300.0f);
-    uiSetFloat  (ParamIDs::vuMeterRmsSmoothingMs, 0.0f);
-    uiSetChoice (ParamIDs::vuMeterDetector, 3); // P-norm
-    uiSetFloat  (ParamIDs::vuMeterDetectorP, 4.5f);
-    uiSetFloat  (ParamIDs::vuMeterPeakReleaseMs, 15.0f);
-    uiSetFloat  (ParamIDs::vuMeterValueReleaseMs, 2000.0f);
-    uiSetFloat  (ParamIDs::vuMeterLedPeakDb, -6.0f);
-    uiSetFloat  (ParamIDs::vuMeterLedClipDb, 0.0f);
-    uiSetFloat  (ParamIDs::vuMeterClipHoldS, 5.0f);
-    uiSetFloat  (ParamIDs::vuMeterHoldNeedleS, 5.0f);
-    uiSetFloat  (ParamIDs::vuMeterDisplayHoldS, 5.0f);
-    for (int k = 0; k < 4; ++k)
-    {
-        vizVuTrim[k].store (0.0f, std::memory_order_relaxed);
-        setUiSetting (juce::String ("vuTrim") + juce::String (k), 0.0);
-    }
-    vizVuLink.store (false, std::memory_order_relaxed);
-    setUiSetting ("vuLink", false);
-    vizHoldReset.store (true, std::memory_order_relaxed);
-}
 
 bool SpectrumProcessor::startAbxTrial()
 {
