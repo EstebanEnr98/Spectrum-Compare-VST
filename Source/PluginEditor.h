@@ -221,30 +221,20 @@ struct ModuleHandle : public juce::Component
     }
 };
 
-// v0.84: manija de redimension (esquina inferior derecha) en layout libre 2D.
+// v0.84: zona de redimension invisible en layout libre 2D (como las
+// ventanas de Windows: esquinas y bordes agarran sin ningun indicador;
+// solo cambia el cursor). mode = mascara de bordes que se mueven:
+// 1 izq, 2 der, 4 arr, 8 abajo (esquina = dos bordes).
 struct ModuleResizeHandle : public juce::Component
 {
     int modIdx = -1;
-    int mode = 0; // 0 esquina (ancho+alto), 1 borde derecho (ancho), 2 borde inferior (alto)
-    std::function<void (int, int, int)> onResize;
+    int mode = 0; // mascara: 1 izq, 2 der, 4 arr, 8 abajo
+    std::function<void (int, int, int, int)> onResize; // idx, dx, dy, mascara
     std::function<void (int)> onDragEnd;
     int lastSX = 0, lastSY = 0;
     bool dragging = false;
 
     ModuleResizeHandle() { setMouseCursor (juce::MouseCursor::BottomRightCornerResizeCursor); }
-
-    void paint (juce::Graphics& g) override
-    {
-        if (mode != 0)
-            return; // tiras de borde invisibles (solo cursor)
-        const float w = float (getWidth()), h = float (getHeight());
-        g.setColour (juce::Colour (0xb81a1815));
-        g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 4.0f);
-        g.setColour (juce::Colour (0xffffb84d));
-        g.drawLine (3.0f, h - 3.0f, w - 3.0f, 3.0f, 1.6f);
-        g.drawLine (9.0f, h - 3.0f, w - 3.0f, 9.0f, 1.6f);
-        g.drawLine (15.0f, h - 3.0f, w - 3.0f, 15.0f, 1.6f);
-    }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
@@ -258,9 +248,9 @@ struct ModuleResizeHandle : public juce::Component
         const int sx = e.getScreenX(), sy = e.getScreenY();
         int dx = sx - lastSX, dy = sy - lastSY;
         lastSX = sx; lastSY = sy;
-        if (mode == 1) dy = 0;        // borde derecho: solo ancho
-        else if (mode == 2) dx = 0;   // borde inferior: solo alto
-        if ((dx != 0 || dy != 0) && onResize) onResize (modIdx, dx, dy);
+        if (! (mode & 3)) dx = 0; // sin bordes izq/der: solo alto
+        if (! (mode & 12)) dy = 0; // sin bordes arr/abajo: solo ancho
+        if ((dx != 0 || dy != 0) && onResize) onResize (modIdx, dx, dy, mode);
     }
 
     void mouseUp (const juce::MouseEvent&) override
@@ -1622,8 +1612,9 @@ public:
     // v0.84: layout libre 2D: rects normalizados al area de visualizacion,
     // lock independiente por modulo y manijas (mover / lock / resize).
     std::array<ModuleHandle, 5> modHandles;
-    std::array<ModuleResizeHandle, 5> modResizeHandles;
-    std::array<ModuleResizeHandle, 5> modEdgeHandlesH, modEdgeHandlesV; // v0.84: tiras resize (Espectro)
+    // v0.84: zonas de resize invisibles por modulo (NW,N,NE,E,SE,S,SW,W),
+    // estilo ventanas de Windows: se agarra de esquinas/bordes sin solapa.
+    std::array<std::array<ModuleResizeHandle, 8>, 5> modResizeZones;
     std::array<juce::Rectangle<float>, 5> modRectsNorm { { { 0.0f, 0.0f, 1.0f, 0.2f }, { 0.0f, 0.2f, 1.0f, 0.2f },
                                                           { 0.0f, 0.4f, 1.0f, 0.3f }, { 0.0f, 0.7f, 1.0f, 0.3f },
                                                           { 0.0f, 0.0f, 1.0f, 0.25f } } };
@@ -1633,7 +1624,8 @@ public:
     juce::Rectangle<float> moduleRectPx (int idx) const;
     void setModuleRectNorm (int idx, juce::Rectangle<float> px);
     void dragModuleTo (int idx, int dxPx, int dyPx);
-    void resizeModuleBy (int idx, int dwPx, int dhPx);
+    void resizeModuleBy (int idx, int dwPx, int dhPx, int mask);
+    void resolveModuleOverlaps (int protagonist); // v0.84: encaje sin solapes (-1 = al cargar)
     void toggleModuleLock (int idx);
     void resetModuleLayout();
     void defaultModuleRects();
