@@ -554,7 +554,6 @@ public:
             proc.vizVuTrim[k].store (juce::jlimit (-24.0f, 24.0f, t), std::memory_order_relaxed);
         }
         proc.vizVuLink.store (bool (proc.getUiSetting ("vuLink", false)), std::memory_order_relaxed);
-        dwellEnabled = bool (proc.getUiSetting ("vuDwell", false));
     }
 
     void timerCallback() override
@@ -593,19 +592,6 @@ public:
             }
         }
 
-        // v0.78: histograma de permanencia de la aguja (dwell, ~60 Hz).
-        if (dwellEnabled && isVisible())
-        {
-            for (int k = 0; k < 4; ++k)
-            {
-                const float v = valueAt (k);
-                if (v <= -99.0f) continue;
-                const int bin = juce::jlimit (0, 46, int ((v + 20.0f) * 2.0f));
-                ++dwellBins[k][bin];
-                ++dwellTotal[k];
-            }
-        }
-
         if (isVisible())
             repaint();
     }
@@ -638,24 +624,10 @@ public:
                 return;
             }
 
-            // v0.78: chip DWELL (histograma de permanencia) y FACTORY (defaults VU).
-            if (e.x >= 292 && e.x < 350)
-            {
-                dwellEnabled = ! dwellEnabled;
-                proc.setUiSetting ("vuDwell", dwellEnabled);
-                if (! dwellEnabled)
-                {
-                    for (auto& row : dwellBins) for (int& c : row) c = 0;
-                    for (int& t : dwellTotal) t = 0;
-                }
-                repaint();
-                return;
-            }
-            if (e.x >= 356 && e.x < 422)
+            // v0.84: chip FACTORY (defaults VU). DWELL eliminado.
+            if (e.x >= 292 && e.x < 358)
             {
                 proc.resetVuFactoryDefaults();
-                for (auto& row : dwellBins) for (int& c : row) c = 0;
-                for (int& t : dwellTotal) t = 0;
                 repaint();
                 return;
             }
@@ -763,7 +735,12 @@ public:
     void paint (juce::Graphics& g) override
     {
         g.fillAll (bg());
-        paintTitle (g);
+        // v0.84: titulo a la izquierda tras los chips; el titulo centrado de
+        // la base quedaba tapado por el chip FACTORY en paneles angostos.
+        g.setColour (VizUi::text());
+        g.setFont (14.0f);
+        g.drawText (title, juce::Rectangle<float> (370.0f, 6.0f, 170.0f, 18.0f),
+                    juce::Justification::centredLeft, false);
         const int mode = effectiveMode(); // 0 VU, 1 PPM, 2 RMS (segun Meter Type)
 
         // Selector VU / PPM / RMS
@@ -790,15 +767,9 @@ public:
             g.drawText ("LINK", chipLink, juce::Justification::centred, false);
         }
 
-        // v0.78: chips DWELL (histograma) y FACTORY (defaults de fabrica VU)
+        // v0.84: chip FACTORY (defaults de fabrica VU). DWELL eliminado.
         {
-            const juce::Rectangle<float> chipDwell (292.0f, 6.0f, 58.0f, 22.0f);
-            g.setColour (dwellEnabled ? juce::Colour (0xff4b3b1f) : juce::Colour (0xff222222));
-            g.fillRoundedRectangle (chipDwell, 4.0f);
-            g.setColour (dwellEnabled ? VizUi::accent() : VizUi::dim());
-            g.drawText ("DWELL", chipDwell, juce::Justification::centred, false);
-
-            const juce::Rectangle<float> chipFact (356.0f, 6.0f, 66.0f, 22.0f);
+            const juce::Rectangle<float> chipFact (292.0f, 6.0f, 66.0f, 22.0f);
             g.setColour (juce::Colour (0xff222222));
             g.fillRoundedRectangle (chipFact, 4.0f);
             g.setColour (VizUi::dim());
@@ -845,40 +816,6 @@ public:
                        (mode == 1 && meterType >= 1 && meterType <= 4) ? 1 : 0, meterType);
         }
 
-        // v0.78: histograma de permanencia + crest derivado (chips DWELL).
-        if (dwellEnabled)
-        {
-            const float stripY = float (getHeight()) - 36.0f;
-            const float stripX = 14.0f, stripW = float (getWidth()) - 28.0f;
-            const float cellW = stripW / 4.0f;
-            const char* names2[4] = { "L", "R", "M", "S" };
-            g.setFont (9.5f);
-            for (int k = 0; k < 4; ++k)
-            {
-                const float cx0 = stripX + float (k) * cellW;
-                int mx = 1;
-                for (int b = 0; b < 47; ++b) mx = juce::jmax (mx, dwellBins[k][b]);
-                for (int b = 0; b < 47; ++b)
-                {
-                    const float hgt = 16.0f * std::sqrt (float (dwellBins[k][b]) / float (mx));
-                    if (hgt < 0.5f) continue;
-                    g.setColour (VizUi::accent().withAlpha (0.75f));
-                    const float bw = cellW / 47.0f;
-                    g.fillRect (cx0 + float (b) * bw, stripY + 16.0f - hgt, juce::jmax (1.0f, bw - 0.5f), hgt);
-                }
-                int above0 = 0;
-                for (int b = 40; b < 47; ++b) above0 += dwellBins[k][b];
-                const float pct0 = dwellTotal[k] > 0 ? 100.0f * float (above0) / float (dwellTotal[k]) : 0.0f;
-                juce::String crestTxt;
-                if (k == 0) crestTxt = "crest " + VizUi::fmt (proc.measCrestDbL.load());
-                else if (k == 1) crestTxt = "crest " + VizUi::fmt (proc.measCrestDbR.load());
-                else crestTxt = "crest --";
-                g.setColour (VizUi::dim());
-                g.drawText (juce::String (names2[k]) + " " + crestTxt + " \u00b7 >0 VU " + juce::String (pct0, 0) + "%",
-                            juce::Rectangle<float> (cx0, stripY + 18.0f, cellW, 12.0f),
-                            juce::Justification::centred, false);
-            }
-        }
     }
 
 private:
@@ -920,8 +857,12 @@ private:
     // para que en modulos anchos y bajos no se aplasten los indicadores.
     juce::Rectangle<float> gaugeCell (int k) const
     {
+        // v0.84: la geometria simetrica que antes daba DWELL (recorte inferior
+        // de 38 px) pasa a ser el default cuando el modulo va junto a otros
+        // (panel bajo/apilado); en panel alto (VU solo) se conserva el area plena.
+        const float bottomTrim = float (getHeight()) < 520.0f ? 38.0f : 0.0f;
         const auto area = getLocalBounds().withTrimmedTop (40)
-                                .withTrimmedBottom (dwellEnabled ? 38.0f : 0.0f).reduced (14, 8);
+                                .withTrimmedBottom (bottomTrim).reduced (14, 8);
         const float W = (float) area.getWidth(), H = (float) area.getHeight();
         auto radiusFor = [] (float cw, float ch)
         {
@@ -1289,9 +1230,6 @@ private:
     }
 
     // v0.78: histograma de permanencia de la aguja (bins de 0.5 dB, -20..+3).
-    bool dwellEnabled = false;
-    int dwellBins[4][47] {};
-    int dwellTotal[4] {};
 
     // v0.51: arrastre de trim en curso (hilo de UI)
     int   dragChannel = -1;
