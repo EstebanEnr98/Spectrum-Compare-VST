@@ -7836,7 +7836,14 @@ void SpectrumEditor::paint (juce::Graphics& g)
     }
     g.drawImageAt (staticLayer, 0, 0);
     if (graphMenuExpanded && modVisible[3])
+    {
+        if (! spectrumBarRect.isEmpty()) // v0.84: fondo opaco (overlay en libre 2D)
+        {
+            g.setColour (VizUi::darkBg());
+            g.fillRect (spectrumBarRect);
+        }
         drawSpectrumSections (g); // v0.81: cajas de seccion del panel
+    }
     // Restaura el estado que la seccion estatica dejaba antes (ultimo
     // color de los labels de tick + fuente de 12 px) para la parte dinamica.
     g.setColour (juce::Colour (0xff8598a6));
@@ -14686,9 +14693,6 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
             r.setY (juce::jlimit (area.getY(), juce::jmax (area.getY(), area.getBottom() - r.getHeight()), r.getY()));
 
             const float subH = submenuHeightFor (i);
-            if (i == 3 && subH > 0.0f)
-                r.setHeight (juce::jmax (r.getHeight(), subH + 90.0f)); // el panel de secciones entra en el rect
-
             if (i == 0 || i == 1)
             {
                 auto& bar = i == 0 ? meterSubBar : phaseSubBar;
@@ -14712,7 +14716,11 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
                 if (subH > 0.0f)
                 {
                     spectrumBarRect = { r.getX(), r.getBottom() - subH, r.getWidth(), subH };
-                    graphOuter = r.withTrimmedBottom (subH);
+                    // v0.84: con altura de sobra el grafico se achica; si no,
+                    // el panel se monta sobre el grafico (overlay opaco) en
+                    // vez de empujar el rect sobre modulos vecinos.
+                    if (r.getHeight() - subH >= 130.0f)
+                        graphOuter = r.withTrimmedBottom (subH);
                 }
                 spectrumGraph = graphOuter;
             }
@@ -14727,7 +14735,8 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
             modHandles[i].setVisible (true);
             modHandles[i].toFront (false);
             modHandles[i].repaint();
-            modResizeHandles[i].setBounds (int (r.getRight()) - 29, int (r.getBottom()) - 29, 26, 26);
+            const int cornerY = i == 3 ? int (r.getBottom()) - 26 - 29 : int (r.getBottom()) - 29; // v0.84: no tapar el 20k
+            modResizeHandles[i].setBounds (int (r.getRight()) - 29, cornerY, 26, 26);
             modResizeHandles[i].setVisible (! modLocked[i]);
             modResizeHandles[i].toFront (false);
 
