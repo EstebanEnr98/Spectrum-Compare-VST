@@ -14462,11 +14462,11 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
         const float h = float (modHeights[i] * modScale);
         const juce::Rectangle<float> r (area.getX(), y, area.getWidth(), h);
 
-        // v0.84: la sub-barra del Meter (preset Streaming / Hist. / Reset LUFS)
-        // va ARRIBA del modulo, dentro del mismo slot (misma altura total,
-        // el resto de la pila no se mueve).
+        // v0.84: las sub-barras del Meter (preset Streaming / Hist. / Reset
+        // LUFS) y de Phase (Modo / Reset fase) van ARRIBA de su modulo,
+        // dentro del mismo slot (misma altura total, el resto no se mueve).
         juce::Rectangle<float> pr = r;
-        if (i == 0 && submenuHeightFor (i) > 0.0f)
+        if ((i == 0 || i == 1) && submenuHeightFor (i) > 0.0f)
             pr = { r.getX(), r.getY() + submenuHeightFor (i), r.getWidth(), r.getHeight() };
 
         if (panelOfMod[i] >= 0)
@@ -14490,7 +14490,7 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
         const float subH = submenuHeightFor (i);
         if (subH > 0.0f)
         {
-            const float barY = i == 0 ? y : y + h; // v0.84: Meter arriba; Phase/Spectrogram debajo (como siempre)
+            const float barY = (i == 0 || i == 1) ? y : y + h; // v0.84: Meter y Phase arriba; Spectrogram debajo (como siempre)
             const juce::Rectangle<float> barR (area.getX(), barY, area.getWidth(), subH);
             if (i == 0)
             {
