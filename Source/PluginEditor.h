@@ -148,79 +148,6 @@ struct ModuleSplitter : public juce::Component
     void mouseUp (const juce::MouseEvent&) override { if (onDragEnd) onDragEnd(); }
 };
 
-// v0.84: manija de modulo en layout libre 2D. Zona izquierda = arrastrar
-// (mover); zona derecha = candado (lock independiente por modulo, persiste).
-struct ModuleHandle : public juce::Component
-{
-    int modIdx = -1;
-    bool lockedState = false;
-    std::function<void (int)> onToggleLock;
-    std::function<void (int, int, int)> onDrag; // idx, dx, dy (px de pantalla)
-    std::function<void (int)> onDragEnd;
-    int lastSX = 0, lastSY = 0;
-    bool dragging = false;
-
-    ModuleHandle() { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
-
-    void paint (juce::Graphics& g) override
-    {
-        auto b = getLocalBounds().toFloat().reduced (0.5f);
-        g.setColour (juce::Colour (0xb81a1815));
-        g.fillRoundedRectangle (b, 4.0f);
-        g.setColour (lockedState ? juce::Colour (0xffffb84d) : juce::Colour (0x668a8071));
-        g.drawRoundedRectangle (b, 4.0f, 0.8f);
-
-        const juce::Colour gripCol = lockedState ? juce::Colour (0xff8a8071) : juce::Colour (0xffffb84d);
-        g.setColour (gripCol);
-        for (int rr = 0; rr < 3; ++rr)
-            for (int cc = 0; cc < 2; ++cc)
-                g.fillEllipse (6.0f + float (cc) * 5.0f, 4.0f + float (rr) * 5.0f, 2.2f, 2.2f);
-
-        // candado (zona derecha)
-        const float cx = float (getWidth()) - 10.0f, cy = float (getHeight()) * 0.5f + 2.0f;
-        g.setColour (lockedState ? juce::Colour (0xffffb84d) : juce::Colour (0xff8a8071));
-        g.fillRoundedRectangle (juce::Rectangle<float> (cx - 4.5f, cy - 1.0f, 9.0f, 7.0f), 1.5f);
-        g.drawEllipse (cx - 3.5f, cy - (lockedState ? 6.5f : 8.0f), 7.0f, 7.0f, 1.3f);
-    }
-
-    bool inLockZone (int x) const { return x >= getWidth() - 20; }
-
-    void mouseMove (const juce::MouseEvent& e) override
-    {
-        setMouseCursor (inLockZone (e.x)
-                        ? juce::MouseCursor (juce::MouseCursor::PointingHandCursor)
-                        : juce::MouseCursor (juce::MouseCursor::DraggingHandCursor));
-    }
-
-    void mouseDown (const juce::MouseEvent& e) override
-    {
-        if (inLockZone (e.x))
-        {
-            if (onToggleLock) onToggleLock (modIdx);
-            return;
-        }
-        if (lockedState)
-            return;
-        dragging = true;
-        lastSX = e.getScreenX(); lastSY = e.getScreenY();
-    }
-
-    void mouseDrag (const juce::MouseEvent& e) override
-    {
-        if (! dragging) return;
-        const int sx = e.getScreenX(), sy = e.getScreenY();
-        const int dx = sx - lastSX, dy = sy - lastSY;
-        lastSX = sx; lastSY = sy;
-        if ((dx != 0 || dy != 0) && onDrag) onDrag (modIdx, dx, dy);
-    }
-
-    void mouseUp (const juce::MouseEvent&) override
-    {
-        if (dragging && onDragEnd) onDragEnd (modIdx);
-        dragging = false;
-    }
-};
-
 // v0.84: zona de redimension invisible en layout libre 2D (como las
 // ventanas de Windows: esquinas y bordes agarran sin ningun indicador;
 // solo cambia el cursor). mode = mascara de bordes que se mueven:
@@ -1610,23 +1537,19 @@ public:
     int subPhaseModeIdx = -1, subSpectroFftIdx = -1, subSpectroWinIdx = -1, subSpectroChanIdx = -1;
     std::array<ModuleSplitter, 4> modSplitters;
     // v0.84: layout libre 2D: rects normalizados al area de visualizacion,
-    // lock independiente por modulo y manijas (mover / lock / resize).
-    std::array<ModuleHandle, 5> modHandles;
+    // resize por esquinas/bordes invisibles (sin lock).
     // v0.84: zonas de resize invisibles por modulo (NW,N,NE,E,SE,S,SW,W),
     // estilo ventanas de Windows: se agarra de esquinas/bordes sin solapa.
     std::array<std::array<ModuleResizeHandle, 8>, 5> modResizeZones;
     std::array<juce::Rectangle<float>, 5> modRectsNorm { { { 0.0f, 0.0f, 1.0f, 0.2f }, { 0.0f, 0.2f, 1.0f, 0.2f },
                                                           { 0.0f, 0.4f, 1.0f, 0.3f }, { 0.0f, 0.7f, 1.0f, 0.3f },
                                                           { 0.0f, 0.0f, 1.0f, 0.25f } } };
-    std::array<bool, 5> modLocked { false, false, false, false, false };
     bool modFreeLayout = true;
     juce::Rectangle<float> lastVizArea;
     juce::Rectangle<float> moduleRectPx (int idx) const;
     void setModuleRectNorm (int idx, juce::Rectangle<float> px);
-    void dragModuleTo (int idx, int dxPx, int dyPx);
     void resizeModuleBy (int idx, int dwPx, int dhPx, int mask);
     void resolveModuleOverlaps (int protagonist); // v0.84: encaje sin solapes (-1 = al cargar)
-    void toggleModuleLock (int idx);
     void resetModuleLayout();
     void defaultModuleRects();
     void applyLayoutTemplate (int t);

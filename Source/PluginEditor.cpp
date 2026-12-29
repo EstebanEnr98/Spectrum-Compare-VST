@@ -579,11 +579,6 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     for (int i = 0; i < 5; ++i)
     {
         const int idx = i;
-        addAndMakeVisible (modHandles[i]);
-        modHandles[i].modIdx = idx;
-        modHandles[i].onToggleLock = [this, idx] (int) { toggleModuleLock (idx); };
-        modHandles[i].onDrag = [this] (int m, int dx, int dy) { dragModuleTo (m, dx, dy); };
-        modHandles[i].onDragEnd = [this] (int) { saveModSettings(); };
         // v0.84: 8 zonas invisibles (esquinas y bordes estilo Windows).
         static const int zoneMasks[8] = { 5, 4, 6, 2, 10, 8, 9, 1 }; // NW N NE E SE S SW W
         static const juce::MouseCursor::StandardCursorType zoneCursors[8] =
@@ -14407,7 +14402,6 @@ void SpectrumEditor::saveModSettings()
         processor.setUiSetting (juce::String ("vizModY") + juce::String (i), double (nr.getY()));
         processor.setUiSetting (juce::String ("vizModW") + juce::String (i), double (nr.getWidth()));
         processor.setUiSetting (juce::String ("vizModHgt") + juce::String (i), double (nr.getHeight()));
-        processor.setUiSetting (juce::String ("vizModLock") + juce::String (i), modLocked[i]);
     }
     processor.setUiSetting ("vizModFree", modFreeLayout);
 }
@@ -14452,7 +14446,6 @@ void SpectrumEditor::restoreModSettings()
                                 float (double (processor.getUiSetting (juce::String ("vizModY") + suf, double (modRectsNorm[i].getY())))),
                                 float (double (processor.getUiSetting (juce::String ("vizModW") + suf, double (modRectsNorm[i].getWidth())))),
                                 float (double (processor.getUiSetting (juce::String ("vizModHgt") + suf, double (modRectsNorm[i].getHeight())))) };
-            modLocked[i] = bool (processor.getUiSetting (juce::String ("vizModLock") + suf, false));
         }
     }
     else
@@ -14569,83 +14562,9 @@ void SpectrumEditor::setModuleRectNorm (int idx, juce::Rectangle<float> px)
                                    px.getHeight() / a.getHeight() };
 }
 
-void SpectrumEditor::dragModuleTo (int idx, int dxPx, int dyPx)
-{
-    if (idx < 0 || idx > 4 || modLocked[idx] || ! modFreeLayout || lastVizArea.isEmpty())
-        return;
-
-    const auto& a = lastVizArea;
-    const auto oldR = moduleRectPx (idx);
-    auto r = oldR;
-    r.setX (r.getX() + float (dxPx));
-    r.setY (r.getY() + float (dyPx));
-    r.setX (juce::jlimit (a.getX(), juce::jmax (a.getX(), a.getRight() - r.getWidth()), r.getX()));
-    r.setY (juce::jlimit (a.getY(), juce::jmax (a.getY(), a.getBottom() - r.getHeight()), r.getY()));
-
-    std::vector<float> candX { a.getX(), a.getRight() }, candY { a.getY(), a.getBottom() };
-    for (int j = 0; j < 5; ++j)
-    {
-        if (j == idx || ! modVisible[j]) continue;
-        const auto o = moduleRectPx (j);
-        candX.push_back (o.getX()); candX.push_back (o.getRight());
-        candY.push_back (o.getY()); candY.push_back (o.getBottom());
-    }
-
-    const float snapT = 8.0f;
-    for (float c : candX)
-    {
-        if (std::abs (r.getX() - c) <= snapT) r.setX (c);
-        else if (std::abs (r.getRight() - c) <= snapT) r.setX (c - r.getWidth());
-    }
-    for (float c : candY)
-    {
-        if (std::abs (r.getY() - c) <= snapT) r.setY (c);
-        else if (std::abs (r.getBottom() - c) <= snapT) r.setY (c - r.getHeight());
-    }
-
-    r.setX (juce::jlimit (a.getX(), juce::jmax (a.getX(), a.getRight() - r.getWidth()), r.getX()));
-    r.setY (juce::jlimit (a.getY(), juce::jmax (a.getY(), a.getBottom() - r.getHeight()), r.getY()));
-
-    // v0.84: sin solapes al mover: bloquea contra los vecinos y desliza por
-    // ejes (nunca se monta sobre otro modulo).
-    auto overlapsAny = [this, idx] (const juce::Rectangle<float>& t)
-    {
-        for (int j = 0; j < 5; ++j)
-        {
-            if (j == idx || ! modVisible[j]) continue;
-            const auto in = t.getIntersection (moduleRectPx (j));
-            if (in.getWidth() > 1.0f && in.getHeight() > 1.0f)
-                return true;
-        }
-        return false;
-    };
-
-    bool pushOthers = false; // layout viejo ya solapado: el arrastrado manda
-    if (overlapsAny (r))
-    {
-        auto tx = r; tx.setY (oldR.getY());
-        auto ty = r; ty.setX (oldR.getX());
-        if (! overlapsAny (tx))
-            r = tx;
-        else if (! overlapsAny (ty))
-            r = ty;
-        else if (! overlapsAny (oldR))
-            r = oldR;
-        else
-            pushOthers = true;
-    }
-
-    setModuleRectNorm (idx, r);
-    if (pushOthers)
-        resolveModuleOverlaps (idx); // encaja achicando a los demas
-    staticLayerSig = 0; // v0.84: regenera la capa estatica (sin fantasmas al mover)
-    resized();
-    repaint();
-}
-
 void SpectrumEditor::resizeModuleBy (int idx, int dwPx, int dhPx, int mask)
 {
-    if (idx < 0 || idx > 4 || modLocked[idx] || ! modFreeLayout || lastVizArea.isEmpty())
+    if (idx < 0 || idx > 4 || ! modFreeLayout || lastVizArea.isEmpty())
         return;
 
     const auto& a = lastVizArea;
@@ -14742,7 +14661,6 @@ void SpectrumEditor::resizeModuleBy (int idx, int dwPx, int dhPx, int mask)
             if (j == idx || ! modVisible[j]) continue;
             const auto& o = rects[size_t (j)];
             if (! abutted (o, borde, oldCoord)) continue;
-            if (modLocked[j] && intrudes) { allowed = 0.0f; continue; }
             const float minS = borde <= 1 ? minWOf (j) : minHOf (j);
             float cand = nearEdgeOf (o, borde) + allowed;
             if (intrudes) // el vecino se achica: respetar su minimo
@@ -14762,7 +14680,7 @@ void SpectrumEditor::resizeModuleBy (int idx, int dwPx, int dhPx, int mask)
         }
         for (int j = 0; j < 5; ++j) // fase C: mover a los vecinos desbloqueados
         {
-            if (j == idx || ! modVisible[j] || modLocked[j]) continue;
+            if (j == idx || ! modVisible[j]) continue;
             auto& o = rects[size_t (j)];
             if (! abutted (o, borde, oldCoord)) continue;
             const float ne = nearEdgeOf (o, borde) + d;
@@ -14813,8 +14731,6 @@ void SpectrumEditor::resolveModuleOverlaps (int protagonist)
     // del otro, por el eje dado (0 = X, 1 = Y). True si aplico el ajuste.
     auto tryShrink = [&] (int victim, int other, int axis) -> bool
     {
-        if (modLocked[victim])
-            return false;
         auto& v = rects[size_t (victim)];
         const auto& o = rects[size_t (other)];
         if (axis == 0)
@@ -14899,25 +14815,9 @@ void SpectrumEditor::resolveModuleOverlaps (int protagonist)
             setModuleRectNorm (i, rects[size_t (i)]);
 }
 
-void SpectrumEditor::toggleModuleLock (int idx)
-{
-    if (idx < 0 || idx > 4)
-        return;
-    modLocked[idx] = ! modLocked[idx];
-    modHandles[idx].lockedState = modLocked[idx];
-    modHandles[idx].repaint();
-    saveModSettings();
-    resized(); // oculta/muestra la manija de resize segun lock
-}
-
 void SpectrumEditor::resetModuleLayout()
 {
     defaultModuleRects();
-    for (int i = 0; i < 5; ++i)
-    {
-        modLocked[i] = false;
-        modHandles[i].lockedState = false;
-    }
     saveModSettings();
     resized();
 }
@@ -15061,7 +14961,6 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
 
         for (int i = 0; i < 5; ++i)
         {
-            modHandles[i].setVisible (false);
             for (auto& zh : modResizeZones[size_t (i)])
                 zh.setVisible (false);
             if (! modVisible[i])
@@ -15112,16 +15011,8 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
                 panels[panelOfMod[i]]->setBounds (r.toType<int>());
             }
 
-            modHandles[i].lockedState = modLocked[i];
-            const int handleY = i == 3 ? int (r.getY()) + 34 : int (r.getY()) + 2; // v0.84: bajo el pincel (brush) del grafico
-            modHandles[i].setBounds (int (r.getRight()) - 62, handleY, 44, 18); // v0.84: corrida para no pisar la esquina NE de resize
-            modHandles[i].setVisible (true);
-            modHandles[i].toFront (false);
-            modHandles[i].repaint();
-
             // v0.84: zonas de resize invisibles en esquinas y bordes (como
             // las ventanas de Windows: sin solapa ni indicador visible).
-            if (! modLocked[i])
             {
                 const int cz = 14, ez = 6; // esquina / borde
                 const int x0 = int (r.getX()), y0 = int (r.getY());
@@ -15143,7 +15034,6 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
                 setZone (6, x0, y1 - cz, cz, cz);               // SW
                 setZone (7, x0, y0 + cz, ez, h - 2 * cz);       // W
             }
-            modHandles[i].toFront (false); // v0.84: la pildora mover/lock sobre las zonas
         }
 
         return spectrumGraph.isEmpty() ? spectrumGraph : spectrumGraph.withTrimmedBottom (26.0f);
@@ -15151,7 +15041,6 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
 
     for (int i = 0; i < 5; ++i)
     {
-        modHandles[i].setVisible (false);
         for (auto& zh : modResizeZones[size_t (i)])
             zh.setVisible (false);
     }
