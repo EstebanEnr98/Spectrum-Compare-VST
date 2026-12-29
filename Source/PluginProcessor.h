@@ -723,6 +723,7 @@ private:
     // Monitor HP/LP (solo escucha) y senal de test del VU (solo medidor).
     std::array<Biquad, 4> monitorFilters{}; // HP L/R, LP L/R
     float monCacheHpKey = -1.0f, monCacheLpKey = -1.0f;
+    float monCacheHpQKey = -1.0f, monCacheLpQKey = -1.0f; // v0.81
     std::vector<float> vuTestL, vuTestR;
     double vuTestPhase = 0.0;
     unsigned long long vuTestBurstPos = 0;

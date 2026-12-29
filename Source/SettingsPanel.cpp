@@ -254,8 +254,12 @@ namespace
             { "qcPdf", "Genera el informe QC/delivery como PDF de dos paginas (resumen + timeline)." },
             { "abx", "Ensayo ABX ciego: iguala la referencia con la mezcla en loudness, pone X (=A o B) al azar y registra aciertos." },
             { "tonal", "Mapa tonal estilo Tonal Balance Control sobre el grafico: contornos p10-p90 de mezcla (ambar) y referencia (azul) de los ultimos 5 minutos." },
+            { "tonalOnly", "Solo tonal: oculta las barras/curvas en vivo de la mezcla y la referencia (y el snapshot); sobre el grafico queda solo el mapa tonal p10-p90 contra la grilla. Al activarlo se enciende el mapa tonal." }, // v0.81
             { "lufsReset", "Reinicia la medicion LUFS completa (integrado, maximos, LRA, por canal, TP y detectores QC)." },
-            { "eqSuggest", "Muestra barras de EQ sugerida por octavas (31 Hz a 16 kHz) abajo del grafico: ganancia que igualaria el tono de la mezcla a la referencia, nivelada en banda ancha. Verde: subir esa zona; naranja: bajarla. Valores en dB, sin tilt." },
+            { "eqSuggest", "Muestra barras de EQ sugerida por octavas (31 Hz a 16 kHz) abajo del grafico: ganancia que igualaria el tono de la mezcla a la referencia, nivelada en banda ancha. Verde: subir esa zona; naranja: bajarla. Valores en dB, sin tilt. El promedio temporal, la zona muerta y la comparacion por zona ancha se ajustan en las filas siguientes." },
+            { "eqAvg", "Promedio temporal de la EQ sugerida: En vivo sigue las bandas RTA al instante (recalcula cada 0,5 s); 15 s (por defecto) estabiliza los valores promediando la energia en esa ventana; 60-120 s sirve para leer la seccion completa de la cancion." },
+            { "eqDead", "Zona muerta de la EQ sugerida: diferencias menores al umbral (en dB) se muestran en 0 y por encima se descuenta el umbral. Evita sugerencias por diferencias inaudibles o por energia repartida entre frecuencias vecinas." },
+            { "eqWide", "Comparacion por zona ancha: la energia de cada banda se compara en una ventana de ±1 octava solapada con las vecinas (por defecto). Si tu kick esta en 40 Hz y el de la referencia en 60 Hz, la zona tiene una fuerza similar y no se pide realzar 60 Hz. Apagado: comparacion clasica por octava (±1/2 octava)." },
             { "snapShow", "Superpone el snapshot de curvas capturado (mix en guiones claros, referencia en puntos celestes) sobre el analisis en vivo." },
             { "snapCapture", "Congela las curvas RTA actuales de mezcla y referencia como snapshot para comparar despues contra otra parte de la cancion." },
             { "eqCopy", "Copia al portapapeles la curva de EQ sugerida por octavas con sus valores en dB." }
@@ -503,7 +507,11 @@ void MeteringSettingsPanel::build()
         addActionRow ("ABX ciego (nuevo ensayo)", "abx", gGen);
         addActionRow ("Reiniciar medici\u00f3n LUFS", "lufsReset", gGen);
         addToggleRow ("Mapa tonal (Tonal Balance)", "tonal", gGen);
+        addToggleRow ("Solo tonal (solo el mapa tonal)", "tonalOnly", gGen); // v0.81
         addToggleRow ("EQ sugerida por octavas", "eqSuggest", gGen); // v0.79
+        addComboRow ("EQ sug.: promedio temporal", "eqAvg", { "En vivo", "5 s", "15 s", "30 s", "60 s", "120 s" }, gGen); // v0.81
+        addComboRow ("EQ sug.: zona muerta", "eqDead", { "0 dB", "1 dB", "2 dB", "3 dB" }, gGen); // v0.81
+        addToggleRow ("EQ sug.: comparar por zona ancha (±1 oct)", "eqWide", gGen); // v0.81
         addToggleRow ("Mostrar snapshot de curvas", "snapShow", gGen); // v0.79
         addActionRow ("Capturar snapshot de curvas", "snapCapture", gGen); // v0.79
         addActionRow ("Copiar curva EQ sugerida", "eqCopy", gGen); // v0.79

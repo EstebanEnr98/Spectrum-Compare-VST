@@ -416,6 +416,7 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     vuTestBurstPos = 0;
     for (auto& f : monitorFilters) f.reset();
     monCacheHpKey = monCacheLpKey = -1.0f;
+    monCacheHpQKey = monCacheLpQKey = -1.0f; // v0.81
 
 }
 
@@ -1029,10 +1030,12 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         if (monHpOn)
         {
             const float f = param (ParamIDs::monitorHpFreq);
-            if (f != monCacheHpKey)
+            const float q = param (ParamIDs::monitorHpQ); // v0.81
+            if (f != monCacheHpKey || q != monCacheHpQKey)
             {
                 monCacheHpKey = f;
-                const Biquad hp = Biquad::highPass (f, float (monSr));
+                monCacheHpQKey = q;
+                const Biquad hp = Biquad::highPass (f, float (monSr), q);
                 monitorFilters[0] = hp;
                 monitorFilters[1] = hp;
             }
@@ -1044,10 +1047,12 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         if (monLpOn)
         {
             const float f = param (ParamIDs::monitorLpFreq);
-            if (f != monCacheLpKey)
+            const float q = param (ParamIDs::monitorLpQ); // v0.81
+            if (f != monCacheLpKey || q != monCacheLpQKey)
             {
                 monCacheLpKey = f;
-                const Biquad lp = Biquad::lowPass (f, float (monSr));
+                monCacheLpQKey = q;
+                const Biquad lp = Biquad::lowPass (f, float (monSr), q);
                 monitorFilters[2] = lp;
                 monitorFilters[3] = lp;
             }

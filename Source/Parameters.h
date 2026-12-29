@@ -17,6 +17,8 @@ namespace ParamIDs
     inline constexpr const char* monitorHpFreq    = "monitorHpFreq";
     inline constexpr const char* monitorLpEnabled = "monitorLpEnabled";
     inline constexpr const char* monitorLpFreq    = "monitorLpFreq";
+    inline constexpr const char* monitorHpQ       = "monitorHpQ"; // v0.81
+    inline constexpr const char* monitorLpQ       = "monitorLpQ"; // v0.81
     // v0.78: senal de prueba interna SOLO para el panel VU (no sale por audio).
     inline constexpr const char* vuTestMode       = "vuTestMode";
 

@@ -18,14 +18,14 @@ struct Biquad
         return y;
     }
 
-    // RBJ low-pass / high-pass (Q = 0.7071, Butterworth) used by the
-    // monitor filters and band audition helpers.
-    static Biquad lowPass (float fc, float sr) noexcept
+    // RBJ low-pass / high-pass used by the monitor filters and band
+    // audition helpers. v0.81: Q ajustable (default Butterworth 0.7071).
+    static Biquad lowPass (float fc, float sr, float q = 0.7071067811865476f) noexcept
     {
         Biquad b;
         const float w0 = 2.0f * 3.14159265358979323846f * fc / sr;
         const float cosw = std::cos (w0);
-        const float alpha = std::sin (w0) / (2.0f * 0.7071067811865476f);
+        const float alpha = std::sin (w0) / (2.0f * (q < 0.05f ? 0.05f : q));
         const float a0 = 1.0f + alpha;
         b.b0 = ((1.0f - cosw) * 0.5f) / a0;
         b.b1 = (1.0f - cosw) / a0;
@@ -35,12 +35,12 @@ struct Biquad
         return b;
     }
 
-    static Biquad highPass (float fc, float sr) noexcept
+    static Biquad highPass (float fc, float sr, float q = 0.7071067811865476f) noexcept
     {
         Biquad b;
         const float w0 = 2.0f * 3.14159265358979323846f * fc / sr;
         const float cosw = std::cos (w0);
-        const float alpha = std::sin (w0) / (2.0f * 0.7071067811865476f);
+        const float alpha = std::sin (w0) / (2.0f * (q < 0.05f ? 0.05f : q));
         const float a0 = 1.0f + alpha;
         b.b0 = ((1.0f + cosw) * 0.5f) / a0;
         b.b1 = (-(1.0f + cosw)) / a0;

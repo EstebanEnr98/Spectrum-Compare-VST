@@ -903,9 +903,9 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
                        public juce::FileDragAndDropTarget
 {
 public:
-    static constexpr const char* kReleaseVersion = "0.80";
+    static constexpr const char* kReleaseVersion = "0.81";
     static constexpr int kAllInstrumentsId = 100;
-    static constexpr int kGraphPanelHeight = 242; // v0.79: + fila EQ/Snap/M/S
+    static constexpr int kGraphPanelHeight = 190; // v0.81: panel en 3 secciones + ganancias + slots
     // Reffrey reference adaptation: compensate the display slope of the
     // source analyzer (SPAN-like, 4.5 dB/oct by default) when projecting its
     // transcribed marks onto Ultimate Reference's RTA scale. This is a display
@@ -1032,13 +1032,21 @@ private:
     void showAbxDialog();
     void showAbxResult (bool correct);
     void setTonalEnabled (bool shouldShow);
-    void applyHpFilterCombo();
-    void applyLpFilterCombo();
-    void syncMonitorFilterCombos();
+    void setTonalOnly (bool shouldSolo); // v0.81
+    // v0.81: respuesta HP/LP dibujada y arrastrable en el grafico.
+    float monitorFilterResponseDb (bool isHighPass, float freq, float q) const;
+    void filterNodeScreenPos (bool isHighPass, float& x, float& y) const;
+    bool hitFilterNode (juce::Point<float> p, bool& isHighPass) const;
+    void updateFilterFromDrag (bool isHighPass, juce::Point<float> p);
+    void drawMonitorFilterResponses (juce::Graphics&);
+    void drawSpectrumSections (juce::Graphics&); // v0.81
     void tonalCaptureAndPercentiles();
     void drawTonalBalance (juce::Graphics&);
     // v0.79: EQ sugerida por octavas, snapshot de curvas, M/S rapido.
     void setEqSuggestEnabled (bool shouldShow);
+    void setEqAvgIdx (int idx); // v0.81: promedio temporal EQ sug.
+    void setEqDeadIdx (int idx); // v0.81: zona muerta EQ sug.
+    void setEqWideZone (bool wide); // v0.81: zona ancha ±1 oct
     void computeEqSuggest();
     void drawEqSuggest (juce::Graphics&);
     void captureSnapshot();
@@ -1061,6 +1069,7 @@ private:
     juce::int64 lufsHistLastMs = 0;
     // v0.78: mapa tonal (percentiles p10/p50/p90 de los ultimos ~5 min).
     bool tonalEnabled = false;
+    bool tonalOnly = false; // v0.81: ocultar trazas vivas; solo mapa tonal
     std::deque<std::array<float, 512>> tonalMixHist, tonalRefHist;
     std::array<float, 512> tonalMixP10{}, tonalMixP50{}, tonalMixP90{};
     std::array<float, 512> tonalRefP10{}, tonalRefP50{}, tonalRefP90{};
@@ -1084,12 +1093,28 @@ private:
     bool eqBandValid[10] = {};
     float eqDb[10] = {};
     juce::int64 eqLastMs = 0;
+    // v0.81: promedio exponencial en potencia por banda (ventana elegible),
+    // zona muerta y comparacion por zona ancha de la EQ sugerida.
+    double eqMixAcc[512] = {};
+    double eqRefAcc[512] = {};
+    bool eqAccValid = false;
+    int eqAccBands = 0;
+    juce::int64 eqAccLastMs = 0;
+    static constexpr int eqAvgSecs[6] = { 0, 5, 15, 30, 60, 120 };
+    int eqAvgIdx = 2; // 15 s por defecto
+    int eqDeadIdx = 1; // 1 dB por defecto
+    bool eqWideZone = true;
     bool snapEnabled = false;
     bool snapValid = false;
     bool snapHaveRef = false;
     int snapBandCount = 0;
     std::array<float, 512> snapMix{}, snapRef{};
     juce::int64 snapTimeMs = 0;
+    // v0.81: arrastre de nodos HP/LP + secciones del panel del Espectro.
+    static constexpr float kFilterDrawOffsetDb = -12.0f; // la respuesta se dibuja 12 dB bajo el 0 del eje
+    bool filterDragActive = false;
+    bool filterDragIsHp = true;
+    juce::Rectangle<float> spectrumSectionRects[6]; // v0.81: 2 filas x 3 secciones
     void setSoloBand (int index, bool enable);
 
     // Plot presentation: TDR Prism-style styles (bars / line / fill / half
@@ -1349,8 +1374,9 @@ public:
     // UI Controls
     WheelComboBox analyzerProfile, mode, hold, refs, bands, top, range, rate, tilt, anchor, zoom, detail, channel, axis, graphHeight, plotStyle, smoothing, presetAdapt; // v0.76 (rebuild): rueda circular. Sin selector de filtros 1/6 (rebuild 3): la densidad se define desde barras/detalle.
     WheelComboBox refOpacity;
-    // v0.78: monitor HP/LP (escucha) en controles rapidos.
-    WheelComboBox hpFilter, lpFilter;
+    // v0.78/v0.81: monitor HP/LP (escucha). v0.81: toggles; la frecuencia y
+    // la Q se arrastran desde la curva del grafico (sin presets fijos).
+    juce::TextButton hpFilterBtn{ "HP" }, lpFilterBtn{ "LP" };
     juce::Slider menuGainA, menuGainB, menuGainTrack;
     float refOpacityMul = 1.0f;
     PresetComboBox songs;
@@ -1364,7 +1390,7 @@ public:
                      graphMenuToggle{juce::String::fromUTF8("\xE2\x96\xB2")},
                      peakHoldButton{"Hold"},
                      stereoButton{scUtf8 ("Estéreo")}, monoButton{"Mono"}, sideButton{"Side"},
-                     audioMonoButton{scUtf8 ("Mono (audio)")}, tonalButton{"Tonal"},
+                     audioMonoButton{scUtf8 ("Mono (audio)")}, tonalButton{"Tonal"}, tonalOnlyButton{scUtf8 ("Solo tonal")}, // v0.81
                      eqButton{scUtf8 ("EQ sug.")}, snapButton{"Snap"},
                      midQuickButton{"M (Mid)"}, sideQuickButton{"S (Side)"}; // v0.78/v0.79
     SaveIconButton saveButton;
