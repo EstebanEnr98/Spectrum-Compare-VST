@@ -571,6 +571,21 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         modSplitters[i].onDrag = [this, idx] (int dy) { dragModuleBoundary (idx, dy); };
         modSplitters[i].onDragEnd = [this] { saveModSettings(); };
     }
+    // v0.84: manijas de layout libre 2D (mover / lock / resize) por modulo.
+    for (int i = 0; i < 5; ++i)
+    {
+        const int idx = i;
+        addAndMakeVisible (modHandles[i]);
+        addAndMakeVisible (modResizeHandles[i]);
+        modHandles[i].modIdx = idx;
+        modHandles[i].onToggleLock = [this, idx] (int) { toggleModuleLock (idx); };
+        modHandles[i].onDrag = [this] (int m, int dx, int dy) { dragModuleTo (m, dx, dy); };
+        modHandles[i].onDragEnd = [this] (int) { saveModSettings(); };
+        modResizeHandles[i].modIdx = idx;
+        modResizeHandles[i].onResize = [this] (int m, int dx, int dy) { resizeModuleBy (m, dx, dy); };
+        modResizeHandles[i].onDragEnd = [this] (int) { saveModSettings(); };
+    }
+
     restoreModSettings(); // v0.69: visibilidad/alturas de la ultima sesion (o migracion v0.68)
     applyModVisibility();
     setSize (1040, 780);
@@ -2509,6 +2524,8 @@ void SpectrumEditor::showSettingsMenu()
     menu.addItem (15021, scUtf8 ("Canal Side (L-R)/2"), true, channel.getSelectedId() == 5);
     menu.addItem (15024, scUtf8 ("Canal Stereo (potencia L/R)"), true, channel.getSelectedId() == 4); // v0.82
     menu.addItem (15025, scUtf8 ("Panel de filtros de escucha…"), true, false); // v0.83
+    menu.addItem (15026, scUtf8 ("Restablecer layout de módulos"), true, false); // v0.84
+    menu.addItem (15027, scUtf8 ("Layout libre 2D"), true, modFreeLayout); // v0.84
     menu.addItem (15012, scUtf8 ("Informe QC (HTML)..."));
     menu.addItem (15013, scUtf8 ("Informe QC (PDF)..."));
 
@@ -2743,6 +2760,18 @@ void SpectrumEditor::showSettingsMenu()
         if (choice == 15025) // v0.83
         {
             safe->showMonitorFilterBox();
+            return;
+        }
+        if (choice == 15026) // v0.84: reset a la pila clasica + desbloqueo total
+        {
+            safe->resetModuleLayout();
+            return;
+        }
+        if (choice == 15027) // v0.84: alterna libre 2D / pila clasica
+        {
+            safe->modFreeLayout = ! safe->modFreeLayout;
+            safe->saveModSettings();
+            safe->resized();
             return;
         }
         if (choice == 15024) // v0.82
@@ -7205,12 +7234,12 @@ void SpectrumEditor::resized()
         // debajo vuelven de layoutModules (la reserva se descuenta del area).
         auto areaFull = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (76).withTrimmedBottom (38);
         const float reservedGraph = reservedSubmenuHeight();
-        if (reservedGraph > 0.0f)
+        if (! modFreeLayout && reservedGraph > 0.0f) // v0.84: en libre las sub-barras van dentro de cada rect
             areaFull = areaFull.withHeight (juce::jmax (10.0f, areaFull.getHeight() - reservedGraph));
         graph = layoutModules (areaFull);
         if (modVisible[3])
         {
-            if (onlySpectrumModule() && spectrumBarRect.isEmpty()) // legado: % de altura cuando el Espectro es el unico modulo
+            if (! modFreeLayout && onlySpectrumModule() && spectrumBarRect.isEmpty()) // legado: % de altura cuando el Espectro es el unico modulo
                 graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
             // The delta lane geometry is shared by the curve and zone-bar views.
             if (deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2))
@@ -7347,12 +7376,12 @@ void SpectrumEditor::resized()
     // v0.69: pila modular (igual que en graphView)
     auto areaFull = all.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (76).withTrimmedBottom (39);
     const float reservedNormal = reservedSubmenuHeight(); // v0.80
-    if (reservedNormal > 0.0f)
+    if (! modFreeLayout && reservedNormal > 0.0f) // v0.84: en libre van dentro de cada rect
         areaFull = areaFull.withHeight (juce::jmax (10.0f, areaFull.getHeight() - reservedNormal));
     graph = layoutModules (areaFull);
     if (modVisible[3])
     {
-        if (onlySpectrumModule())
+        if (! modFreeLayout && onlySpectrumModule())
             graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
         if (deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2))
         {
@@ -14314,11 +14343,21 @@ void SpectrumEditor::saveModSettings()
     {
         processor.setUiSetting (juce::String ("vizModVis") + juce::String (i), modVisible[i]);
         processor.setUiSetting (juce::String ("vizModH") + juce::String (i), modHeights[i]);
+        // v0.84: layout libre 2D (rects normalizados + lock por modulo).
+        const auto& nr = modRectsNorm[i];
+        processor.setUiSetting (juce::String ("vizModX") + juce::String (i), double (nr.getX()));
+        processor.setUiSetting (juce::String ("vizModY") + juce::String (i), double (nr.getY()));
+        processor.setUiSetting (juce::String ("vizModW") + juce::String (i), double (nr.getWidth()));
+        processor.setUiSetting (juce::String ("vizModHgt") + juce::String (i), double (nr.getHeight()));
+        processor.setUiSetting (juce::String ("vizModLock") + juce::String (i), modLocked[i]);
     }
+    processor.setUiSetting ("vizModFree", modFreeLayout);
 }
 
 void SpectrumEditor::restoreModSettings()
 {
+    modFreeLayout = bool (processor.getUiSetting ("vizModFree", true)); // v0.84: libre 2D por defecto
+
     const bool hasMod = ! processor.getUiSetting ("vizModVis3", juce::var()).isVoid();
 
     if (! hasMod)
@@ -14327,6 +14366,7 @@ void SpectrumEditor::restoreModSettings()
         const int oldTab = juce::jlimit (0, 4, int (processor.getUiSetting ("vizTab", 3)));
         for (int i = 0; i < 5; ++i)
             modVisible[i] = (i == oldTab);
+        defaultModuleRects(); // v0.84: pila clasica como layout libre inicial
         return;
     }
 
@@ -14342,6 +14382,26 @@ void SpectrumEditor::restoreModSettings()
 
     if (! any)
         modVisible[3] = true;
+
+    // v0.84: rects/locks del layout libre; sin datos guardados, la pila
+    // clasica (segun visibilidad y alturas) es el punto de partida.
+    const bool haveRects = ! processor.getUiSetting ("vizModX0", juce::var()).isVoid();
+    if (haveRects)
+    {
+        for (int i = 0; i < 5; ++i)
+        {
+            const juce::String suf = juce::String (i);
+            modRectsNorm[i] = { float (double (processor.getUiSetting (juce::String ("vizModX") + suf, double (modRectsNorm[i].getX())))),
+                                float (double (processor.getUiSetting (juce::String ("vizModY") + suf, double (modRectsNorm[i].getY())))),
+                                float (double (processor.getUiSetting (juce::String ("vizModW") + suf, double (modRectsNorm[i].getWidth())))),
+                                float (double (processor.getUiSetting (juce::String ("vizModHgt") + suf, double (modRectsNorm[i].getHeight())))) };
+            modLocked[i] = bool (processor.getUiSetting (juce::String ("vizModLock") + suf, false));
+        }
+    }
+    else
+    {
+        defaultModuleRects();
+    }
 }
 
 // v0.80: sub-menus visuales por modulo. Cada modulo visible reserva una
@@ -14429,6 +14489,147 @@ void SpectrumEditor::syncSubBarLabels()
     }
 }
 
+//==============================================================================
+// v0.84: layout libre 2D de modulos. Rects normalizados al area de
+// visualizacion (sobreviven al resize de la ventana), lock independiente
+// por modulo, snap magnetico a bordes del area y de otros modulos (8 px).
+juce::Rectangle<float> SpectrumEditor::moduleRectPx (int idx) const
+{
+    const auto n = modRectsNorm[size_t (idx)];
+    const auto& a = lastVizArea;
+    return { a.getX() + n.getX() * a.getWidth(), a.getY() + n.getY() * a.getHeight(),
+             n.getWidth() * a.getWidth(), n.getHeight() * a.getHeight() };
+}
+
+void SpectrumEditor::setModuleRectNorm (int idx, juce::Rectangle<float> px)
+{
+    const auto& a = lastVizArea;
+    if (a.getWidth() <= 0.0f || a.getHeight() <= 0.0f)
+        return;
+    modRectsNorm[size_t (idx)] = { (px.getX() - a.getX()) / a.getWidth(),
+                                   (px.getY() - a.getY()) / a.getHeight(),
+                                   px.getWidth() / a.getWidth(),
+                                   px.getHeight() / a.getHeight() };
+}
+
+void SpectrumEditor::dragModuleTo (int idx, int dxPx, int dyPx)
+{
+    if (idx < 0 || idx > 4 || modLocked[idx] || ! modFreeLayout || lastVizArea.isEmpty())
+        return;
+
+    const auto& a = lastVizArea;
+    auto r = moduleRectPx (idx);
+    r.setX (r.getX() + float (dxPx));
+    r.setY (r.getY() + float (dyPx));
+    r.setX (juce::jlimit (a.getX(), juce::jmax (a.getX(), a.getRight() - r.getWidth()), r.getX()));
+    r.setY (juce::jlimit (a.getY(), juce::jmax (a.getY(), a.getBottom() - r.getHeight()), r.getY()));
+
+    std::vector<float> candX { a.getX(), a.getRight() }, candY { a.getY(), a.getBottom() };
+    for (int j = 0; j < 5; ++j)
+    {
+        if (j == idx || ! modVisible[j]) continue;
+        const auto o = moduleRectPx (j);
+        candX.push_back (o.getX()); candX.push_back (o.getRight());
+        candY.push_back (o.getY()); candY.push_back (o.getBottom());
+    }
+
+    const float snapT = 8.0f;
+    for (float c : candX)
+    {
+        if (std::abs (r.getX() - c) <= snapT) r.setX (c);
+        else if (std::abs (r.getRight() - c) <= snapT) r.setX (c - r.getWidth());
+    }
+    for (float c : candY)
+    {
+        if (std::abs (r.getY() - c) <= snapT) r.setY (c);
+        else if (std::abs (r.getBottom() - c) <= snapT) r.setY (c - r.getHeight());
+    }
+
+    r.setX (juce::jlimit (a.getX(), juce::jmax (a.getX(), a.getRight() - r.getWidth()), r.getX()));
+    r.setY (juce::jlimit (a.getY(), juce::jmax (a.getY(), a.getBottom() - r.getHeight()), r.getY()));
+    setModuleRectNorm (idx, r);
+    resized();
+}
+
+void SpectrumEditor::resizeModuleBy (int idx, int dwPx, int dhPx)
+{
+    if (idx < 0 || idx > 4 || modLocked[idx] || ! modFreeLayout || lastVizArea.isEmpty())
+        return;
+
+    const auto& a = lastVizArea;
+    const float minW = idx == 3 ? 190.0f : 110.0f;
+    const float minH = idx == 3 ? 140.0f : 70.0f;
+    auto r = moduleRectPx (idx);
+    r.setWidth (juce::jmax (minW, r.getWidth() + float (dwPx)));
+    r.setHeight (juce::jmax (minH, r.getHeight() + float (dhPx)));
+
+    std::vector<float> candR { a.getRight() }, candB { a.getBottom() };
+    for (int j = 0; j < 5; ++j)
+    {
+        if (j == idx || ! modVisible[j]) continue;
+        const auto o = moduleRectPx (j);
+        candR.push_back (o.getX()); candR.push_back (o.getRight());
+        candB.push_back (o.getY()); candB.push_back (o.getBottom());
+    }
+
+    const float snapT = 8.0f;
+    for (float c : candR)
+        if (std::abs (r.getRight() - c) <= snapT && c - r.getX() >= minW)
+            r.setWidth (c - r.getX());
+    for (float c : candB)
+        if (std::abs (r.getBottom() - c) <= snapT && c - r.getY() >= minH)
+            r.setHeight (c - r.getY());
+
+    if (r.getRight() > a.getRight())  r.setWidth (juce::jmax (minW, a.getRight() - r.getX()));
+    if (r.getBottom() > a.getBottom()) r.setHeight (juce::jmax (minH, a.getBottom() - r.getY()));
+    setModuleRectNorm (idx, r);
+    resized();
+}
+
+void SpectrumEditor::toggleModuleLock (int idx)
+{
+    if (idx < 0 || idx > 4)
+        return;
+    modLocked[idx] = ! modLocked[idx];
+    modHandles[idx].lockedState = modLocked[idx];
+    modHandles[idx].repaint();
+    saveModSettings();
+    resized(); // oculta/muestra la manija de resize segun lock
+}
+
+void SpectrumEditor::resetModuleLayout()
+{
+    defaultModuleRects();
+    for (int i = 0; i < 5; ++i)
+    {
+        modLocked[i] = false;
+        modHandles[i].lockedState = false;
+    }
+    saveModSettings();
+    resized();
+}
+
+void SpectrumEditor::defaultModuleRects()
+{
+    // Pila vertical clasica sobre los modulos visibles (punto de partida y
+    // reset): alturas proporcionales a modHeights, ancho completo.
+    double sum = 0.0;
+    for (int i = 0; i < 5; ++i)
+        if (modVisible[i])
+            sum += modHeights[i];
+    if (sum <= 0.0)
+        return;
+
+    float y = 0.0f;
+    for (int i = 0; i < 5; ++i)
+    {
+        if (! modVisible[i]) continue;
+        const float hh = float (modHeights[i] / sum);
+        modRectsNorm[size_t (i)] = { 0.0f, y, 1.0f, hh };
+        y += hh;
+    }
+}
+
 juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> area)
 {
     const auto panels = vizPanelPtrs(); // meter, phase, vu, spectro
@@ -14439,6 +14640,89 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
     phaseSubBar.setVisible (false);
     spectroSubBar.setVisible (false);
     spectrumBarRect = {};
+
+    lastVizArea = area;
+
+    if (modFreeLayout)
+    {
+        // v0.84: cada modulo visible ocupa su rect libre (normalizado);
+        // las sub-barras van DENTRO del rect (Meter/Phase arriba, como en
+        // la pila; Spectrograma abajo) y el panel de secciones del Espectro
+        // abajo de su grafico, dentro de su rect.
+        for (auto& sp : modSplitters)
+            sp.setVisible (false);
+
+        juce::Rectangle<float> spectrumGraph;
+
+        for (int i = 0; i < 5; ++i)
+        {
+            modHandles[i].setVisible (false);
+            modResizeHandles[i].setVisible (false);
+            if (! modVisible[i])
+                continue;
+
+            auto r = moduleRectPx (i);
+            const float minW = i == 3 ? 190.0f : 110.0f;
+            const float minH = i == 3 ? 140.0f : 70.0f;
+            r.setWidth (juce::jmax (r.getWidth(), minW));
+            r.setHeight (juce::jmax (r.getHeight(), minH));
+            r.setX (juce::jlimit (area.getX(), juce::jmax (area.getX(), area.getRight() - r.getWidth()), r.getX()));
+            r.setY (juce::jlimit (area.getY(), juce::jmax (area.getY(), area.getBottom() - r.getHeight()), r.getY()));
+
+            const float subH = submenuHeightFor (i);
+            if (i == 3 && subH > 0.0f)
+                r.setHeight (juce::jmax (r.getHeight(), subH + 90.0f)); // el panel de secciones entra en el rect
+
+            if (i == 0 || i == 1)
+            {
+                auto& bar = i == 0 ? meterSubBar : phaseSubBar;
+                const juce::Rectangle<float> barR (r.getX(), r.getY(), r.getWidth(), subH);
+                bar.setBounds (barR.toType<int>());
+                bar.setVisible (true);
+                layoutSubBarButtons (i, barR);
+                panels[panelOfMod[i]]->setBounds (r.withTrimmedTop (subH).toType<int>());
+            }
+            else if (i == 4)
+            {
+                const juce::Rectangle<float> barR (r.getX(), r.getBottom() - subH, r.getWidth(), subH);
+                spectroSubBar.setBounds (barR.toType<int>());
+                spectroSubBar.setVisible (true);
+                layoutSubBarButtons (4, barR);
+                panels[panelOfMod[i]]->setBounds (r.withTrimmedBottom (subH).toType<int>());
+            }
+            else if (i == 3)
+            {
+                auto graphOuter = r;
+                if (subH > 0.0f)
+                {
+                    spectrumBarRect = { r.getX(), r.getBottom() - subH, r.getWidth(), subH };
+                    graphOuter = r.withTrimmedBottom (subH);
+                }
+                spectrumGraph = graphOuter;
+            }
+            else
+            {
+                panels[panelOfMod[i]]->setBounds (r.toType<int>());
+            }
+
+            modHandles[i].lockedState = modLocked[i];
+            modHandles[i].setBounds (int (r.getRight()) - 46, int (r.getY()) + 2, 44, 18);
+            modHandles[i].setVisible (true);
+            modHandles[i].toFront (false);
+            modHandles[i].repaint();
+            modResizeHandles[i].setBounds (int (r.getRight()) - 16, int (r.getBottom()) - 16, 16, 16);
+            modResizeHandles[i].setVisible (! modLocked[i]);
+            modResizeHandles[i].toFront (false);
+        }
+
+        return spectrumGraph.isEmpty() ? spectrumGraph : spectrumGraph.withTrimmedBottom (26.0f);
+    }
+
+    for (int i = 0; i < 5; ++i)
+    {
+        modHandles[i].setVisible (false);
+        modResizeHandles[i].setVisible (false);
+    }
 
     double sumH = 0.0;
     for (int i = 0; i < 5; ++i)
