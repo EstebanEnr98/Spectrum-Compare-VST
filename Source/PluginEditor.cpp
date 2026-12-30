@@ -928,6 +928,11 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         processor.setMonitorMode (0); // v0.84: Stereo = mezcla normal sin modificar
     };
 
+    // v0.84: fondo continuo de la tira CANAL (detras de los 7 segmentos)
+    addAndMakeVisible (channelStripBackground);
+    channelStripBackground.setInterceptsMouseClicks (false, false);
+    channelStripBackground.toBack();
+
     // v0.84: segmentos L/R de la fila CANAL (mismo patron toggle -> Stereo id 4)
     leftQuickButton.setClickingTogglesState (true);
     leftQuickButton.setToggleState (channel.getSelectedId() == 2, juce::dontSendNotification);
@@ -2923,6 +2928,7 @@ void SpectrumEditor::updateVisibility()
     rightQuickButton.setVisible (graphView && showGraphPanel); // v0.84: segmento R
     channelMonoIconBtn.setVisible (graphView && showGraphPanel); // v0.84: icono Mono
     channelStereoIconBtn.setVisible (graphView && showGraphPanel); // v0.84: icono Stereo
+    channelStripBackground.setVisible (graphView && showGraphPanel); // v0.84: fondo continuo de la tira
     for (auto* s : { &menuGainA, &menuGainB, &menuGainTrack })
         s->setVisible (showGraphPanel);
 
@@ -3663,12 +3669,27 @@ void SpectrumEditor::layoutSpectrumSectionControls()
             // vive en la barra inferior; opacidad de referencia fija en 100%).
             // Los botones rapidos de canal quedan centrados en la caja CANAL.
             {
-                auto canalMid = secRect (0, 2);
-                canalMid.setY (canalMid.getY() + 18);
-                // v0.84: fila CANAL segmentada [icono][Mono][L][S][R][Sides][icono]
-                placeInSection (canalMid, { { &channelMonoIconBtn, 46 }, { &midQuickButton, 92 }, { &leftQuickButton, 44 },
-                                             { &sideQuickButton, 44 }, { &rightQuickButton, 44 }, { &stereoQuickButton, 92 },
-                                             { &channelStereoIconBtn, 46 } }, 0); // v0.84: gap 0 = tira unida estilo referencia
+                // v0.84: tira CANAL continua estilo captura — ancho de la caja
+                // (margen 8 por lado), alto proporcional a la imagen (47-48 px
+                // sobre 372) y centrada bajo el rotulo CANAL. Sin huecos.
+                auto canalBox = secRect (0, 2);
+                canalBox.setHeight (2 * (secH + secGap) - secGap);
+                const int stripW = juce::jmax (48, canalBox.getWidth() - 16);
+                const int stripH = juce::jlimit (26, 46, juce::roundToInt (float (stripW) * 0.13f));
+                const int stripX = canalBox.getCentreX() - stripW / 2;
+                const int stripY = canalBox.getY() + 15 + juce::jmax (0, (canalBox.getHeight() - 15 - stripH) / 2);
+                channelStripBackground.setBounds (stripX, stripY, stripW, stripH);
+                juce::Component* segs[7] = { &channelMonoIconBtn, &midQuickButton, &leftQuickButton,
+                                             &sideQuickButton, &rightQuickButton, &stereoQuickButton, &channelStereoIconBtn };
+                static const float relW[7] = { 48.0f, 80.0f, 33.0f, 35.0f, 34.0f, 79.0f, 47.0f }; // proporciones medidas de la captura (iconos casi cuadrados)
+                int segX = stripX;
+                for (int i = 0; i < 7; ++i)
+                {
+                    const int segW = (i == 6) ? (stripX + stripW - segX)
+                                              : juce::roundToInt (float (stripW) * relW[i] / 356.0f);
+                    segs[i]->setBounds (segX, stripY, segW, stripH);
+                    segX += segW;
+                }
             }
             placeInSection (secRect (1, 0), { { &hpFilterBtn, 52 }, { &bpFilterBtn, 52 }, { &lpFilterBtn, 52 }, { &filterBoxBtn, 76 } }); // v0.83: +BP +panel
             placeInSection (secRect (1, 1), { { &tonalButton, 62 }, { &tonalOnlyButton, 88 }, { &eqButton, 84 }, { &snapButton, 72 } }); // v0.81: + Solo tonal
