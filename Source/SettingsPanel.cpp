@@ -12,6 +12,10 @@ namespace
     const juce::Colour kDim   { 0xff9a9a9a };
     const juce::Colour kAccent{ 0xffe8a52e };
 
+    // v0.84 fix mojibake: String(const char*) es ASCII; los literales con
+    // ±/…/acentos van por aca (CharPointer_UTF8).
+    juce::String stUtf8 (const char* text) { return juce::String (juce::CharPointer_UTF8 (text)); }
+
     constexpr int kRailW = 110;
 
     struct Def
@@ -179,7 +183,7 @@ namespace
             { ParamIDs::monitorHpFreq, "Frecuencia del high-pass de monitor (Hz). Los combos rapidos usan valores redondos (20 a 100 Hz)." },
             { ParamIDs::monitorLpEnabled, "Low-pass de MONITOR (solo escucha): recorta agudos al escuchar sin tocar las mediciones ni el analisis." },
             { ParamIDs::monitorLpFreq, "Frecuencia del low-pass de monitor (Hz/kHz). Los combos rapidos usan pasos de 8 a 20 kHz." },
-            { ParamIDs::monitorBpEnabled, "Band-pass de MONITOR (solo escucha): aisla la banda alrededor de su centro sin tocar mediciones ni analisis. Nodo BP arrastrable en el grafico y frecuencias escritas en el panel Filtros…" },
+            { ParamIDs::monitorBpEnabled, stUtf8 ("Band-pass de MONITOR (solo escucha): aisla la banda alrededor de su centro sin tocar mediciones ni analisis. Nodo BP arrastrable en el grafico y frecuencias escritas en el panel Filtros…") },
             { ParamIDs::monitorBpFreq, "Centro del band-pass de monitor (Hz/kHz)." },
             { ParamIDs::monitorHpQ, "Q del high-pass de monitor. 1.0 = Q REAL maximally plana (Butterworth, sin pico junto al corte); la interna del biquad es la mostrada x 0.7071. Valores mayores agregan resonancia en el corte. Fija por defecto: el nodo del grafico ya no la mueve." },
             { ParamIDs::monitorLpQ, "Q del low-pass de monitor. 1.0 = Q REAL maximally plana (Butterworth, sin pico); ver HP Q." },
@@ -273,7 +277,7 @@ namespace
             { "eqSuggest", "Muestra barras de EQ sugerida por octavas (31 Hz a 16 kHz) abajo del grafico: ganancia que igualaria el tono de la mezcla a la referencia, nivelada en banda ancha. Verde: subir esa zona; naranja: bajarla. Valores en dB, sin tilt. El promedio temporal, la zona muerta y la comparacion por zona ancha se ajustan en las filas siguientes." },
             { "eqAvg", "Promedio temporal de la EQ sugerida: En vivo sigue las bandas RTA al instante (recalcula cada 0,5 s); 15 s (por defecto) estabiliza los valores promediando la energia en esa ventana; 60-120 s sirve para leer la seccion completa de la cancion." },
             { "eqDead", "Zona muerta de la EQ sugerida: diferencias menores al umbral (en dB) se muestran en 0 y por encima se descuenta el umbral. Evita sugerencias por diferencias inaudibles o por energia repartida entre frecuencias vecinas." },
-            { "eqWide", "Comparacion por zona ancha: la energia de cada banda se compara en una ventana de ±1 octava solapada con las vecinas (por defecto). Si tu kick esta en 40 Hz y el de la referencia en 60 Hz, la zona tiene una fuerza similar y no se pide realzar 60 Hz. Apagado: comparacion clasica por octava (±1/2 octava)." },
+            { "eqWide", stUtf8 ("Comparacion por zona ancha: la energia de cada banda se compara en una ventana de ±1 octava solapada con las vecinas (por defecto). Si tu kick esta en 40 Hz y el de la referencia en 60 Hz, la zona tiene una fuerza similar y no se pide realzar 60 Hz. Apagado: comparacion clasica por octava (±1/2 octava).") },
             { "snapShow", "Superpone el snapshot de curvas capturado (mix en guiones claros, referencia en puntos celestes) sobre el analisis en vivo." },
             { "snapCapture", "Congela las curvas RTA actuales de mezcla y referencia como snapshot para comparar despues contra otra parte de la cancion." },
             { "eqCopy", "Copia al portapapeles la curva de EQ sugerida por octavas con sus valores en dB." }
@@ -503,7 +507,7 @@ void MeteringSettingsPanel::build()
         addComboRow ("Lectura delta", "deltaRead",
                      { "Peaks", "LUFS" }, gDelta);
         addComboRow ("Ventana delta", "deltaWindow",
-                     { "Instant\u00e1neo", "Corto (1 s)", "Medio (3 s)", "Largo (10 s)" }, gDelta);
+                     { stUtf8 ("Instant\u00e1neo"), "Corto (1 s)", "Medio (3 s)", "Largo (10 s)" }, gDelta);
 
         addToggleRow ("Curva Delta (A-B)", "deltaCurve", gDelta);
         addToggleRow ("Promedio de slots", "deltaAvg",   gDelta);
@@ -513,18 +517,18 @@ void MeteringSettingsPanel::build()
         addActionRow ("Exportar PNG",          "png",          gGen);
         addActionRow ("Exportar CSV",          "csv",          gGen);
         addActionRow ("Tabla de fingerprints", "fingerprints", gGen);
-        addActionRow ("Estado de medici\u00f3n", "state", gGen);
+        addActionRow (stUtf8 ("Estado de medici\u00f3n"), "state", gGen);
         addActionRow ("Coach de referencia", "coach", gGen);
         addActionRow ("Informe QC (HTML)...", "qcHtml", gGen);
         addActionRow ("Informe QC (PDF)...", "qcPdf", gGen);
         addActionRow ("ABX ciego (nuevo ensayo)", "abx", gGen);
-        addActionRow ("Reiniciar medici\u00f3n LUFS", "lufsReset", gGen);
+        addActionRow (stUtf8 ("Reiniciar medici\u00f3n LUFS"), "lufsReset", gGen);
         addToggleRow ("Mapa tonal (Tonal Balance)", "tonal", gGen);
         addToggleRow ("Solo tonal (solo el mapa tonal)", "tonalOnly", gGen); // v0.81
         addToggleRow ("EQ sugerida por octavas", "eqSuggest", gGen); // v0.79
         addComboRow ("EQ sug.: promedio temporal", "eqAvg", { "En vivo", "5 s", "15 s", "30 s", "60 s", "120 s" }, gGen); // v0.81
         addComboRow ("EQ sug.: zona muerta", "eqDead", { "0 dB", "1 dB", "2 dB", "3 dB" }, gGen); // v0.81
-        addToggleRow ("EQ sug.: comparar por zona ancha (±1 oct)", "eqWide", gGen); // v0.81
+        addToggleRow (stUtf8 ("EQ sug.: comparar por zona ancha (±1 oct)"), "eqWide", gGen); // v0.81 (fix mojibake)
         addToggleRow ("Mostrar snapshot de curvas", "snapShow", gGen); // v0.79
         addActionRow ("Capturar snapshot de curvas", "snapCapture", gGen); // v0.79
         addActionRow ("Copiar curva EQ sugerida", "eqCopy", gGen); // v0.79

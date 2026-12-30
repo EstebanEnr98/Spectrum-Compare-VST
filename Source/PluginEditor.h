@@ -287,7 +287,7 @@ struct LayoutChooser : public juce::Component
 
         g.setColour (juce::Colour (0xffece5d3));
         g.setFont (15.0f);
-        g.drawText ("Sin módulos visibles — elegí un layout",
+        g.drawText (scUtf8 ("Sin módulos visibles — elegí un layout"),
                     juce::Rectangle<int> (panel.getX(), panel.getY() + 8, panelW, 22),
                     juce::Justification::centred, false);
 
@@ -336,7 +336,7 @@ struct LayoutChooser : public juce::Component
 
         g.setColour (juce::Colour (0xffa89f8d));
         g.setFont (11.5f);
-        g.drawText ("Click en un layout para aplicarlo · después podés mover y bloquear cada módulo desde su manija",
+        g.drawText (scUtf8 ("Click en un layout para aplicarlo · después podés mover y bloquear cada módulo desde su manija"),
                     juce::Rectangle<int> (panel.getX(), panel.getBottom() - 24, panelW, 16),
                     juce::Justification::centred, false);
     }
@@ -1586,7 +1586,7 @@ public:
     // v0.80: sub-menus visuales por modulo (debajo de su modulo en la pila).
     ModuleSubBar meterSubBar, phaseSubBar, spectroSubBar;
     WheelComboBox meterPreset;
-    juce::TextButton phaseModeBtn{ "Modo" }, phaseResetBtn{ "Reset fase" };
+    juce::TextButton phaseModeBtn{ "Lissajous" }, phaseResetBtn{ "Reset" }; // v0.84: sin prefijo "Modo:" ni "fase"
     juce::TextButton spectroFftBtn{ "FFT" }, spectroWinBtn{ "Ventana" }, spectroChanBtn{ "Canal" };
     juce::TextButton spectroHoldBtn{ "Congelar" }, spectroClearBtn{ "Limpiar" }; // v0.84: hold a mano + limpiar (solape quedo en Ajustes)
     juce::Label spectroDrLabel, spectroLufsLabel; // v0.84 opcion C: DR14 / LUFS-M en dos lineas

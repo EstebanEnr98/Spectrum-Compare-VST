@@ -25,6 +25,10 @@ namespace VizUi
     inline juce::Colour blue()         { return juce::Colour (0xff1f8fd6); }
     inline juce::Colour cream()        { return juce::Colour (0xffcfc0a2); }
     inline juce::String fmt (float v)  { return v <= -99.0f ? juce::String ("--") : juce::String (v, 1); }
+    // v0.84 fix mojibake: String(const char*) trata los bytes como ASCII y un
+    // literal UTF-8 (o \u00b7) se rompe (Â·). Todo literal con caracteres
+    // fuera de ASCII va por aca (CharPointer_UTF8) o como String + literal.
+    inline juce::String u8 (const char* text) { return juce::String (juce::CharPointer_UTF8 (text)); }
 }
 
 // Barra de pestanas de visualizacion (tema oscuro unico).
@@ -351,8 +355,8 @@ public:
                         juce::String line = "L " + VizUi::fmt (pkL) + "  \u00b7  R " + VizUi::fmt (pkR)
                                           + "  \u00b7  S " + fmtLUFS (lufsS)
                                           + "  \u00b7  TP " + VizUi::fmt (tpDb);
-                        line += refBMode ? "  \u00b7  techo B " + juce::String (ceiling, 1)
-                                         : "  \u00b7  target " + juce::String (target, 1);
+                        line += refBMode ? VizUi::u8 ("  \u00b7  techo B ") + juce::String (ceiling, 1)
+                                         : VizUi::u8 ("  \u00b7  target ") + juce::String (target, 1);
                         g.drawText (line,
                                     juce::Rectangle<float> (mx, rowY, bodyW,
                                                             juce::jmax (0.0f, (float) mBody.getBottom() - rowY)),
@@ -519,7 +523,7 @@ public:
                     + " (crest " + VizUi::fmt (crR) + ")"
                     + "  \u00b7  RMS " + VizUi::fmt (rms) + " dBFS  \u00b7  peak " + VizUi::fmt (pkMax),
                     foot.removeFromTop (16), juce::Justification::centred, false);
-        g.drawText ("Doble clic = reiniciar medicion LUFS  \u00b7  TP > techo: "
+        g.drawText (VizUi::u8 ("Doble clic = reiniciar medicion LUFS  \u00b7  TP > techo: ")
                     + juce::String (proc.measTruePeakOverCeiling.load())
                     + "  \u00b7  TP > 0 dBTP: " + juce::String (proc.measTruePeakOver0.load()),
                     foot, juce::Justification::centred, false);
@@ -658,8 +662,8 @@ public:
                         juce::Rectangle<float> (bx, y3, bw, 13.0f), juce::Justification::centred, false);
             g.setColour (VizUi::dim());
             g.setFont (9.5f);
-            g.drawText (bad ? "REVISAR fase/mono \u00b7 clic = reiniciar chequeo"
-                            : "OK \u00b7 clic = reiniciar chequeo",
+            g.drawText (bad ? VizUi::u8 ("REVISAR fase/mono \u00b7 clic = reiniciar chequeo")
+                            : VizUi::u8 ("OK \u00b7 clic = reiniciar chequeo"),
                         juce::Rectangle<float> (bx, y3 + 13.0f, bw, 12.0f), juce::Justification::centred, false);
         }
     }
@@ -713,15 +717,25 @@ private:
         auto tx = diaSide >= 24.0f ? body.withTrimmedLeft (diaSide + 10.0f) : body;
         const float th = tx.getHeight();
         const bool labelRow = th >= 56.0f;
-        const float corrFs = juce::jlimit (16.0f, 38.0f, th * (labelRow ? 0.34f : 0.44f));
-        const float valTop = tx.getY() + (labelRow ? 11.0f : 0.0f);
+        const float corrFs = juce::jlimit (16.0f, 54.0f, th * (labelRow ? 0.36f : 0.44f));
         const float valH = labelRow ? corrFs * 1.3f : juce::jmin (th, corrFs * 1.3f);
+        // v0.84 fix: bloque centrado en el alto util (sin banda negra sobrante
+        // anclada arriba/abajo); la cuenta ya excluye lo que no entra (barra,
+        // rotulos -1/+1 y checker son condicionales, como al dibujar).
+        float blockH = (labelRow ? 11.0f : 0.0f) + valH + 3.0f;
+        const bool barFits = blockH + 14.0f <= th;
+        if (barFits) blockH += 14.0f;
+        const bool checkerFits = barFits && blockH + 13.0f <= th + 2.0f; // 2 px de tolerancia: el glifo (10 pt en rect 13) entra igual
+        if (checkerFits) blockH += 13.0f;
+        if (checkerFits && tx.getWidth() >= 170.0f && blockH + 12.0f <= th + 2.0f) blockH += 12.0f; // rotulos -1/+1 solo si no desplazan al checker
+        const float yOff = juce::jmax (0.0f, (th - blockH) * 0.5f);
+        const float valTop = tx.getY() + yOff + (labelRow ? 11.0f : 0.0f);
 
         if (labelRow)
         {
             g.setColour (VizUi::dim());
             g.setFont (9.0f);
-            g.drawText ("CORRELACION", juce::Rectangle<float> (tx.getX(), tx.getY(), tx.getWidth(), 11.0f),
+            g.drawText ("CORRELACION", juce::Rectangle<float> (tx.getX(), tx.getY() + yOff, tx.getWidth(), 11.0f),
                         juce::Justification::left, false);
         }
         g.setColour (corr < 0.0f ? juce::Colour (0xffd23a3a) : VizUi::accent());
@@ -732,7 +746,7 @@ private:
 
         // Barra de correlacion
         float curY = valTop + valH + 3.0f;
-        const float bw = juce::jmin (tx.getWidth(), 280.0f);
+        const float bw = tx.getWidth(); // v0.84 fix: la barra usa todo el ancho util (sin franja negra a la derecha)
         if (curY + 14.0f <= tx.getBottom())
         {
             g.setColour (gridSoft());
@@ -740,7 +754,7 @@ private:
             g.setColour (corr < 0.0f ? juce::Colour (0xffd23a3a) : VizUi::accent());
             g.fillRect (tx.getX() + bw * (corr + 1.0f) * 0.5f - 2.0f, curY - 3.0f, 4.0f, 14.0f);
             curY += 14.0f;
-            if (bw >= 170.0f && curY + 12.0f <= tx.getBottom())
+            if (bw >= 170.0f && curY + 12.0f + 13.0f <= tx.getBottom() + 2.0f) // con checker incluido: si no, se lo come
             {
                 g.setColour (VizUi::dim());
                 g.setFont (9.0f);
@@ -751,7 +765,7 @@ private:
         }
 
         // Checker + balance en una linea (si entra)
-        if (curY + 13.0f <= tx.getBottom() + 6.0f)
+        if (curY + 13.0f <= tx.getBottom() + 2.0f) // v0.84 fix: entra entero (sin recorte de glifos)
         {
             const float corrMin = proc.chkCorrMin.load (std::memory_order_relaxed);
             const double below0 = proc.chkBelowZeroSec.load (std::memory_order_relaxed);
@@ -765,7 +779,7 @@ private:
             g.setFont (10.0f);
             juce::String line = "min " + sgn (corrMin) + "  \u00b7  bal " + sgn (bal);
             if (tx.getWidth() >= 210.0f)
-                line += "  \u00b7  <0: " + juce::String (below0, 1) + " s  \u00b7  mono -" + juce::String (monoDrop, 1) + " dB";
+                line += VizUi::u8 ("  \u00b7  <0: ") + juce::String (below0, 1) + " s  \u00b7  mono -" + juce::String (monoDrop, 1) + " dB";
             g.drawText (line, juce::Rectangle<float> (tx.getX(), curY, tx.getWidth(), 13.0f),
                         juce::Justification::left, false);
         }

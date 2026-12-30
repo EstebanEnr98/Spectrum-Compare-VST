@@ -3855,7 +3855,7 @@ void SpectrumEditor::setLoudnessUpdate (int idx)
     idx = juce::jlimit (0, 5, idx);
     processor.getApvts().getParameterAsValue (ParamIDs::loudnessUpdateBlocks) = idx;
     static const char* ms[] = { "10 ms", "21 ms", "43 ms", "85 ms", "171 ms", "310 ms" };
-    status.setText ("Actualización LUFS: cada " + juce::String (ms[idx]),
+    status.setText (scUtf8 ("Actualización LUFS: cada ") + juce::String (ms[idx]),
                     juce::dontSendNotification);
     repaint();
 }
@@ -4587,7 +4587,7 @@ juce::String SpectrumEditor::buildQcHtml() const
 
     html << "<h2>Timeline (pico / true-peak / RMS / LUFS-S, 1 muestra/s)</h2>";
     const juce::String svg = makeSvgTimeline (qcHistory);
-    html << (svg.isNotEmpty() ? svg : juce::String ("<p>Sin historial todavia. Reproducí audio un par de segundos y volvé a exportar.</p>"));
+    html << (svg.isNotEmpty() ? svg : scUtf8 ("<p>Sin historial todavia. Reproducí audio un par de segundos y volvé a exportar.</p>"));
 
     html << "<h2>Resumen rapido</h2><p style=\"white-space:pre-wrap\">" << buildQcSummaryText().replace ("\n", "<br>") << "</p>";
     html << "<p style=\"color:#8a9099;font-size:12px\">Generado por Ultimate Reference v" << kReleaseVersion
@@ -5089,7 +5089,7 @@ void SpectrumEditor::showAbxDialog()
             safe->processor.endAbx();
             const int tr = safe->processor.abxTrials.load (std::memory_order_relaxed);
             const int co = safe->processor.abxCorrect.load (std::memory_order_relaxed);
-            safe->status.setText (juce::String ("ABX cancelado · Puntaje: ") + juce::String (co) + "/" + juce::String (tr),
+            safe->status.setText (scUtf8 ("ABX cancelado · Puntaje: ") + juce::String (co) + "/" + juce::String (tr),
                                   juce::dontSendNotification);
         }
     }), true);
@@ -5126,7 +5126,7 @@ void SpectrumEditor::showAbxResult (bool correct)
             safe->processor.endAbx();
             const int tr = safe->processor.abxTrials.load (std::memory_order_relaxed);
             const int co = safe->processor.abxCorrect.load (std::memory_order_relaxed);
-            safe->status.setText (juce::String ("ABX terminado · Puntaje: ") + juce::String (co) + "/" + juce::String (tr),
+            safe->status.setText (scUtf8 ("ABX terminado · Puntaje: ") + juce::String (co) + "/" + juce::String (tr),
                                   juce::dontSendNotification);
         }
     }), true);
@@ -7111,7 +7111,7 @@ void SpectrumEditor::drawEqSuggest (juce::Graphics& g)
 
     g.setFont (9.5f);
     g.setColour (juce::Colour (0xff9adcff));
-    const juce::String eqStripLabel = scUtf8 ("EQ sug. (dB)") + (eqAvgIdx > 0 ? juce::String (" · prom. ") + juce::String (eqAvgSecs[juce::jlimit (0, 5, eqAvgIdx)]) + " s" : juce::String (" · vivo")); // v0.81
+    const juce::String eqStripLabel = scUtf8 ("EQ sug. (dB)") + (eqAvgIdx > 0 ? scUtf8 (" · prom. ") + juce::String (eqAvgSecs[juce::jlimit (0, 5, eqAvgIdx)]) + " s" : scUtf8 (" · vivo")); // v0.81 (fix mojibake)
     g.drawText (eqStripLabel, juce::Rectangle<float> (leftLimit, zeroY - 26.0f, 220.0f, 12.0f),
                 juce::Justification::centredLeft, false);
 
@@ -7285,7 +7285,7 @@ void SpectrumEditor::showFingerprintTable()
              << R (juce::String (fp.integratedLufsDb, 1), 7) << '\n';
     }
     if (shown == 0)
-        text = "Cargá al menos una referencia para ver sus fingerprints.";
+        text = scUtf8 ("Cargá al menos una referencia para ver sus fingerprints.");
     else
         text << "\nCrest = pico - RMS del archivo. Ancho = energia L-R sobre total."
              << "\nCorr = correlacion L/R (-1 a 1). LUFS = loudness integrado del archivo.";
@@ -12377,7 +12377,7 @@ void SpectrumEditor::toggleFavorite()
         return;
 
     refreshCustomPresets (10000 + index);
-    status.setText (next ? "Preset a\xC3\xB1" "adido a favoritos" : "Preset quitado de favoritos",
+    status.setText (next ? scUtf8 ("Preset a\xC3\xB1" "adido a favoritos") : scUtf8 ("Preset quitado de favoritos"),
                     juce::dontSendNotification);
     repaint();
 }
@@ -12420,7 +12420,7 @@ void SpectrumEditor::promptSongGenreEdit()
     if (! juce::isPositiveAndBelow (index, int (songPresets.size())))
         return;
 
-    auto* dialog = new juce::AlertWindow ("Género de la canción",
+    auto* dialog = new juce::AlertWindow (scUtf8 ("Género de la canción"),
                                           scUtf8 ("Elige la carpeta de género para esta canción."),
                                           juce::MessageBoxIconType::NoIcon);
     juce::StringArray known { "General", "Pop", "Rock", "Hip-hop", "House", "Techno",
@@ -13362,8 +13362,8 @@ void SpectrumEditor::promptBubbleEdit (int index)
                                           scUtf8 ("Nombre, zona (Hz y nivel), ancho y color. También puedes arrastrar la burbuja y usar la rueda del ratón."),
                                           juce::MessageBoxIconType::NoIcon);
     dialog->addTextEditor ("name", target.name, "Nombre / instrumento");
-    dialog->addTextEditor ("element", target.element, "Elemento (agrupación)");
-    dialog->addTextEditor ("genre", target.genre, "Género / etiqueta");
+    dialog->addTextEditor ("element", target.element, scUtf8 ("Elemento (agrupación)"));
+    dialog->addTextEditor ("genre", target.genre, scUtf8 ("Género / etiqueta"));
     dialog->addTextEditor ("hz", juce::String (target.hz, 1), "Centro (Hz)");
     dialog->addTextEditor ("db", juce::String (target.db, 1), "Nivel (dB)");
     dialog->addTextEditor ("width", juce::String (target.widthOct, 2),
@@ -13945,7 +13945,7 @@ void SpectrumEditor::activateReferenceSlot (int index)
 
 void SpectrumEditor::showAboutBox()
 {
-    const juce::String text = "Ultimate Reference\nVersión " + juce::String (kReleaseVersion)
+    const juce::String text = scUtf8 ("Ultimate Reference\nVersión ") + juce::String (kReleaseVersion)
         + "\n\nAnalizador de espectro A/B: compará tu mezcla con tus referencias en tiempo real."
         + "\n\n© 2026 Independent Audio";
     juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
@@ -14470,9 +14470,9 @@ void SpectrumEditor::layoutSubBarButtons (int modIdx, juce::Rectangle<float> bar
     }
     else if (modIdx == 1)
     {
-        put (phaseModeBtn, 6, 185);
-        put (phaseResetBtn, 197, 120);
-        put (phaseCorrLabel, 323, 220); // v0.84: correlacion numerica
+        put (phaseModeBtn, 6, 118);
+        put (phaseResetBtn, 130, 76);
+        put (phaseCorrLabel, 212, 220); // v0.84: correlacion numerica (botones mas justos: sin "Modo:"/"fase")
     }
     else if (modIdx == 4)
     {
@@ -14517,7 +14517,7 @@ void SpectrumEditor::syncSubBarLabels()
     if (pm != subPhaseModeIdx)
     {
         subPhaseModeIdx = pm;
-        phaseModeBtn.setButtonText ("Modo: " + juce::String (phaseModes[juce::jlimit (0, 2, pm)]));
+        phaseModeBtn.setButtonText (juce::String (phaseModes[juce::jlimit (0, 2, pm)])); // v0.84: solo el tipo (Lissajous/Polar/XY)
     }
     const int fft = processor.uiChoice (ParamIDs::spectrogramFFTSize);
     if (fft != subSpectroFftIdx)
