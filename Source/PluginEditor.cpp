@@ -601,6 +601,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
             zh.setMouseCursor (zoneCursors[z]);
             zh.onResize = [this] (int m, int dx, int dy, int mask) { resizeModuleBy (m, dx, dy, mask); };
             zh.onDragEnd = [this] (int) { saveModSettings(); };
+            zh.onHover = [this] (int m, bool entered) { setHoveredModule (m, entered); };
         }
     }
 
@@ -14814,6 +14815,34 @@ void SpectrumEditor::resolveModuleOverlaps (int protagonist)
     for (int i = 0; i < 5; ++i)
         if (modVisible[i] && rects[size_t (i)] != orig[size_t (i)])
             setModuleRectNorm (i, rects[size_t (i)]);
+}
+
+void SpectrumEditor::setHoveredModule (int idx, bool entered)
+{
+    auto apply = [this] (int m, bool on)
+    {
+        if (m < 0 || m > 4)
+            return;
+        for (auto& zh : modResizeZones[size_t (m)])
+        {
+            zh.moduleHighlighted = on;
+            zh.repaint();
+        }
+    };
+
+    if (entered)
+    {
+        if (hoveredModule == idx)
+            return;
+        apply (hoveredModule, false);
+        hoveredModule = idx;
+        apply (idx, true);
+    }
+    else if (hoveredModule == idx)
+    {
+        hoveredModule = -1;
+        apply (idx, false);
+    }
 }
 
 void SpectrumEditor::resetModuleLayout()

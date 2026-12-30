@@ -156,16 +156,60 @@ struct ModuleResizeHandle : public juce::Component
 {
     int modIdx = -1;
     int mode = 0; // mascara: 1 izq, 2 der, 4 arr, 8 abajo
+    bool moduleHighlighted = false; // v0.84: el mouse esta sobre algun borde de este modulo
     std::function<void (int, int, int, int)> onResize; // idx, dx, dy, mascara
     std::function<void (int)> onDragEnd;
+    std::function<void (int, bool)> onHover; // v0.84: idx, entro/salio del borde
     int lastSX = 0, lastSY = 0;
     bool dragging = false;
+    bool hovered = false;
 
     ModuleResizeHandle() { setMouseCursor (juce::MouseCursor::BottomRightCornerResizeCursor); }
+
+    void paint (juce::Graphics& g) override
+    {
+        // v0.84: sin mouse no se dibuja nada (el conjunto se ve como un
+        // bloque unico); al acercar a un borde, ese limite se marca fuerte
+        // y el resto del modulo tenue, para ver donde agarrar.
+        float alpha = 0.0f;
+        if (dragging)            alpha = 1.0f;
+        else if (hovered)        alpha = 0.9f;
+        else if (moduleHighlighted) alpha = 0.32f;
+        if (alpha <= 0.0f)
+            return;
+
+        const float w = float (getWidth()), h = float (getHeight());
+        const juce::Colour amber (0xffffb84d);
+        g.setColour (amber.withAlpha (alpha * 0.25f)); // halo
+        if (mode & 1) g.fillRect (0.0f, 0.0f, 5.0f, h);
+        if (mode & 2) g.fillRect (w - 5.0f, 0.0f, 5.0f, h);
+        if (mode & 4) g.fillRect (0.0f, 0.0f, w, 5.0f);
+        if (mode & 8) g.fillRect (0.0f, h - 5.0f, w, 5.0f);
+        g.setColour (amber.withAlpha (alpha)); // nucleo
+        if (mode & 1) g.fillRect (0.0f, 0.0f, 2.0f, h);
+        if (mode & 2) g.fillRect (w - 2.0f, 0.0f, 2.0f, h);
+        if (mode & 4) g.fillRect (0.0f, 0.0f, w, 2.0f);
+        if (mode & 8) g.fillRect (0.0f, h - 2.0f, w, 2.0f);
+    }
+
+    void mouseEnter (const juce::MouseEvent&) override
+    {
+        hovered = true;
+        repaint();
+        if (onHover) onHover (modIdx, true);
+    }
+
+    void mouseExit (const juce::MouseEvent&) override
+    {
+        hovered = false;
+        repaint();
+        if (! dragging && onHover) onHover (modIdx, false);
+    }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
         dragging = true;
+        repaint();
         lastSX = e.getScreenX(); lastSY = e.getScreenY();
     }
 
@@ -184,6 +228,8 @@ struct ModuleResizeHandle : public juce::Component
     {
         if (dragging && onDragEnd) onDragEnd (modIdx);
         dragging = false;
+        repaint();
+        if (! isMouseOver() && onHover) onHover (modIdx, false);
     }
 };
 
@@ -1541,6 +1587,7 @@ public:
     // v0.84: zonas de resize invisibles por modulo (NW,N,NE,E,SE,S,SW,W),
     // estilo ventanas de Windows: se agarra de esquinas/bordes sin solapa.
     std::array<std::array<ModuleResizeHandle, 8>, 5> modResizeZones;
+    int hoveredModule = -1; // v0.84: modulo bajo el mouse (contorno tenue al acercar)
     std::array<juce::Rectangle<float>, 5> modRectsNorm { { { 0.0f, 0.0f, 1.0f, 0.2f }, { 0.0f, 0.2f, 1.0f, 0.2f },
                                                           { 0.0f, 0.4f, 1.0f, 0.3f }, { 0.0f, 0.7f, 1.0f, 0.3f },
                                                           { 0.0f, 0.0f, 1.0f, 0.25f } } };
@@ -1550,6 +1597,7 @@ public:
     void setModuleRectNorm (int idx, juce::Rectangle<float> px);
     void resizeModuleBy (int idx, int dwPx, int dhPx, int mask);
     void resolveModuleOverlaps (int protagonist); // v0.84: encaje sin solapes (-1 = al cargar)
+    void setHoveredModule (int idx, bool entered); // v0.84: contorno del modulo al acercar el mouse
     void resetModuleLayout();
     void defaultModuleRects();
     void applyLayoutTemplate (int t);
