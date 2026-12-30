@@ -1576,9 +1576,10 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         else if (monMode == 3)
         {
             // v0.84: Side mono ESTILO Metric AB (verificado: correlacion +1
-            // y picos > 0 dBFS): (L-R) SIN dividir, plegado a ambos
-            // canales. Suena +6.02 dB vs el modo 2 y puede superar 0 dBFS.
-            const float sideMono = outL - outR;
+            // y nivel): (L-R)/2 plegado a ambos canales, igual que el Mid
+            // (L+R)/2. La version sin dividir sonaba +6.02 dB de mas que
+            // Metric AB (medido por el usuario): el factor 2 sobraba.
+            const float sideMono = 0.5f * (outL - outR);
             outL = outR = sideMono;
         }
 

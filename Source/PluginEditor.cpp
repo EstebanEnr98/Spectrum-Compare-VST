@@ -844,7 +844,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         "de Ultimate Reference (compensacion de pendiente anclada en 1 kHz). No cambia "
         "la medicion ni el audio; conserva las diferencias entre instrumentos."));
 
-    channel.addItemList (juce::StringArray ("Mono (L+R)/2", "L", "R", scUtf8 ("Estéreo (potencia L/R)"), "Side (L-R)/2", "Side mono (L-R)"), 1); // v0.84: id 6 = side mono estilo Metric AB
+    channel.addItemList (juce::StringArray ("Mono (L+R)/2", "L", "R", scUtf8 ("Estéreo (potencia L/R)"), "Side (L-R)/2", "Side mono (L-R)/2"), 1); // v0.84: id 6 = side mono estilo Metric AB
     channel.setSelectedId (1);
 
     // v0.78/v0.81/v0.83: toggles HP/BP/LP de monitor (solo escucha). La
@@ -923,7 +923,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     };
     sideQuickButton.setClickingTogglesState (true);
     sideQuickButton.setToggleState (channel.getSelectedId() == 5 || channel.getSelectedId() == 6, juce::dontSendNotification);
-    sideQuickButton.setTooltip (scUtf8 ("Canal Side de mezcla y referencia (la vista es la misma): clic = matriz (L-R)/2 antifase; otro clic = Side mono (L-R) plegado estilo Metric AB (+6 dB, puede superar 0 dBFS)"));
+    sideQuickButton.setTooltip (scUtf8 ("Canal Side de mezcla y referencia (la vista es la misma): clic = matriz (L-R)/2 antifase; otro clic = Side mono (L-R)/2 plegado estilo Metric AB (mismo nivel que la matriz, pero en mono: correlacion +1)"));
     sideQuickButton.onClick = [this]
     {
         // v0.84: cicla entre Side matriz (id 5, modo 2) y Side mono (id 6, modo 3)
@@ -1170,7 +1170,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         juce::String chanStatus;
         if (chanSelId == 1)       chanStatus = scUtf8 ("Canal Mid: se ve y se escucha en mono");
         else if (chanSelId == 5)  chanStatus = scUtf8 ("Canal Side: se ve y se escucha solo el side (matriz)");
-        else if (chanSelId == 6)  chanStatus = scUtf8 ("Canal Side mono (estilo Metric AB): se escucha plegado a mono, +6 dB");
+        else if (chanSelId == 6)  chanStatus = scUtf8 ("Canal Side mono (estilo Metric AB): se escucha plegado a mono, mismo nivel que Side matriz");
         else                      chanStatus = scUtf8 ("Canal de análisis cambiado; el audio no se modifica");
         status.setText (chanStatus, juce::dontSendNotification);
     };
@@ -2562,7 +2562,7 @@ void SpectrumEditor::showSettingsMenu()
     menu.addItem (15019, scUtf8 ("Copiar curva EQ sugerida"));
     menu.addItem (15020, scUtf8 ("Canal Mid (L+R)/2"), true, channel.getSelectedId() == 1);
     menu.addItem (15021, scUtf8 ("Canal Side (L-R)/2"), true, channel.getSelectedId() == 5);
-    menu.addItem (15029, scUtf8 ("Canal Side mono (L-R) estilo Metric AB"), true, channel.getSelectedId() == 6); // v0.84
+    menu.addItem (15029, scUtf8 ("Canal Side mono (L-R)/2 estilo Metric AB"), true, channel.getSelectedId() == 6); // v0.84
     menu.addItem (15024, scUtf8 ("Canal Stereo (potencia L/R)"), true, channel.getSelectedId() == 4); // v0.82
     menu.addItem (15025, scUtf8 ("Panel de filtros de escucha…"), true, false); // v0.83
     menu.addItem (15026, scUtf8 ("Restablecer layout de módulos"), true, false); // v0.84
