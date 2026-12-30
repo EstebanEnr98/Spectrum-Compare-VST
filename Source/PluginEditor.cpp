@@ -919,19 +919,20 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // (1 = Mid (L+R)/2, 6 = Side mono (L-R)/2) para mezcla y referencia.
     midQuickButton.setClickingTogglesState (true);
     midQuickButton.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
-    midQuickButton.setTooltip (scUtf8 ("Canal Mid (L+R)/2 de mezcla y referencia: se ve y se escucha en mono"));
+    midQuickButton.setTooltip (scUtf8 ("Canal Mid (L+R)/2 de mezcla y referencia: se ve y se escucha en mono. Volver a tocarlo vuelve a Stereo"));
     midQuickButton.onClick = [this]
     {
-        this->channel.setSelectedId (1, juce::sendNotificationSync);
-        processor.setMonitorMode (1); // v0.84: Mid tambien suena en mono
+        // v0.84 fix: tocar Mid ya seleccionado = deseleccion -> Stereo (id 4);
+        // el modo de monitor lo fija channel.onChange en ambos casos
+        this->channel.setSelectedId (channel.getSelectedId() == 1 ? 4 : 1, juce::sendNotificationSync);
     };
     sideQuickButton.setClickingTogglesState (true);
     sideQuickButton.setToggleState (channel.getSelectedId() == 6, juce::dontSendNotification);
-    sideQuickButton.setTooltip (scUtf8 ("Canal Side mono (L-R)/2 de mezcla y referencia, estilo Metric AB: se ve y se escucha plegado a mono (correlacion +1)"));
+    sideQuickButton.setTooltip (scUtf8 ("Canal Side mono (L-R)/2 de mezcla y referencia, estilo Metric AB: se ve y se escucha plegado a mono (correlacion +1). Volver a tocarlo vuelve a Stereo"));
     sideQuickButton.onClick = [this]
     {
-        // v0.84 fix: Side mono fijo (id 6, modo monitor 3); la variante matriz se elimino
-        this->channel.setSelectedId (6, juce::sendNotificationSync);
+        // v0.84 fix: tocar Side ya seleccionado = deseleccion -> Stereo (id 4)
+        this->channel.setSelectedId (channel.getSelectedId() == 6 ? 4 : 6, juce::sendNotificationSync);
     };
     stereoQuickButton.setClickingTogglesState (true); // v0.82: vuelta a Stereo (potencia L/R, id 4)
     stereoQuickButton.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
@@ -1139,8 +1140,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
 
     auto* channelSelector = &channel;
     stereoButton.onClick = [channelSelector] { channelSelector->setSelectedId (4, juce::sendNotificationSync); };
-    monoButton.onClick = [channelSelector] { channelSelector->setSelectedId (1, juce::sendNotificationSync); };
-    sideButton.onClick = [channelSelector] { channelSelector->setSelectedId (6, juce::sendNotificationSync); }; // v0.84 fix: Side mono definitivo
+    monoButton.onClick = [channelSelector] { channelSelector->setSelectedId (channelSelector->getSelectedId() == 1 ? 4 : 1, juce::sendNotificationSync); }; // v0.84 fix: segundo toque = Stereo
+    sideButton.onClick = [channelSelector] { channelSelector->setSelectedId (channelSelector->getSelectedId() == 6 ? 4 : 6, juce::sendNotificationSync); }; // v0.84 fix: Side mono, segundo toque = Stereo
 
     // Gear button: MeteringClone's full settings view (floating window). The
     // compact popup remains only as an offscreen/no-peer fallback.
