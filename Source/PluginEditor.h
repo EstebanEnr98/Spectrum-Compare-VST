@@ -544,23 +544,37 @@ public:
     void paintButton (juce::Graphics& g, bool hover, bool down) override
     {
         const bool on = getToggleState();
+        const bool reveal = hover || down; // casi invisible salvo con el cursor encima
         auto r = getLocalBounds().toFloat().reduced (0.5f);
-        g.setColour (juce::Colour (0xff232323)); // estilo C: plano
-        g.fillRoundedRectangle (r, 2.0f);
-        if (hover || down)
-        {
-            g.setColour (juce::Colours::white.withAlpha (0.07f));
-            g.fillRoundedRectangle (r, 2.0f);
-        }
-        g.setColour (juce::Colour (0xff333333)); // borde C
-        g.drawRoundedRectangle (r, 2.0f, 1.0f);
 
-        if (on)
+        if (reveal)
         {
+            g.setColour (juce::Colour (0xff232323)); // estilo C: plano
+            g.fillRoundedRectangle (r, 2.0f);
+            if (down)
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.07f));
+                g.fillRoundedRectangle (r, 2.0f);
+            }
+            g.setColour (juce::Colour (0xff333333)); // borde C
+            g.drawRoundedRectangle (r, 2.0f, 1.0f);
+
+            if (on)
+            {
+                const float uy = r.getBottom() - 3.5f;
+                g.setColour (accentColourValue.withAlpha (0.30f));
+                g.fillRect (r.getX() + 3.5f, uy - 1.0f, r.getWidth() - 7.0f, 4.0f);
+                g.setColour (accentColourValue.withAlpha (0.95f));
+                g.fillRect (r.getX() + 3.5f, uy, r.getWidth() - 7.0f, 2.0f);
+            }
+        }
+        else if (on)
+        {
+            // Activo pero sin hover: solo queda un rastro tenue del subrayado.
             const float uy = r.getBottom() - 3.5f;
-            g.setColour (accentColourValue.withAlpha (0.30f));
+            g.setColour (accentColourValue.withAlpha (0.10f));
             g.fillRect (r.getX() + 3.5f, uy - 1.0f, r.getWidth() - 7.0f, 4.0f);
-            g.setColour (accentColourValue.withAlpha (0.95f));
+            g.setColour (accentColourValue.withAlpha (0.38f));
             g.fillRect (r.getX() + 3.5f, uy, r.getWidth() - 7.0f, 2.0f);
         }
 
@@ -590,7 +604,10 @@ public:
 
         const float outlineW = juce::jmax (1.25f, u * 0.11f);
         const float innerW = juce::jmax (0.9f, u * 0.07f);
-        g.setColour (on ? juce::Colours::white : juce::Colour (0xff969696)); // estilo C: tenue / blanco
+        const juce::Colour ink = reveal ? (on ? juce::Colours::white : juce::Colour (0xff969696))
+                                        : (on ? juce::Colours::white.withAlpha (0.30f)
+                                              : juce::Colour (0xff969696).withAlpha (0.14f));
+        g.setColour (ink);
         g.strokePath (outline, juce::PathStrokeType (outlineW, juce::PathStrokeType::curved,
                                                      juce::PathStrokeType::rounded));
 
