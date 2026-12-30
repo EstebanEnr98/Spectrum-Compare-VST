@@ -1590,7 +1590,7 @@ public:
     // v0.80: sub-menus visuales por modulo (debajo de su modulo en la pila).
     ModuleSubBar meterSubBar, phaseSubBar, spectroSubBar;
     WheelComboBox meterPreset;
-    juce::TextButton meterResetBtn{ "Reset LUFS" }, meterHistBtn{ "Hist. LUFS" };
+    juce::TextButton meterHistBtn{ "Hist. LUFS" }; // (Reset LUFS eliminado: doble-click en el Meter reinicia la medicion)
     juce::TextButton phaseModeBtn{ "Modo" }, phaseResetBtn{ "Reset fase" };
     juce::TextButton spectroFftBtn{ "FFT" }, spectroWinBtn{ "Ventana" }, spectroChanBtn{ "Canal" };
     juce::TextButton spectroHoldBtn{ "Congelar" }, spectroClearBtn{ "Limpiar" }; // v0.84: hold a mano + limpiar (solape quedo en Ajustes)

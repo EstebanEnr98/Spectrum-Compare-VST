@@ -501,7 +501,6 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     addAndMakeVisible (spectroSubBar);
     meterSubBar.addAndMakeVisible (meterPreset);
     meterSubBar.addAndMakeVisible (meterHistBtn);
-    meterSubBar.addAndMakeVisible (meterResetBtn);
     phaseSubBar.addAndMakeVisible (phaseModeBtn);
     phaseSubBar.addAndMakeVisible (phaseResetBtn);
     spectroSubBar.addAndMakeVisible (spectroFftBtn);
@@ -543,13 +542,6 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     meterHistBtn.setToggleState (lufsHistoryEnabled, juce::dontSendNotification);
     meterHistBtn.setTooltip (scUtf8 ("Mostrar el historial LUFS de corto plazo sobre el grafico"));
     meterHistBtn.onClick = [this] { setLufsHistoryEnabled (meterHistBtn.getToggleState()); };
-    meterResetBtn.setTooltip (scUtf8 ("Reiniciar la medicion LUFS completa"));
-    meterResetBtn.onClick = [this]
-    {
-        processor.resetLoudnessMeasurement();
-        status.setText (scUtf8 ("Medicion LUFS reiniciada"), juce::dontSendNotification);
-    };
-
     auto cycleChoiceParam = [this] (const char* id, int count)
     {
         auto* par = dynamic_cast<juce::AudioParameterChoice*> (processor.getApvts().getParameter (id));
@@ -656,7 +648,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                                &undoButton, &redoButton, &editButton, &graphMenuToggle,
                                &peakHoldButton,
                                &stereoButton, &monoButton, &sideButton, &hpFilterBtn, &bpFilterBtn, &lpFilterBtn, &filterBoxBtn, &tonalButton, &tonalOnlyButton,
-                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &meterResetBtn, &meterHistBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &spectroHoldBtn, &spectroClearBtn, &freezeButton, &overlayButton, &deltaButton,
+                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &meterHistBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &spectroHoldBtn, &spectroClearBtn, &freezeButton, &overlayButton, &deltaButton,
                                &refEditor};
     for (auto* b : buttons)
     {
@@ -14559,8 +14551,7 @@ void SpectrumEditor::layoutSubBarButtons (int modIdx, juce::Rectangle<float> bar
     {
         put (meterPreset, 6, 215);
         put (meterHistBtn, 227, 104);
-        put (meterResetBtn, 337, 116);
-        put (meterDeltaLabel, 459, 200); // v0.84: delta a target
+        put (meterDeltaLabel, 337, 200); // v0.84: delta a target (el boton Reset LUFS se elimino: doble-click en el Meter reinicia)
     }
     else if (modIdx == 1)
     {
