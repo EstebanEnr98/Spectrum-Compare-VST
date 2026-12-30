@@ -22,6 +22,20 @@ namespace VizUi
     inline juce::Colour text()         { return juce::Colour (0xffc2ccd2); }
     inline juce::Colour dim()          { return juce::Colour (0xff8a959c); }
     inline juce::Colour accent()       { return juce::Colour (0xffeea63a); }
+    // Selector de acento del engranaje (uiAccent 0..5): 0 = cian actual del
+    // analizador. La aguja del VU no usa esto: sigue con su tinta neutra.
+    inline juce::Colour accentForIndex (int idx)
+    {
+        switch (juce::jlimit (0, 5, idx))
+        {
+            case 1: return juce::Colour (0xff00f2ff);
+            case 2: return juce::Colour (0xffffffff);
+            case 3: return juce::Colour (0xffff2040);
+            case 4: return juce::Colour (0xffa64dff);
+            case 5: return juce::Colour (0xffffb000);
+            default: return juce::Colour (0xff00e8ff);
+        }
+    }
     inline juce::Colour blue()         { return juce::Colour (0xff1f8fd6); }
     inline juce::Colour cream()        { return juce::Colour (0xffcfc0a2); }
     inline juce::String fmt (float v)  { return v <= -99.0f ? juce::String ("--") : juce::String (v, 1); }
@@ -615,7 +629,7 @@ public:
         const float y1 = bottomArea.getY() + 6.0f;
         g.setColour (gridSoft());
         g.fillRect (bx, y1, bw, 8.0f);
-        g.setColour (VizUi::accent());
+        g.setColour (VizUi::accentForIndex (int (proc.getUiSetting ("uiAccent", 0)))); // acento del engranaje
         g.fillRect (bx + bw * (corr + 1.0f) * 0.5f - 2.0f, y1 - 3.0f, 4.0f, 14.0f);
         g.setColour (VizUi::dim());
         g.setFont (10.0f);
@@ -738,7 +752,7 @@ private:
             g.drawText ("CORRELACION", juce::Rectangle<float> (tx.getX(), tx.getY() + yOff, tx.getWidth(), 11.0f),
                         juce::Justification::left, false);
         }
-        g.setColour (corr < 0.0f ? juce::Colour (0xffd23a3a) : VizUi::accent());
+        g.setColour (corr < 0.0f ? juce::Colour (0xffd23a3a) : VizUi::accentForIndex (int (proc.getUiSetting ("uiAccent", 0))));
         g.setFont (juce::Font (corrFs).boldened());
         g.drawText ((corr >= 0.0f ? juce::String ("+") : juce::String ()) + juce::String (corr, 2),
                     juce::Rectangle<float> (tx.getX(), valTop, tx.getWidth(), valH),
@@ -751,7 +765,7 @@ private:
         {
             g.setColour (gridSoft());
             g.fillRect (tx.getX(), curY, bw, 8.0f);
-            g.setColour (corr < 0.0f ? juce::Colour (0xffd23a3a) : VizUi::accent());
+            g.setColour (corr < 0.0f ? juce::Colour (0xffd23a3a) : VizUi::accentForIndex (int (proc.getUiSetting ("uiAccent", 0))));
             g.fillRect (tx.getX() + bw * (corr + 1.0f) * 0.5f - 2.0f, curY - 3.0f, 4.0f, 14.0f);
             curY += 14.0f;
             if (bw >= 170.0f && curY + 12.0f + 13.0f <= tx.getBottom() + 2.0f) // con checker incluido: si no, se lo come
@@ -822,7 +836,7 @@ private:
             for (float v : phaseDens) maxD = juce::jmax (maxD, v);
 
         juce::Image::BitmapData bd (phaseImg, juce::Image::BitmapData::writeOnly);
-        const juce::Colour base = VizUi::blue();
+        const juce::Colour base = VizUi::accentForIndex (int (proc.getUiSetting ("uiAccent", 0))); // Lissajous en acento (no es una aguja)
         for (int y = 0; y < kN; ++y)
             for (int x = 0; x < kN; ++x)
             {

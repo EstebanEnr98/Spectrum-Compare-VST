@@ -629,7 +629,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         if (c->getParentComponent() == nullptr) // v0.80: no reparentar hijos de sub-barras
             addAndMakeVisible (c);
         c->setColour (juce::ComboBox::backgroundColourId, Colors::panelBg);
-        c->setColour (juce::ComboBox::outlineColourId, juce::Colour (0xff4c5c6e)); // borde B unificado
+        c->setColour (juce::ComboBox::outlineColourId, juce::Colour (0xff333333)); // borde C
         c->setColour (juce::ComboBox::textColourId, Colors::textMain);
         // v0.39: la rueda cambia la opcion sin desplegar el menu.
         c->setScrollWheelEnabled (true);
@@ -647,8 +647,10 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     {
         if (b->getParentComponent() == nullptr) // v0.80: no reparentar hijos de sub-barras
             addAndMakeVisible (b);
-        b->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff222a33)); // v0.84: relleno B unificado
-        b->setColour (juce::TextButton::textColourOffId, Colors::textMain);
+        b->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff232323)); // estilo C: plano
+        b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff232323));
+        b->setColour (juce::TextButton::textColourOffId, juce::Colour (0xff969696)); // estilo C: tenue
+        b->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
     }
 
     for (auto* s : { &menuGainA, &menuGainB, &menuGainTrack })
@@ -1612,6 +1614,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     loadStrokes();
     updateVisibility();
     resized();
+    applyAccentColour();
     tooltips.toFront (false);
     startTimerHz (30);
 }
@@ -2207,6 +2210,7 @@ juce::String menuHelpTextForTitle (const juce::String& title)
         { "Bandas, burbujas y reporte", "Ajustes de bandas RTA (normalizacion y nivel RMS), snap de burbujas, sombra min/max y reportes." },
         { scUtf8 ("Actualización LUFS"), "Cada cuantos bloques de audio se recalcula el medidor LUFS. Mas frecuente = lectura mas inmediata y mas CPU." },
         { "Estilo del medidor", "Apariencia del medidor de nivel de entrada." },
+        { "Color del acento", "Color de acento de la interfaz y del analizador (espectro, subrayados, Lissajous). La aguja del VU no cambia. Por defecto: cian actual del analizador." },
 
         // Root items
         { scUtf8 ("Vista por bandas (mezcla / ref / delta)"), "Activa la vista por bandas: resumen por banda de la mezcla, la referencia y la delta A-B." },
@@ -2472,6 +2476,41 @@ void SpectrumEditor::updateMenuHelpTip()
     menuHelpShownTitle = title;
 }
 
+juce::Colour SpectrumEditor::accentColour() const
+{
+    switch (juce::jlimit (0, 5, int (processor.getUiSetting ("uiAccent", 0))))
+    {
+        case 1: return juce::Colour (0xff00f2ff);
+        case 2: return juce::Colour (0xffffffff);
+        case 3: return juce::Colour (0xffff2040);
+        case 4: return juce::Colour (0xffa64dff);
+        case 5: return juce::Colour (0xffffb000);
+        default: return juce::Colour (0xff00e8ff);
+    }
+}
+
+void SpectrumEditor::applyAccentColour()
+{
+    const auto acc = accentColour();
+    std::function<void (juce::Component*)> walk = [&] (juce::Component* c)
+    {
+        if (auto* jb = dynamic_cast<JoinedButton*> (c)) jb->accentColourValue = acc;
+        else if (auto* sb = dynamic_cast<ChannelSegmentButton*> (c)) sb->accentColourValue = acc;
+        else if (auto* ib = dynamic_cast<ChannelIconButton*> (c)) ib->accentColourValue = acc;
+        for (auto* child : c->getChildren())
+            walk (child);
+        c->repaint();
+    };
+    walk (this);
+}
+
+void SpectrumEditor::setAccentColor (int idx)
+{
+    processor.setUiSetting ("uiAccent", juce::jlimit (0, 5, idx));
+    applyAccentColour();
+    repaint();
+}
+
 void SpectrumEditor::showSettingsMenu()
 {
     juce::PopupMenu menu;
@@ -2563,6 +2602,15 @@ void SpectrumEditor::showSettingsMenu()
         for (int i = 0; i < 3; ++i)
             st.addItem (17001 + i, styleLabels[i], true, signalMeter.style == i);
         menu.addSubMenu ("Estilo del medidor", st);
+    }
+    {
+        juce::PopupMenu accentMenu;
+        const int accentCur = juce::jlimit (0, 5, int (processor.getUiSetting ("uiAccent", 0)));
+        const char* accentLabels[] = { "Cian actual (default)", "Cian neon", "Blanco neon",
+                                       "Rojo intenso neon", "Violeta neon", "Ambar neon" };
+        for (int i = 0; i < 6; ++i)
+            accentMenu.addItem (16501 + i, scUtf8 (accentLabels[i]), true, accentCur == i);
+        menu.addSubMenu (scUtf8 ("Color del acento"), accentMenu);
     }
     menu.addItem (15008, scUtf8 ("Osciloscopio (mezcla / ref)"), true, scopeEnabled);
     menu.addItem (18080, scUtf8 ("Líneas sobre las barras (hilos)"), true,
@@ -2683,6 +2731,11 @@ void SpectrumEditor::showSettingsMenu()
         if (choice >= 17001 && choice <= 17003)
         {
             safe->setMeterStyle (choice - 17001);
+            return;
+        }
+        if (choice >= 16501 && choice <= 16506)
+        {
+            safe->setAccentColor (choice - 16501);
             return;
         }
 
@@ -3744,10 +3797,10 @@ void SpectrumEditor::drawSpectrumSections (juce::Graphics& g)
         const auto& r = spectrumSectionRects[i];
         if (r.isEmpty())
             continue;
-        g.setColour (juce::Colour (0xff3a4654));
-        g.drawRoundedRectangle (r, 6.0f, 1.0f);
+        g.setColour (juce::Colour (0xff333333));
+        g.drawRoundedRectangle (r, 2.0f, 1.0f);
         g.setFont (10.0f);
-        g.setColour (juce::Colour (0xff8fa5b5));
+        g.setColour (juce::Colour (0xff6f6f6f));
         g.drawText (juce::String (labels[i]), r.getX() + 8.0f, r.getY() + 2.0f,
                     r.getWidth() - 16.0f, 11.0f, juce::Justification::centredLeft);
     }
@@ -4040,6 +4093,8 @@ bool SpectrumEditor::soloDeltaActive() const
 
 juce::Colour SpectrumEditor::mixGraphColour() const
 {
+    if (int (processor.getUiSetting ("uiAccent", 0)) > 0)
+        return accentColour();
     return axis.getSelectedId() == 2 ? Colors::trBarGradTop : Colors::logicBarGradTop;
 }
 
@@ -8032,8 +8087,10 @@ void SpectrumEditor::paint (juce::Graphics& g)
     bool isTRacks = axis.getSelectedId() == 2;
 
     // Select color palette
-    juce::Colour barGradTop = isTRacks ? Colors::trBarGradTop : Colors::logicBarGradTop;
+    juce::Colour barGradTop = mixGraphColour();
     juce::Colour barGradBot = isTRacks ? Colors::trBarGradBot : Colors::logicBarGradBot;
+    if (int (processor.getUiSetting ("uiAccent", 0)) > 0)
+        barGradBot = barGradTop.darker (0.55f);
     juce::Colour barEdge = isTRacks ? Colors::trBarEdge : Colors::logicBarEdge;
     juce::Colour holdLine = isTRacks ? Colors::trHoldLine : Colors::logicHoldLine;
     juce::Colour overlayCol = isTRacks ? Colors::trOverlay : Colors::logicOverlay;

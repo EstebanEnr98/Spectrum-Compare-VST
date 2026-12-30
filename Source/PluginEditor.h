@@ -688,7 +688,7 @@ public:
 // Segment outline path for the CANAL strip overlays: internal segments are
 // square-edged, only the strip's outer ends are rounded. The continuous
 // gradient strip itself is painted by ChannelStripBackground underneath.
-inline juce::Path channelSegmentPath (juce::Rectangle<float> r, bool leftRounded, bool rightRounded, float rad = 4.0f)
+inline juce::Path channelSegmentPath (juce::Rectangle<float> r, bool leftRounded, bool rightRounded, float rad = 2.0f)
 {
     const float x = r.getX(), y = r.getY(), w = r.getWidth(), hh = r.getHeight();
     const float tl = leftRounded ? rad : 0.0f, tr = rightRounded ? rad : 0.0f;
@@ -724,21 +724,21 @@ public:
         const float rad = juce::jlimit (3.0f, 7.0f, r.getHeight() * 0.14f);
         juce::Path path;
         path.addRoundedRectangle (r, rad);
-        g.setGradientFill (juce::ColourGradient::horizontal (juce::Colour (0xff242d36), r.getX(),
-                                                              juce::Colour (0xff20262e), r.getRight())); // paleta B unificada de la interfaz
+        g.setGradientFill (juce::ColourGradient::horizontal (juce::Colour (0xff232323), r.getX(),
+                                                              juce::Colour (0xff232323), r.getRight())); // estilo C: plano
         g.fillPath (path);
 
         static const float relW[7] = { 48.0f, 80.0f, 33.0f, 35.0f, 34.0f, 79.0f, 47.0f }; // segment proportions measured from the reference capture
         const float total = 356.0f;
         float bx = r.getX();
-        g.setColour (juce::Colour (0xff12161c));
+        g.setColour (juce::Colour (0xff1a1a1a));
         for (int i = 0; i < 6; ++i)
         {
             bx += r.getWidth() * relW[i] / total;
             g.fillRect (bx - 1.0f, r.getY() + 1.0f, 2.0f, r.getHeight() - 2.0f);
         }
 
-        g.setColour (juce::Colour (0xff4c5c6e)); // borde B unificado
+        g.setColour (juce::Colour (0xff333333)); // borde C
         g.strokePath (path, juce::PathStrokeType (1.0f));
         g.setColour (juce::Colours::white.withAlpha (0.05f));
         g.drawHorizontalLine (juce::roundToInt (r.getY() + 1.5f), r.getX() + rad, r.getRight() - rad);
@@ -752,23 +752,27 @@ class ChannelSegmentButton : public juce::TextButton
 public:
     explicit ChannelSegmentButton (const juce::String& text = juce::String())
         : juce::TextButton (text) {}
+    juce::Colour accentColourValue = juce::Colour (0xff00e8ff); // acento del engranaje (default cian actual)
 
     void paintButton (juce::Graphics& g, bool hover, bool down) override
     {
         const bool on = getToggleState();
         auto r = getLocalBounds().toFloat().reduced (0.5f);
-        if (on)
-        {
-            g.setColour (juce::Colour (0xff34404c)); // activo B (mismo relleno que JoinedButton)
-            g.fillPath (channelSegmentPath (r, false, false));
-        }
-        else if (hover || down)
+        if (! on && (hover || down))
         {
             g.setColour (juce::Colours::white.withAlpha (0.07f));
             g.fillPath (channelSegmentPath (r, false, false));
         }
-        g.setColour (on ? juce::Colours::white : juce::Colour (0xffd7e7df)); // textMain del plugin
+        g.setColour (on ? juce::Colours::white : juce::Colour (0xff969696)); // estilo C: tenue
         g.setFont (juce::Font (juce::jlimit (11.0f, 17.0f, float (getHeight()) * 0.40f)).boldened());
+        if (on)
+        {
+            const float uy = r.getBottom() - 3.0f;
+            g.setColour (accentColourValue.withAlpha (0.30f));
+            g.fillRect (r.getX() + 3.0f, uy - 1.0f, r.getWidth() - 6.0f, 4.0f);
+            g.setColour (accentColourValue.withAlpha (0.95f));
+            g.fillRect (r.getX() + 3.0f, uy, r.getWidth() - 6.0f, 2.0f);
+        }
         g.drawFittedText (getButtonText(), getLocalBounds(), juce::Justification::centred, 1);
     }
 };
@@ -783,6 +787,7 @@ class JoinedButton : public juce::TextButton
 public:
     enum SegPos { standalone, first, middle, last };
     explicit JoinedButton (const juce::String& text = juce::String()) : juce::TextButton (text) {}
+    juce::Colour accentColourValue = juce::Colour (0xff00e8ff); // acento del engranaje (default cian actual)
 
     void setSegmentPosition (SegPos pos)
     {
@@ -791,7 +796,7 @@ public:
 
     void paintButton (juce::Graphics& g, bool hover, bool down) override
     {
-        const float rad = 6.0f;
+        const float rad = 2.0f; // estilo C: casi recto
         const bool leftRounded = (segPos == standalone || segPos == first);
         const bool rightRounded = (segPos == standalone || segPos == last);
         auto r = getLocalBounds().toFloat();
@@ -799,7 +804,7 @@ public:
         r.setBottom (r.getBottom() - 0.5f);
         const bool on = getToggleState() && getClickingTogglesState();
         const auto path = channelSegmentPath (r, leftRounded, rightRounded, rad);
-        g.setColour (on ? juce::Colour (0xff34404c) : juce::Colour (0xff222a33));
+        g.setColour (juce::Colour (0xff232323)); // estilo C: plano, el activo se marca con subrayado
         g.fillPath (path);
         if (hover || down)
         {
@@ -810,7 +815,7 @@ public:
         const float x = r.getX(), y = r.getY(), w = r.getWidth(), hh = r.getHeight();
         const float x0 = x + (leftRounded ? rad : 0.0f);
         const float x1 = x + w - (rightRounded ? rad : 0.0f);
-        g.setColour (juce::Colour (0xff4c5c6e));
+        g.setColour (juce::Colour (0xff333333));
         g.drawHorizontalLine (juce::roundToInt (y + 0.5f), x0, x1);
         g.drawHorizontalLine (juce::roundToInt (y + hh - 0.5f), x0, x1);
         const juce::PathStrokeType stroke (1.0f);
@@ -836,14 +841,22 @@ public:
         }
 
         // Inner edges: 1 px dark separator per side (2 px at the boundary).
-        g.setColour (juce::Colour (0xff11151a));
+        g.setColour (juce::Colour (0xff1a1a1a));
         if (! leftRounded)
             g.fillRect (x, y + 1.0f, 1.0f, hh - 2.0f);
         if (! rightRounded)
             g.fillRect (x + w - 1.0f, y + 1.0f, 1.0f, hh - 2.0f);
 
-        g.setColour (on ? juce::Colours::white : juce::Colour (0xffc7d6e1));
-        g.setFont (juce::Font (13.0f));
+        g.setColour (on ? juce::Colours::white : juce::Colour (0xff969696)); // estilo C: tenue / blanco activo
+        g.setFont (on ? juce::Font (13.0f).boldened() : juce::Font (13.0f));
+        if (on)
+        {
+            const float uy = y + hh - 3.5f;
+            g.setColour (accentColourValue.withAlpha (0.30f));
+            g.fillRect (x0 + 2.0f, uy - 1.0f, juce::jmax (0.0f, (x1 - x0) - 4.0f), 4.0f);
+            g.setColour (accentColourValue.withAlpha (0.95f));
+            g.fillRect (x0 + 2.0f, uy, juce::jmax (0.0f, (x1 - x0) - 4.0f), 2.0f);
+        }
         g.drawFittedText (getButtonText(), getLocalBounds(), juce::Justification::centred, 1);
     }
 
@@ -860,6 +873,7 @@ class ChannelIconButton : public juce::TextButton
 public:
     enum Kind { monoSpeaker, stereoSpeakers };
     explicit ChannelIconButton (Kind k) : kind (k) {}
+    juce::Colour accentColourValue = juce::Colour (0xff00e8ff); // acento del engranaje (default cian actual)
     std::function<void()> onRightClick; // v0.84: clic derecho abre el menu Match (como en la referencia)
     void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isRightButtonDown()) { if (onRightClick) onRightClick(); } else juce::TextButton::mouseDown (e); }
     void mouseUp (const juce::MouseEvent& e) override { if (! e.mods.isRightButtonDown()) juce::TextButton::mouseUp (e); }
@@ -869,19 +883,14 @@ public:
         const bool on = getToggleState();
         auto r = getLocalBounds().toFloat().reduced (0.5f);
         // v0.84: extremo de la tira unida (solo el lado exterior redondeado)
-        if (on)
-        {
-            g.setColour (juce::Colour (0xff34404c)); // Match aplicado: segmento activo B
-            g.fillPath (channelSegmentPath (r, kind == monoSpeaker, kind == stereoSpeakers));
-        }
-        else if (hover || down)
+        if (! on && (hover || down))
         {
             g.setColour (juce::Colours::white.withAlpha (0.07f));
             g.fillPath (channelSegmentPath (r, kind == monoSpeaker, kind == stereoSpeakers));
         }
 
-        const juce::Colour glyph = on ? juce::Colour (0xffeea63a)
-                                      : juce::Colour (0xffc7d6e1); // glifo estandar de los iconos del plugin
+        const juce::Colour glyph = on ? accentColourValue
+                                      : juce::Colour (0xffc7d6e1); // Match aplicado: acento del engranaje
         const float cx = r.getCentreX(), cy = r.getCentreY();
         const float hhgt = r.getHeight();
 
@@ -1343,10 +1352,10 @@ public:
     void paint (juce::Graphics& g) override
     {
         auto r = getLocalBounds().toFloat();
-        g.setColour (juce::Colour (0xff17191d));
-        g.fillRoundedRectangle (r, 4.0f);
-        g.setColour (juce::Colour (0xff34383f));
-        g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
+        g.setColour (juce::Colour (0xff1f1f1f));
+        g.fillRoundedRectangle (r, 2.0f);
+        g.setColour (juce::Colour (0xff333333));
+        g.drawRoundedRectangle (r.reduced (0.5f), 2.0f, 1.0f);
     }
 };
 
@@ -1464,6 +1473,9 @@ private:
     void updateGraphMenuToggle();
     void updatePeakHoldButton();
     void showSettingsMenu();
+    juce::Colour accentColour() const;
+    void setAccentColor (int idx);
+    void applyAccentColour();
     void updateMenuHelpTip();
     void hideMenuHelpTip();
     void showSettings (bool);
