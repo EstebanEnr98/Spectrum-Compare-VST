@@ -688,9 +688,8 @@ public:
 // Segment outline path for the CANAL strip overlays: internal segments are
 // square-edged, only the strip's outer ends are rounded. The continuous
 // gradient strip itself is painted by ChannelStripBackground underneath.
-inline juce::Path channelSegmentPath (juce::Rectangle<float> r, bool leftRounded, bool rightRounded)
+inline juce::Path channelSegmentPath (juce::Rectangle<float> r, bool leftRounded, bool rightRounded, float rad = 4.0f)
 {
-    const float rad = 4.0f;
     const float x = r.getX(), y = r.getY(), w = r.getWidth(), hh = r.getHeight();
     const float tl = leftRounded ? rad : 0.0f, tr = rightRounded ? rad : 0.0f;
     const float br = rightRounded ? rad : 0.0f, bl = leftRounded ? rad : 0.0f;
@@ -725,8 +724,8 @@ public:
         const float rad = juce::jlimit (3.0f, 7.0f, r.getHeight() * 0.14f);
         juce::Path path;
         path.addRoundedRectangle (r, rad);
-        g.setGradientFill (juce::ColourGradient::horizontal (juce::Colour (0xff303842), r.getX(),
-                                                              juce::Colour (0xff232930), r.getRight())); // paleta del plugin (slate oscuro, no el gris claro de la captura)
+        g.setGradientFill (juce::ColourGradient::horizontal (juce::Colour (0xff242d36), r.getX(),
+                                                              juce::Colour (0xff20262e), r.getRight())); // paleta B unificada de la interfaz
         g.fillPath (path);
 
         static const float relW[7] = { 48.0f, 80.0f, 33.0f, 35.0f, 34.0f, 79.0f, 47.0f }; // segment proportions measured from the reference capture
@@ -739,7 +738,7 @@ public:
             g.fillRect (bx - 1.0f, r.getY() + 1.0f, 2.0f, r.getHeight() - 2.0f);
         }
 
-        g.setColour (juce::Colour (0xff475a6c)); // borde = outline de combos del plugin
+        g.setColour (juce::Colour (0xff4c5c6e)); // borde B unificado
         g.strokePath (path, juce::PathStrokeType (1.0f));
         g.setColour (juce::Colours::white.withAlpha (0.05f));
         g.drawHorizontalLine (juce::roundToInt (r.getY() + 1.5f), r.getX() + rad, r.getRight() - rad);
@@ -758,15 +757,98 @@ public:
     {
         const bool on = getToggleState();
         auto r = getLocalBounds().toFloat().reduced (0.5f);
-        if (on || hover || down)
+        if (on)
         {
-            g.setColour (juce::Colours::white.withAlpha (on ? 0.14f : 0.07f));
+            g.setColour (juce::Colour (0xff34404c)); // activo B (mismo relleno que JoinedButton)
+            g.fillPath (channelSegmentPath (r, false, false));
+        }
+        else if (hover || down)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.07f));
             g.fillPath (channelSegmentPath (r, false, false));
         }
         g.setColour (on ? juce::Colours::white : juce::Colour (0xffd7e7df)); // textMain del plugin
         g.setFont (juce::Font (juce::jlimit (11.0f, 17.0f, float (getHeight()) * 0.40f)).boldened());
         g.drawFittedText (getButtonText(), getLocalBounds(), juce::Justification::centred, 1);
     }
+};
+
+
+// Segmented button for joined button groups (whole interface): square inner
+// edges so neighbours touch with no gap, only the outer ends of the group are
+// rounded, continuous top/bottom hairlines and a dark separator at the inner
+// edges. Palette B: flat #222a33, active #34404c, border #4c5c6e.
+class JoinedButton : public juce::TextButton
+{
+public:
+    enum SegPos { standalone, first, middle, last };
+    explicit JoinedButton (const juce::String& text = juce::String()) : juce::TextButton (text) {}
+
+    void setSegmentPosition (SegPos pos)
+    {
+        if (segPos != pos) { segPos = pos; repaint(); }
+    }
+
+    void paintButton (juce::Graphics& g, bool hover, bool down) override
+    {
+        const float rad = 6.0f;
+        const bool leftRounded = (segPos == standalone || segPos == first);
+        const bool rightRounded = (segPos == standalone || segPos == last);
+        auto r = getLocalBounds().toFloat();
+        r.setY (r.getY() + 0.5f);
+        r.setBottom (r.getBottom() - 0.5f);
+        const bool on = getToggleState() && getClickingTogglesState();
+        const auto path = channelSegmentPath (r, leftRounded, rightRounded, rad);
+        g.setColour (on ? juce::Colour (0xff34404c) : juce::Colour (0xff222a33));
+        g.fillPath (path);
+        if (hover || down)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.07f));
+            g.fillPath (path);
+        }
+
+        const float x = r.getX(), y = r.getY(), w = r.getWidth(), hh = r.getHeight();
+        const float x0 = x + (leftRounded ? rad : 0.0f);
+        const float x1 = x + w - (rightRounded ? rad : 0.0f);
+        g.setColour (juce::Colour (0xff4c5c6e));
+        g.drawHorizontalLine (juce::roundToInt (y + 0.5f), x0, x1);
+        g.drawHorizontalLine (juce::roundToInt (y + hh - 0.5f), x0, x1);
+        const juce::PathStrokeType stroke (1.0f);
+        if (leftRounded)
+        {
+            g.drawVerticalLine (juce::roundToInt (x + 0.5f), y + rad, y + hh - rad);
+            juce::Path corners;
+            corners.startNewSubPath (x, y + rad);
+            corners.quadraticTo (x, y, x + rad, y);
+            corners.startNewSubPath (x, y + hh - rad);
+            corners.quadraticTo (x, y + hh, x + rad, y + hh);
+            g.strokePath (corners, stroke);
+        }
+        if (rightRounded)
+        {
+            g.drawVerticalLine (juce::roundToInt (x + w - 0.5f), y + rad, y + hh - rad);
+            juce::Path corners;
+            corners.startNewSubPath (x + w, y + rad);
+            corners.quadraticTo (x + w, y, x + w - rad, y);
+            corners.startNewSubPath (x + w, y + hh - rad);
+            corners.quadraticTo (x + w, y + hh, x + w - rad, y + hh);
+            g.strokePath (corners, stroke);
+        }
+
+        // Inner edges: 1 px dark separator per side (2 px at the boundary).
+        g.setColour (juce::Colour (0xff11151a));
+        if (! leftRounded)
+            g.fillRect (x, y + 1.0f, 1.0f, hh - 2.0f);
+        if (! rightRounded)
+            g.fillRect (x + w - 1.0f, y + 1.0f, 1.0f, hh - 2.0f);
+
+        g.setColour (on ? juce::Colours::white : juce::Colour (0xffc7d6e1));
+        g.setFont (juce::Font (13.0f));
+        g.drawFittedText (getButtonText(), getLocalBounds(), juce::Justification::centred, 1);
+    }
+
+private:
+    SegPos segPos = standalone;
 };
 
 //==============================================================================
@@ -787,9 +869,14 @@ public:
         const bool on = getToggleState();
         auto r = getLocalBounds().toFloat().reduced (0.5f);
         // v0.84: extremo de la tira unida (solo el lado exterior redondeado)
-        if (on || hover || down)
+        if (on)
         {
-            g.setColour (juce::Colours::white.withAlpha (on ? 0.14f : 0.07f));
+            g.setColour (juce::Colour (0xff34404c)); // Match aplicado: segmento activo B
+            g.fillPath (channelSegmentPath (r, kind == monoSpeaker, kind == stereoSpeakers));
+        }
+        else if (hover || down)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.07f));
             g.fillPath (channelSegmentPath (r, kind == monoSpeaker, kind == stereoSpeakers));
         }
 
@@ -1750,9 +1837,9 @@ public:
     // v0.80: sub-menus visuales por modulo (debajo de su modulo en la pila).
     ModuleSubBar meterSubBar, phaseSubBar, spectroSubBar;
     WheelComboBox meterPreset;
-    juce::TextButton phaseModeBtn{ "Lissajous" }, phaseResetBtn{ "Reset" }; // v0.84: sin prefijo "Modo:" ni "fase"
-    juce::TextButton spectroFftBtn{ "FFT" }, spectroWinBtn{ "Ventana" }, spectroChanBtn{ "Canal" };
-    juce::TextButton spectroHoldBtn{ "Congelar" }, spectroClearBtn{ "Limpiar" }; // v0.84: hold a mano + limpiar (solape quedo en Ajustes)
+    JoinedButton phaseModeBtn{ "Lissajous" }, phaseResetBtn{ "Reset" }; // v0.84: sin prefijo "Modo:" ni "fase"
+    JoinedButton spectroFftBtn{ "FFT" }, spectroWinBtn{ "Ventana" }, spectroChanBtn{ "Canal" };
+    JoinedButton spectroHoldBtn{ "Congelar" }, spectroClearBtn{ "Limpiar" }; // v0.84: hold a mano + limpiar (solape quedo en Ajustes)
     juce::Label spectroDrLabel, spectroLufsLabel; // v0.84 opcion C: DR14 / LUFS-M en dos lineas
     juce::Label phaseCorrLabel, meterDeltaLabel; // v0.84: lecturas numericas en las sub-barras
     juce::Rectangle<float> spectrumBarRect; // rect del sub-menu del Espectro (set por layoutModules)
@@ -1868,22 +1955,22 @@ public:
     WheelComboBox analyzerProfile, mode, hold, refs, bands, top, range, rate, tilt, anchor, zoom, detail, channel, axis, graphHeight, plotStyle, smoothing, presetAdapt; // v0.76 (rebuild): rueda circular. Sin selector de filtros 1/6 (rebuild 3): la densidad se define desde barras/detalle.
     // v0.78/v0.81: monitor HP/LP (escucha). v0.81: toggles; la frecuencia y
     // la Q se arrastran desde la curva del grafico (sin presets fijos).
-    juce::TextButton hpFilterBtn{ "HP" }, bpFilterBtn{ "BP" }, lpFilterBtn{ "LP" }, filterBoxBtn{ scUtf8 ("Filtros\u2026") }; // v0.83: + BP y panel
+    JoinedButton hpFilterBtn{ "HP" }, bpFilterBtn{ "BP" }, lpFilterBtn{ "LP" }, filterBoxBtn{ scUtf8 ("Filtros\u2026") }; // v0.83: + BP y panel
     juce::Slider menuGainA, menuGainB, menuGainTrack;
     float refOpacityMul = 1.0f;
     PresetComboBox songs;
     SubtleCombo genre, element;
-    juce::TextButton load{"Cargar referencia"}, add{"+ Burbuja"}, clear{"Limpiar"}, reset{"Reset"},
-                     presetPrev{"<"}, presetNext{">"}, presetActions{"..."}, layoutButton{"Layout"}, // v0.84: menu de layouts generales
-                     favoriteButton{juce::String::fromUTF8("\xE2\x99\xA1")},
-                     undoButton{juce::String::fromUTF8("\xe2\x86\xb6")},
-                     redoButton{juce::String::fromUTF8("\xe2\x86\xb7")},
-                     editButton{"Edit"},
-                     graphMenuToggle{juce::String::fromUTF8("\xE2\x96\xB2")},
-                     peakHoldButton{"Hold"},
-                     stereoButton{scUtf8 ("Estéreo")}, monoButton{"Mono"}, sideButton{"Side"},
-                     tonalButton{"Tonal"}, tonalOnlyButton{scUtf8 ("Solo tonal")}, // v0.81
-                     eqButton{scUtf8 ("EQ sug.")}, snapButton{"Snap"};
+    juce::TextButton graphMenuToggle{juce::String::fromUTF8("\xE2\x96\xB2")};
+    JoinedButton load{"Cargar referencia"}, add{"+ Burbuja"}, clear{"Limpiar"}, reset{"Reset"},
+                   presetPrev{"<"}, presetNext{">"}, presetActions{"..."}, layoutButton{"Layout"}, // v0.84: menu de layouts generales
+                   favoriteButton{juce::String::fromUTF8("\xE2\x99\xA1")},
+                   undoButton{juce::String::fromUTF8("\xe2\x86\xb6")},
+                   redoButton{juce::String::fromUTF8("\xe2\x86\xb7")},
+                   editButton{"Edit"},
+                   peakHoldButton{"Hold"},
+                   stereoButton{scUtf8 ("Estéreo")}, monoButton{"Mono"}, sideButton{"Side"},
+                   tonalButton{"Tonal"}, tonalOnlyButton{scUtf8 ("Solo tonal")}, // v0.81
+                   eqButton{scUtf8 ("EQ sug.")}, snapButton{"Snap"}; // v0.84: grupos unidos sin huecos (JoinedButton)
     ChannelSegmentButton midQuickButton{"Mono"}, sideQuickButton{"S"}, stereoQuickButton{"Sides"},
                          leftQuickButton{"L"}, rightQuickButton{"R"}; // v0.84: fila CANAL segmentada estilo referencia [icono][Mono][L][S][R][Sides][icono]
     ChannelStripBackground channelStripBackground; // v0.84: fondo continuo de la tira CANAL

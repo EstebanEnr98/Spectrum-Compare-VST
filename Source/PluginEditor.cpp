@@ -629,7 +629,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         if (c->getParentComponent() == nullptr) // v0.80: no reparentar hijos de sub-barras
             addAndMakeVisible (c);
         c->setColour (juce::ComboBox::backgroundColourId, Colors::panelBg);
-        c->setColour (juce::ComboBox::outlineColourId, juce::Colour (0xff475a6c));
+        c->setColour (juce::ComboBox::outlineColourId, juce::Colour (0xff4c5c6e)); // borde B unificado
         c->setColour (juce::ComboBox::textColourId, Colors::textMain);
         // v0.39: la rueda cambia la opcion sin desplegar el menu.
         c->setScrollWheelEnabled (true);
@@ -647,7 +647,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     {
         if (b->getParentComponent() == nullptr) // v0.80: no reparentar hijos de sub-barras
             addAndMakeVisible (b);
-        b->setColour (juce::TextButton::buttonColourId, Colors::panelBg);
+        b->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff222a33)); // v0.84: relleno B unificado
         b->setColour (juce::TextButton::textColourOffId, Colors::textMain);
     }
 
@@ -1036,6 +1036,18 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     songs.setTooltip (scUtf8 ("Preset del analizador (curva de referencia y burbujas): solo afecta al Espectro. El layout general se guarda con el boton Layout."));
     layoutButton.setTooltip (scUtf8 ("Layout general: guardar y aplicar distribuciones de modulos (y ajustes a eleccion) en una biblioteca global reutilizable en todos los proyectos"));
     layoutButton.onClick = [this] { showLayoutPresetMenu(); };
+    // v0.84: posiciones de segmento fijas (grupos unidos sin huecos)
+    undoButton.setSegmentPosition (JoinedButton::first);
+    redoButton.setSegmentPosition (JoinedButton::last);
+    add.setSegmentPosition (JoinedButton::first);
+    clear.setSegmentPosition (JoinedButton::last);
+    load.setSegmentPosition (JoinedButton::first);
+    reset.setSegmentPosition (JoinedButton::middle);
+    presetPrev.setSegmentPosition (JoinedButton::first);
+    presetNext.setSegmentPosition (JoinedButton::middle);
+    layoutButton.setSegmentPosition (JoinedButton::middle);
+    presetActions.setSegmentPosition (JoinedButton::last);
+    favoriteButton.setSegmentPosition (JoinedButton::last); // pegado al combo de elemento
 
     saveButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
     saveButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2f6b4a));
@@ -2950,7 +2962,7 @@ void SpectrumEditor::updateVisibility()
     for (auto* s : { &menuGainA, &menuGainB, &menuGainTrack })
         s->setVisible (showGraphPanel);
 
-    for (auto* c : {&load, &refEditor, &reset, &stereoButton, &monoButton, &sideButton})
+    for (juce::Component* c : { (juce::Component*) &load, (juce::Component*) &refEditor, (juce::Component*) &reset, (juce::Component*) &stereoButton, (juce::Component*) &monoButton, (juce::Component*) &sideButton })
         c->setVisible (!graphView);
 
     status.setVisible (!graphView);
@@ -3681,8 +3693,18 @@ void SpectrumEditor::layoutSpectrumSectionControls()
                 }
             };
 
-            placeInSection (secRect (0, 0), { { &plotStyle, 112 }, { &mode, 158 } });
-            placeInSection (secRect (0, 1), { { &bands, 104 }, { &smoothing, 104 }, { &peakHoldButton, 84 } });
+            // v0.84: todos los grupos del panel unidos sin huecos (gap 0)
+            hpFilterBtn.setSegmentPosition (JoinedButton::first);
+            bpFilterBtn.setSegmentPosition (JoinedButton::middle);
+            lpFilterBtn.setSegmentPosition (JoinedButton::middle);
+            filterBoxBtn.setSegmentPosition (JoinedButton::last);
+            tonalButton.setSegmentPosition (JoinedButton::first);
+            tonalOnlyButton.setSegmentPosition (JoinedButton::middle);
+            eqButton.setSegmentPosition (JoinedButton::middle);
+            snapButton.setSegmentPosition (JoinedButton::last);
+            peakHoldButton.setSegmentPosition (JoinedButton::standalone);
+            placeInSection (secRect (0, 0), { { &plotStyle, 112 }, { &mode, 158 } }, 0);
+            placeInSection (secRect (0, 1), { { &bands, 104 }, { &smoothing, 104 }, { &peakHoldButton, 84 } }, 0);
             // v0.84: combos de canal/opacidad eliminados del panel (el canal
             // vive en la barra inferior; opacidad de referencia fija en 100%).
             // Los botones rapidos de canal quedan centrados en la caja CANAL.
@@ -3709,8 +3731,8 @@ void SpectrumEditor::layoutSpectrumSectionControls()
                     segX += segW;
                 }
             }
-            placeInSection (secRect (1, 0), { { &hpFilterBtn, 52 }, { &bpFilterBtn, 52 }, { &lpFilterBtn, 52 }, { &filterBoxBtn, 76 } }); // v0.83: +BP +panel
-            placeInSection (secRect (1, 1), { { &tonalButton, 62 }, { &tonalOnlyButton, 88 }, { &eqButton, 84 }, { &snapButton, 72 } }); // v0.81: + Solo tonal
+            placeInSection (secRect (1, 0), { { &hpFilterBtn, 52 }, { &bpFilterBtn, 52 }, { &lpFilterBtn, 52 }, { &filterBoxBtn, 76 } }, 0); // v0.83: +BP +panel; v0.84 unido
+            placeInSection (secRect (1, 1), { { &tonalButton, 62 }, { &tonalOnlyButton, 88 }, { &eqButton, 84 }, { &snapButton, 72 } }, 0); // v0.81: + Solo tonal; v0.84 unido
 
 }
 
@@ -3722,8 +3744,8 @@ void SpectrumEditor::drawSpectrumSections (juce::Graphics& g)
         const auto& r = spectrumSectionRects[i];
         if (r.isEmpty())
             continue;
-        g.setColour (juce::Colour (0xff2b3947));
-        g.drawRoundedRectangle (r, 4.0f, 1.0f);
+        g.setColour (juce::Colour (0xff3a4654));
+        g.drawRoundedRectangle (r, 6.0f, 1.0f);
         g.setFont (10.0f);
         g.setColour (juce::Colour (0xff8fa5b5));
         g.drawText (juce::String (labels[i]), r.getX() + 8.0f, r.getY() + 2.0f,
@@ -7408,12 +7430,12 @@ void SpectrumEditor::resized()
     graphOnly.setBounds (getWidth() - 41, 5, 36, 34);
     settings.setBounds (getWidth() - 81, 5, 36, 34);
     undoButton.setBounds (5, 7, 30, 30);
-    redoButton.setBounds (38, 7, 30, 30);
-    add.setBounds (73, 7, 82, 30);
-    clear.setBounds (159, 7, 68, 30);
-    freezeButton.setBounds (233, 5, 36, 34);
-    overlayButton.setBounds (272, 5, 36, 34);
-    deltaButton.setBounds (311, 5, 36, 34);
+    redoButton.setBounds (35, 7, 30, 30); // v0.84: grupos unidos sin hueco
+    add.setBounds (71, 7, 82, 30);
+    clear.setBounds (153, 7, 68, 30);
+    freezeButton.setBounds (227, 5, 36, 34);
+    overlayButton.setBounds (263, 5, 36, 34);
+    deltaButton.setBounds (299, 5, 36, 34);
     editButton.setBounds (312, 7, 48, 30);
 
     genre.setBounds (364, 7, 82, 30);
@@ -7536,50 +7558,59 @@ void SpectrumEditor::resized()
 
     auto row = bottom.reduced (25, 8);
     auto r1 = row.removeFromTop (30);
-    load.setBounds (r1.removeFromLeft (135).reduced (2));
-    refs.setBounds (r1.removeFromLeft (155).reduced (2));
-    refEditor.setBounds (r1.removeFromLeft (62).reduced (2));
+    load.setBounds (r1.removeFromLeft (135));
+    refs.setBounds (r1.removeFromLeft (155));
+    refEditor.setBounds (r1.removeFromLeft (62));
     auto abArea = r1.removeFromLeft (172);
-    ab.setBounds (abArea.removeFromLeft (100).reduced (2));
-    overlayButton.setBounds (abArea.removeFromLeft (32).reduced (1));
-    deltaButton.setBounds (abArea.removeFromLeft (32).reduced (1));
-     analyzerProfile.setBounds (r1.removeFromLeft (125).reduced (2));
+    ab.setBounds (abArea.removeFromLeft (100));
+    overlayButton.setBounds (abArea.removeFromLeft (32));
+    deltaButton.setBounds (abArea.removeFromLeft (32));
+     analyzerProfile.setBounds (r1.removeFromLeft (125));
     status.setBounds (r1.reduced (5, 0));
 
     row.removeFromTop (19);
     auto r2 = row.removeFromTop (32);
-    mode.setBounds (r2.removeFromLeft (125).reduced (3));
-    bands.setBounds (r2.removeFromLeft (100).reduced (3));
-    reset.setBounds (r2.removeFromLeft (80).reduced (3));
-    plotStyle.setBounds (r2.removeFromLeft (130).reduced (3));
-    smoothing.setBounds (r2.removeFromLeft (160).reduced (3));
+    mode.setBounds (r2.removeFromLeft (125));
+    bands.setBounds (r2.removeFromLeft (100));
+    reset.setBounds (r2.removeFromLeft (80));
+    plotStyle.setBounds (r2.removeFromLeft (130));
+    smoothing.setBounds (r2.removeFromLeft (160));
 
     row.removeFromTop (20);
     auto r3 = row.removeFromTop (32);
-    stereoButton.setBounds (r3.removeFromLeft (83).reduced (2));
-    monoButton.setBounds (r3.removeFromLeft (68).reduced (2));
-    sideButton.setBounds (r3.removeFromLeft (68).reduced (2));
-    tonalButton.setBounds (r3.removeFromLeft (86).reduced (2));        // v0.78: mapa tonal
-    tonalOnlyButton.setBounds (r3.removeFromLeft (104).reduced (2)); // v0.81: solo tonal
-    zoom.setBounds (r3.removeFromLeft (160).reduced (3));
+    stereoButton.setBounds (r3.removeFromLeft (83));
+    monoButton.setBounds (r3.removeFromLeft (68));
+    sideButton.setBounds (r3.removeFromLeft (68));
+    tonalButton.setBounds (r3.removeFromLeft (86));        // v0.78: mapa tonal
+    tonalOnlyButton.setBounds (r3.removeFromLeft (104)); // v0.81: solo tonal
+    zoom.setBounds (r3.removeFromLeft (160));
+    // v0.84: posiciones de segmento para esta vista (grupos unidos)
+    stereoButton.setSegmentPosition (JoinedButton::first);
+    monoButton.setSegmentPosition (JoinedButton::middle);
+    sideButton.setSegmentPosition (JoinedButton::middle);
+    tonalButton.setSegmentPosition (JoinedButton::middle);
+    tonalOnlyButton.setSegmentPosition (JoinedButton::last);
 
     row.removeFromTop (20);
     auto r4 = row.removeFromTop (32);
-    displayGain.setBounds (r4.removeFromLeft (215).reduced (3));
-    r4.removeFromLeft (8);
-    presetAdapt.setBounds (r4.removeFromLeft (195).reduced (3));
-    hpFilterBtn.setBounds (r4.removeFromLeft (140).reduced (3)); // v0.78/v0.81: monitor HP/LP
-    lpFilterBtn.setBounds (r4.removeFromLeft (140).reduced (3)); // v0.81
-    eqButton.setBounds (r4.removeFromLeft (104).reduced (3));   // v0.79: EQ sugerida
-    snapButton.setBounds (r4.removeFromLeft (92).reduced (3));  // v0.79: snapshot
+    displayGain.setBounds (r4.removeFromLeft (215));
+    presetAdapt.setBounds (r4.removeFromLeft (195));
+    hpFilterBtn.setBounds (r4.removeFromLeft (140)); // v0.78/v0.81: monitor HP/LP
+    lpFilterBtn.setBounds (r4.removeFromLeft (140)); // v0.81
+    eqButton.setBounds (r4.removeFromLeft (104));   // v0.79: EQ sugerida
+    snapButton.setBounds (r4.removeFromLeft (92));  // v0.79: snapshot
+    hpFilterBtn.setSegmentPosition (JoinedButton::first);
+    lpFilterBtn.setSegmentPosition (JoinedButton::middle);
+    eqButton.setSegmentPosition (JoinedButton::middle);
+    snapButton.setSegmentPosition (JoinedButton::last);
 
     row.removeFromTop (20);
     auto r5 = row.removeFromTop (32);
-    channel.setBounds (r5.removeFromLeft (155).reduced (3));
-    peakHoldButton.setBounds (r5.removeFromLeft (100).reduced (3)); // v0.50: el boton Hold (rueda) reemplaza al desplegable
-    rate.setBounds (r5.removeFromLeft (110).reduced (3));
-    axis.setBounds (r5.removeFromLeft (100).reduced (3));
-    detail.setBounds (r5.removeFromLeft (125).reduced (3));
+    channel.setBounds (r5.removeFromLeft (155));
+    peakHoldButton.setBounds (r5.removeFromLeft (100)); // v0.50: el boton Hold (rueda) reemplaza al desplegable
+    rate.setBounds (r5.removeFromLeft (110));
+    axis.setBounds (r5.removeFromLeft (100));
+    detail.setBounds (r5.removeFromLeft (125));
 
     row.removeFromTop (20);
     auto r6 = row.removeFromTop (32);
@@ -15236,18 +15267,25 @@ void SpectrumEditor::layoutSubBarButtons (int modIdx, juce::Rectangle<float> bar
     else if (modIdx == 1)
     {
         put (phaseModeBtn, 6, 118);
-        put (phaseResetBtn, 130, 76);
+        put (phaseResetBtn, 124, 76);
+        phaseModeBtn.setSegmentPosition (JoinedButton::first);
+        phaseResetBtn.setSegmentPosition (JoinedButton::last);
         put (phaseCorrLabel, 212, phaseCorrTextWidth() + 8); // v0.84: ancho medido del texto real (+ slack)
     }
     else if (modIdx == 4)
     {
         put (spectroFftBtn, 6, 150);
-        put (spectroWinBtn, 162, 185);
-        put (spectroChanBtn, 353, 140);
+        put (spectroWinBtn, 156, 185);
+        put (spectroChanBtn, 341, 140);
+        spectroFftBtn.setSegmentPosition (JoinedButton::first);
+        spectroWinBtn.setSegmentPosition (JoinedButton::middle);
+        spectroChanBtn.setSegmentPosition (JoinedButton::middle);
         // v0.84 opcion C: entre Canal y los botones finales va el bloque
         // de lecturas DR14/LUFS-M (se coloca despues de la escala, abajo).
         put (spectroHoldBtn, 675, 104);
-        put (spectroClearBtn, 785, 96);
+        put (spectroClearBtn, 779, 96);
+        spectroHoldBtn.setSegmentPosition (JoinedButton::first);
+        spectroClearBtn.setSegmentPosition (JoinedButton::last);
     }
 
     int lastRight = 0;
