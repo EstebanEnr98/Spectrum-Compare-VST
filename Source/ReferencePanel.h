@@ -80,6 +80,20 @@ public:
     void resized() override;
     void repaintPlayhead() { playheadLayer.repaint(); }
 
+    // Temporary aggregated perf counters (measurement build; see
+    // ReferencePanel::dumpPerfCounters). Removed once the paint-cache
+    // decision is made from measured data.
+    int getPaintCount() const noexcept { return paintCount; }
+    double getPaintTotalMs() const noexcept { return paintTotalMs; }
+    double getPaintMaxMs() const noexcept { return paintMaxMs; }
+    int getMouseMoveCount() const noexcept { return mouseMoveCount; }
+    int getMouseMoveRepaintCount() const noexcept { return mouseMoveRepaintCount; }
+    void resetPerfStats()
+    {
+        paintCount = 0; paintTotalMs = 0.0; paintMaxMs = 0.0;
+        mouseMoveCount = 0; mouseMoveRepaintCount = 0;
+    }
+
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
@@ -160,6 +174,9 @@ private:
     bool lastPaintHoverPlot = false;
     bool lastPaintValid = false;
 
+    int paintCount = 0, mouseMoveCount = 0, mouseMoveRepaintCount = 0;
+    double paintTotalMs = 0.0, paintMaxMs = 0.0;
+
     ReferencePlayheadLayer playheadLayer { *this };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ReferenceWaveform)
@@ -223,6 +240,7 @@ private:
     void timerCallback() override;
     void updateControls();
     void updateInfo();
+    void dumpPerfCounters();
     void commitLoop (double start, double end);
     void commitFreeLoop (double start, double end);
     void restoreViewForSlot (int slot);
@@ -290,6 +308,13 @@ private:
     // value updateControls() reads; direct calls from handlers always run.
     juce::uint64 lastControlsSignature = 0;
     bool lastControlsSignatureValid = false;
+
+    // Temporary aggregated perf counters (measurement build).
+    int timerTicks = 0, updateControlsCalls = 0, updateInfoCalls = 0;
+    double timerTotalMs = 0.0, timerMaxMs = 0.0;
+    double updateControlsTotalMs = 0.0, updateControlsMaxMs = 0.0;
+    double updateInfoTotalMs = 0.0, updateInfoMaxMs = 0.0;
+    juce::uint32 lastPerfDumpMs = 0;
 
     // Last view reported through onViewChanged (avoids rebuilding Identifiers
     // and rewriting uiSettings when the view did not actually change).

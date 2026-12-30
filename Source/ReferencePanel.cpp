@@ -32,6 +32,28 @@ namespace
     const juce::Font refFont9Bold  { juce::FontOptions (9.0f, juce::Font::bold) };
     const juce::Font refFont12     { juce::FontOptions (12.0f) };
 
+    // Temporary measurement scope: aggregates call count, total and max time
+    // without any per-callback I/O.
+    struct PerfScope
+    {
+        double& totalMs;
+        int& count;
+        double& maxMs;
+        const double startMs = juce::Time::getMillisecondCounterHiRes();
+
+        PerfScope (double& total, int& c, double& maxValue)
+            : totalMs (total), count (c), maxMs (maxValue) {}
+        ~PerfScope()
+        {
+            const double elapsed = juce::Time::getMillisecondCounterHiRes() - startMs;
+            totalMs += elapsed;
+            ++count;
+            if (elapsed > maxMs)
+                maxMs = elapsed;
+        }
+        JUCE_DECLARE_NON_COPYABLE (PerfScope)
+    };
+
     juce::String clockText (double seconds)
     {
         if (! std::isfinite (seconds) || seconds < 0.0)
@@ -717,6 +739,7 @@ void ReferenceWaveform::resized()
 
 void ReferenceWaveform::paint (juce::Graphics& g)
 {
+    PerfScope paintPerf (paintTotalMs, paintCount, paintMaxMs);
     const auto bounds = getLocalBounds().toFloat();
 
     g.setColour (refBg);
@@ -1370,6 +1393,7 @@ void ReferenceWaveform::mouseDoubleClick (const juce::MouseEvent& e)
 
 void ReferenceWaveform::mouseMove (const juce::MouseEvent& e)
 {
+    ++mouseMoveCount;
     hoverX = e.position.x;
     hoverPlot = plotArea().contains (e.position);
 
@@ -1403,6 +1427,7 @@ void ReferenceWaveform::mouseMove (const juce::MouseEvent& e)
         lastPaintHoverCue = hoverCue;
         lastPaintHoverPlot = hoverPlot;
         lastPaintValid = true;
+        ++mouseMoveRepaintCount;
         repaint();
     }
 }
@@ -2960,6 +2985,8 @@ void ReferencePanel::timerCallback()
     if (! isShowing())
         return;
 
+    PerfScope timerPerf (timerTotalMs, timerTicks, timerMaxMs);
+
     const int revision = processor.referenceRevision();
     if (revision != lastRevision)
     {
@@ -3028,10 +3055,10 @@ void ReferencePanel::timerCallback()
         {
             lastControlsSignature = sig;
             lastControlsSignatureValid = true;
-            updateControls();
+            { PerfScope ucPerf (updateControlsTotalMs, updateControlsCalls, updateControlsMaxMs); updateControls(); }
         }
     }
-    updateInfo();
+    { PerfScope uiPerf (updateInfoTotalMs, updateInfoCalls, updateInfoMaxMs); updateInfo(); }
 
     // Follow the playhead while it is running and the view is zoomed in.
     if (wave.isFollowing() && processor.isReferencePlaying())
@@ -3070,6 +3097,44 @@ void ReferencePanel::timerCallback()
         lastWavePos = posNow;
         wave.repaintPlayhead();
     }
+
+    const juce::uint32 nowMs = juce::Time::getMillisecondCounter();
+    if (lastPerfDumpMs == 0 || nowMs - lastPerfDumpMs >= 10000u)
+    {
+        lastPerfDumpMs = nowMs;
+        dumpPerfCounters();
+    }
+}
+
+void ReferencePanel::dumpPerfCounters()
+{
+    auto dir = getUltimateReferenceDataDir();
+    if (! dir.exists())
+        dir.createDirectory();
+
+    const juce::String stamp = juce::Time::getCurrentTime().formatted ("%H:%M:%S");
+    juce::String line = stamp
+        + " timer[calls=" + juce::String (timerTicks)
+        + " totalMs=" + juce::String (timerTotalMs, 1)
+        + " maxMs=" + juce::String (timerMaxMs, 2) + "]"
+        + " updateControls[calls=" + juce::String (updateControlsCalls)
+        + " totalMs=" + juce::String (updateControlsTotalMs, 1)
+        + " maxMs=" + juce::String (updateControlsMaxMs, 2) + "]"
+        + " updateInfo[calls=" + juce::String (updateInfoCalls)
+        + " totalMs=" + juce::String (updateInfoTotalMs, 1)
+        + " maxMs=" + juce::String (updateInfoMaxMs, 2) + "]"
+        + " paint[calls=" + juce::String (wave.getPaintCount())
+        + " totalMs=" + juce::String (wave.getPaintTotalMs(), 1)
+        + " maxMs=" + juce::String (wave.getPaintMaxMs(), 2) + "]"
+        + " mouseMove[moves=" + juce::String (wave.getMouseMoveCount())
+        + " repaints=" + juce::String (wave.getMouseMoveRepaintCount()) + "]\n";
+
+    dir.getChildFile ("perf-counters.log").appendText (line);
+
+    timerTicks = 0; timerTotalMs = 0.0; timerMaxMs = 0.0;
+    updateControlsCalls = 0; updateControlsTotalMs = 0.0; updateControlsMaxMs = 0.0;
+    updateInfoCalls = 0; updateInfoTotalMs = 0.0; updateInfoMaxMs = 0.0;
+    wave.resetPerfStats();
 }
 
 void ReferencePanel::updateControls()
