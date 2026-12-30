@@ -864,6 +864,56 @@ private:
     SegPos segPos = standalone;
 };
 
+// Flechas undo/redo vectoriales (diseno "Curva abierta" elegido): eje
+// horizontal + cuarto de curva suave y punta simple, espejadas segun el
+// sentido. Reemplazan a los glifos Unicode del sistema.
+class UndoRedoButton : public JoinedButton
+{
+public:
+    explicit UndoRedoButton (bool isUndoDir) : undo (isUndoDir) {}
+
+    void paintButton (juce::Graphics& g, bool hover, bool down) override
+    {
+        JoinedButton::paintButton (g, hover, down);
+
+        auto r = getLocalBounds().toFloat();
+        const float cx = r.getCentreX(), cy = r.getCentreY();
+        const float s = juce::jmin (r.getWidth(), r.getHeight());
+        const float lw = juce::jmax (1.3f, s * 0.055f);
+        const float sign = undo ? 1.0f : -1.0f;
+        auto X = [&] (float dx) { return cx + sign * dx; };
+
+        juce::Path path;
+        path.startNewSubPath (X (-0.34f * s), cy - 0.06f * s);
+        path.lineTo (X (0.08f * s), cy - 0.06f * s);
+        path.lineTo (X (0.22f * s), cy - 0.02f * s);
+        path.lineTo (X (0.30f * s), cy + 0.08f * s);
+        path.lineTo (X (0.32f * s), cy + 0.22f * s);
+
+        const juce::Colour ink = isEnabled() ? juce::Colour (0xffc7d6e1)
+                                             : juce::Colour (0xff555555); // deshabilitado: gris como en la lamina
+        const juce::PathStrokeType stroke (lw);
+        g.setColour (ink);
+        g.strokePath (path, stroke);
+
+        const float tx = X (-0.34f * s), ty = cy - 0.06f * s;
+        const float L = 0.24f * s;
+        const float dx = undo ? -1.0f : 1.0f, dy = 0.05f;
+        const float n = std::sqrt (dx * dx + dy * dy);
+        const float ux = dx / n, uy = dy / n;
+        const float px = -uy, py = ux;
+        juce::Path head;
+        head.startNewSubPath (tx, ty);
+        head.lineTo (tx - ux * L + px * L * 0.55f, ty - uy * L + py * L * 0.55f);
+        head.startNewSubPath (tx, ty);
+        head.lineTo (tx - ux * L - px * L * 0.55f, ty - uy * L - py * L * 0.55f);
+        g.strokePath (head, stroke);
+    }
+
+private:
+    bool undo = true;
+};
+
 //==============================================================================
 // Channel segment icon buttons (graph panel CANAL section, reference UI):
 // left = single-speaker glyph (Mono/Mid), right = twin speakers with "="
@@ -1976,13 +2026,12 @@ public:
     JoinedButton load{"Cargar referencia"}, add{"+ Burbuja"}, clear{"Limpiar"}, reset{"Reset"},
                    presetPrev{"<"}, presetNext{">"}, presetActions{"..."}, layoutButton{"Layout"}, // v0.84: menu de layouts generales
                    favoriteButton{juce::String::fromUTF8("\xE2\x99\xA1")},
-                   undoButton{juce::String::fromUTF8("\xe2\x86\xb6")},
-                   redoButton{juce::String::fromUTF8("\xe2\x86\xb7")},
                    editButton{"Edit"},
                    peakHoldButton{"Hold"},
                    stereoButton{scUtf8 ("Estéreo")}, monoButton{"Mono"}, sideButton{"Side"},
                    tonalButton{"Tonal"}, tonalOnlyButton{scUtf8 ("Solo tonal")}, // v0.81
                    eqButton{scUtf8 ("EQ sug.")}, snapButton{"Snap"}; // v0.84: grupos unidos sin huecos (JoinedButton)
+    UndoRedoButton undoButton{ true }, redoButton{ false }; // flecha "Curva abierta" vectorial (sin glifo Unicode)
     ChannelSegmentButton midQuickButton{"Mono"}, sideQuickButton{"S"}, stereoQuickButton{"Sides"},
                          leftQuickButton{"L"}, rightQuickButton{"R"}; // v0.84: fila CANAL segmentada estilo referencia [icono][Mono][L][S][R][Sides][icono]
     ChannelStripBackground channelStripBackground; // v0.84: fondo continuo de la tira CANAL
