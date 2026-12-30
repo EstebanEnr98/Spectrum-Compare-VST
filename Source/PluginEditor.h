@@ -1724,7 +1724,7 @@ public:
                      stereoButton{scUtf8 ("Estéreo")}, monoButton{"Mono"}, sideButton{"Side"},
                      tonalButton{"Tonal"}, tonalOnlyButton{scUtf8 ("Solo tonal")}, // v0.81
                      eqButton{scUtf8 ("EQ sug.")}, snapButton{"Snap"},
-                     midQuickButton{"M (Mid)"}, sideQuickButton{"S (Side)"}, stereoQuickButton{"Stereo"}; // v0.78/v0.79, v0.82 stereo rapido
+                     midQuickButton{"M (Mid)"}, sideQuickButton{"Side mono"}, stereoQuickButton{"Stereo"}; // v0.84 fix: texto inicial = definitivo // v0.78/v0.79, v0.82 stereo rapido
     SaveIconButton saveButton;
     ABButton ab;
     GraphViewButton graphOnly;
