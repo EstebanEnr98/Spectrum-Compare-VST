@@ -1614,6 +1614,7 @@ public:
     juce::Rectangle<float> moduleRectPx (int idx) const;
     void setModuleRectNorm (int idx, juce::Rectangle<float> px);
     void resizeModuleBy (int idx, int dwPx, int dhPx, int mask);
+    void placeModuleInFreeArea (int idx); // v0.84 fix: al activar un modulo en layout libre, ubicarlo en el hueco vacio mas grande
     void resolveModuleOverlaps (int protagonist); // v0.84: encaje sin solapes (-1 = al cargar)
     std::array<juce::Rectangle<float>, 5> resolvedModuleRects (int protagonist); // v0.84: igual pero SIN persistir (display)
     static constexpr int kSpectroMod = 4; // v0.84: espectrograma ANCLADO (el sistema nunca lo mueve)

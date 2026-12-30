@@ -7390,7 +7390,7 @@ void SpectrumEditor::resized()
 
         // v0.69/v0.80: pila modular; el rect del Espectro y su sub-menu pegado
         // debajo vuelven de layoutModules (la reserva se descuenta del area).
-        auto areaFull = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (vizTabBar.isCollapsed() ? 42.0f : 76.0f).withTrimmedBottom (38);
+        auto areaFull = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (vizTabBar.isCollapsed() ? 48.0f : 76.0f).withTrimmedBottom (38); // v0.84 fix: 48 deja la linea divisoria (y=43) y la fila +Burbuja (hasta y=37) libres; 42 tapaba la linea;
         const float reservedGraph = reservedSubmenuHeight();
         if (! modFreeLayout && reservedGraph > 0.0f) // v0.84: en libre las sub-barras van dentro de cada rect
             areaFull = areaFull.withHeight (juce::jmax (10.0f, areaFull.getHeight() - reservedGraph));
@@ -7459,7 +7459,7 @@ void SpectrumEditor::resized()
     auto bottom = all.removeFromBottom (255);
     referenceSlots.setBounds (all.removeFromBottom (32).reduced (25, 2));
     // v0.69: pila modular (igual que en graphView)
-    auto areaFull = all.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (vizTabBar.isCollapsed() ? 42.0f : 76.0f).withTrimmedBottom (39);
+    auto areaFull = all.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (vizTabBar.isCollapsed() ? 48.0f : 76.0f).withTrimmedBottom (39); // v0.84 fix: idem vista normal;
     const float reservedNormal = reservedSubmenuHeight(); // v0.80
     if (! modFreeLayout && reservedNormal > 0.0f) // v0.84: en libre van dentro de cada rect
         areaFull = areaFull.withHeight (juce::jmax (10.0f, areaFull.getHeight() - reservedNormal));
@@ -14406,9 +14406,15 @@ void SpectrumEditor::toggleModule (VizTab t)
         return;
 
     // v0.84: se puede deseleccionar todo (el area muestra el selector de layout).
+    // v0.84 fix: al ENCENDER en layout libre, el modulo va al hueco vacio mas
+    // grande (antes caia en su rect guardado y el resolver lo encajaba sobre
+    // los demas). Se calcula ANTES del flip (idx todavia no cuenta como ocupado).
+    if (! modVisible[idx] && modFreeLayout)
+        placeModuleInFreeArea (idx);
     modVisible[idx] = ! modVisible[idx];
     saveModSettings();
     applyModVisibility();
+    updateVisibility(); // v0.84 fix: sin esto quedaban visibles los controles del Espectro al apagarlo
     resized();
 }
 
@@ -14886,6 +14892,106 @@ void SpectrumEditor::resizeModuleBy (int idx, int dwPx, int dhPx, int mask)
     repaint();
 }
 
+void SpectrumEditor::placeModuleInFreeArea (int idx)
+{
+    // v0.84 fix: busca el rectangulo vacio mas grande del area de visualizacion
+    // (restando los rects resueltos de los modulos ya visibles) y ubica ahi el
+    // modulo que se esta encendiendo, con su tamano guardado clampeado al hueco.
+    if (idx < 0 || idx > 4 || ! modFreeLayout || lastVizArea.isEmpty())
+        return;
+
+    const auto& a = lastVizArea;
+    if (a.getWidth() <= 0.0f || a.getHeight() <= 0.0f)
+        return;
+
+    int visCount = 0;
+    for (int i = 0; i < 5; ++i)
+        if (modVisible[i] && i != idx)
+            ++visCount;
+    if (visCount == 0)
+        return; // area vacia: el modulo usa su rect guardado tal cual
+
+    const auto disp = resolvedModuleRects (-1);
+
+    // Minimos escalados igual que el resolver (para que el hueco elegido
+    // siempre sea realizable sin solapes).
+    float sumMinW = 0.0f, sumMinH = 0.0f;
+    for (int i = 0; i < 5; ++i)
+    {
+        if (! modVisible[i] && i != idx) continue;
+        sumMinW += i == 3 ? 190.0f : 110.0f;
+        sumMinH += i == 3 ? 140.0f : 70.0f;
+    }
+    const float scaleW = (sumMinW > a.getWidth() && sumMinW > 0.0f) ? a.getWidth() / sumMinW : 1.0f;
+    const float scaleH = (sumMinH > a.getHeight() && sumMinH > 0.0f) ? a.getHeight() / sumMinH : 1.0f;
+    const float minW = juce::jmin ((idx == 3 ? 190.0f : 110.0f) * scaleW, a.getWidth());
+    const float minH = juce::jmin ((idx == 3 ? 140.0f : 70.0f) * scaleH, a.getHeight());
+
+    // Resta cada ocupado de la lista de libres (guillotina simple).
+    std::vector<juce::Rectangle<float>> freeRects { a };
+    auto subtractRect = [] (std::vector<juce::Rectangle<float>>& rects, juce::Rectangle<float> occ)
+    {
+        std::vector<juce::Rectangle<float>> out;
+        for (const auto fr : rects)
+        {
+            if (! fr.intersects (occ))
+            {
+                out.push_back (fr);
+                continue;
+            }
+            const float ix0 = juce::jmax (fr.getX(), occ.getX()), ix1 = juce::jmin (fr.getRight(), occ.getRight());
+            const float iy0 = juce::jmax (fr.getY(), occ.getY()), iy1 = juce::jmin (fr.getBottom(), occ.getBottom());
+            auto add = [&out] (juce::Rectangle<float> r)
+            {
+                if (r.getWidth() > 1.0f && r.getHeight() > 1.0f)
+                    out.push_back (r);
+            };
+            add ({ fr.getX(), fr.getY(), occ.getX() - fr.getX(), fr.getHeight() });            // izquierda
+            add ({ occ.getRight(), fr.getY(), fr.getRight() - occ.getRight(), fr.getHeight() }); // derecha
+            add ({ ix0, fr.getY(), ix1 - ix0, occ.getY() - fr.getY() });                        // arriba (centro)
+            add ({ ix0, occ.getBottom(), ix1 - ix0, fr.getBottom() - occ.getBottom() });        // abajo (centro)
+        }
+        rects.swap (out);
+    };
+    for (int i = 0; i < 5; ++i)
+        if (modVisible[i] && i != idx)
+            subtractRect (freeRects, disp[size_t (i)]);
+
+    // Hueco mas grande que quepa el minimo del modulo. Prioridad a los de la
+    // fila superior (tocan el borde de arriba del area): es el hueco "al lado"
+    // del modulo minimizado que el usuario ve vacio a la derecha.
+    juce::Rectangle<float> best;
+    float bestArea = 0.0f;
+    auto consider = [&] (bool topRowOnly)
+    {
+        for (const auto& fr : freeRects)
+        {
+            if (fr.getWidth() < minW || fr.getHeight() < minH)
+                continue;
+            if (topRowOnly && fr.getY() > a.getY() + 1.0f)
+                continue;
+            const float ar = fr.getWidth() * fr.getHeight();
+            if (ar > bestArea)
+            {
+                bestArea = ar;
+                best = fr;
+            }
+        }
+    };
+    consider (true);
+    if (best.isEmpty())
+        consider (false);
+    if (best.isEmpty())
+        return; // sin hueco realizable: queda el rect guardado y resuelve el resolver
+
+    const auto stored = moduleRectPx (idx);
+    const float w = stored.getWidth() > 0.0f ? juce::jlimit (minW, best.getWidth(), stored.getWidth())
+                                             : best.getWidth();
+    const float h = stored.getHeight() > 0.0f ? juce::jlimit (minH, best.getHeight(), stored.getHeight())
+                                              : best.getHeight();
+    setModuleRectNorm (idx, { best.getX(), best.getY(), w, h });
+}
+
 std::array<juce::Rectangle<float>, 5> SpectrumEditor::resolvedModuleRects (int protagonist)
 {
     std::array<juce::Rectangle<float>, 5> rects;
@@ -15299,6 +15405,7 @@ void SpectrumEditor::applyLayoutTemplate (int t)
     }
     saveModSettings();
     applyModVisibility();
+    updateVisibility(); // v0.84 fix: las plantillas tambien deben ocultar el panel del Espectro si no va
     resized();
 }
 
@@ -15308,6 +15415,7 @@ void SpectrumEditor::showLayoutChooser()
         modVisible[i] = false;
     saveModSettings();
     applyModVisibility();
+    updateVisibility(); // v0.84 fix: sin modulos no debe quedar flotando el panel del Espectro
     resized(); // layoutModules muestra el selector sin modulos
 }
 
