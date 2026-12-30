@@ -509,6 +509,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     addAndMakeVisible (vizTabBar);
     for (auto* c : vizPanelPtrs()) addChildComponent (*c);
     vizTabBar.onSelect = [this] (VizTab t) { toggleModule (t); }; // v0.69: cada icono muestra/oculta su modulo
+    vizTabBar.onCollapseToggle = [this] (bool c) { processor.setUiSetting ("vizTabsCollapsed", c); }; // v0.84
+    vizTabBar.setCollapsed (bool (processor.getUiSetting ("vizTabsCollapsed", false))); // v0.84
 
     // v0.80: sub-menus visuales por modulo (franja bajo su modulo en la pila).
     addAndMakeVisible (meterSubBar);
@@ -621,7 +623,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // Style combo boxes
     juce::ComboBox* comboBoxes[] = {&analyzerProfile, &mode, &hold, &refs, &genre, &element,
                                     &bands, &top, &range, &rate, &songs, &tilt, &anchor, &zoom, &detail, &channel, &axis, &graphHeight,
-                                    &plotStyle, &smoothing, &presetAdapt, &refOpacity, &meterPreset};
+                                    &plotStyle, &smoothing, &presetAdapt, &meterPreset};
     for (auto* c : comboBoxes)
     {
         if (c->getParentComponent() == nullptr) // v0.80: no reparentar hijos de sub-barras
@@ -929,21 +931,6 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     stereoQuickButton.onClick = [this] { this->channel.setSelectedId (4, juce::sendNotificationSync); };
 
     lastTargetPreset = processor.uiChoice (ParamIDs::loudnessTargetPreset);
-
-    // v0.39: transparencia de la referencia en el analizador (10-100 %).
-    for (int i = 1; i <= 10; ++i)
-        refOpacity.addItem (juce::String (i * 10) + " %", i);
-    const int opId = juce::jlimit (1, 10,
-        int (std::lround (double (processor.getUiSetting ("refOpacity", 100.0)) / 10.0)));
-    refOpacity.setSelectedId (opId, juce::dontSendNotification);
-    refOpacityMul = float (opId) * 0.1f;
-    refOpacity.setTooltip (scUtf8 ("Transparencia de la referencia en el analizador: baja o sube con la rueda del ratón"));
-    refOpacity.onChange = [this]
-    {
-        refOpacityMul = float (refOpacity.getSelectedId()) * 0.1f;
-        processor.setUiSetting ("refOpacity", refOpacity.getSelectedId() * 10);
-        repaint();
-    };
 
     // v0.39: las tres ganancias del panel de referencia, tambien en el menu.
     for (auto* s : { &menuGainA, &menuGainB, &menuGainTrack })
@@ -2875,9 +2862,8 @@ void SpectrumEditor::updateVisibility()
     for (auto* c : {&top, &range, &rate, &tilt, &axis, &detail, &graphHeight, &anchor})
         c->setVisible (false);
 
-    // v0.39: el menu del grafo lleva escucha (canal), transparencia y ganancias.
+    // v0.39: el menu del grafo lleva escucha (canal) y ganancias.
     channel.setVisible (!graphView || showGraphPanel);
-    refOpacity.setVisible (showGraphPanel);
     // v0.78: mono de audio + HP/LP + tonal (acceso rapido en ambas vistas).
     audioMonoButton.setVisible (!graphView || showGraphPanel);
     hpFilterBtn.setVisible (!graphView || showGraphPanel); // v0.81
@@ -3633,10 +3619,16 @@ void SpectrumEditor::layoutSpectrumSectionControls()
 
             placeInSection (secRect (0, 0), { { &plotStyle, 112 }, { &mode, 158 } });
             placeInSection (secRect (0, 1), { { &bands, 104 }, { &smoothing, 104 }, { &peakHoldButton, 84 } });
-            placeInSection (secRect (0, 2), { { &channel, 168 }, { &refOpacity, 104 } });
+            // v0.84: combos de canal/opacidad eliminados del panel (el canal
+            // vive en la barra inferior; opacidad de referencia fija en 100%).
+            // Los botones rapidos de canal quedan centrados en la caja CANAL.
+            {
+                auto canalMid = secRect (0, 2);
+                canalMid.setY (canalMid.getY() + 18);
+                placeInSection (canalMid, { { &midQuickButton, 76 }, { &sideQuickButton, 76 }, { &stereoQuickButton, 92 } });
+            }
             placeInSection (secRect (1, 0), { { &hpFilterBtn, 52 }, { &bpFilterBtn, 52 }, { &lpFilterBtn, 52 }, { &audioMonoButton, 88 }, { &filterBoxBtn, 76 } }); // v0.83: +BP +panel
             placeInSection (secRect (1, 1), { { &tonalButton, 62 }, { &tonalOnlyButton, 88 }, { &eqButton, 84 }, { &snapButton, 72 } }); // v0.81: + Solo tonal
-            placeInSection (secRect (1, 2), { { &midQuickButton, 76 }, { &sideQuickButton, 76 }, { &stereoQuickButton, 92 } }); // v0.82: + Stereo
 
 }
 

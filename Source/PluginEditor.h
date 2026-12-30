@@ -1684,7 +1684,6 @@ public:
 
     // UI Controls
     WheelComboBox analyzerProfile, mode, hold, refs, bands, top, range, rate, tilt, anchor, zoom, detail, channel, axis, graphHeight, plotStyle, smoothing, presetAdapt; // v0.76 (rebuild): rueda circular. Sin selector de filtros 1/6 (rebuild 3): la densidad se define desde barras/detalle.
-    WheelComboBox refOpacity;
     // v0.78/v0.81: monitor HP/LP (escucha). v0.81: toggles; la frecuencia y
     // la Q se arrastran desde la curva del grafico (sin presets fijos).
     juce::TextButton hpFilterBtn{ "HP" }, bpFilterBtn{ "BP" }, lpFilterBtn{ "LP" }, filterBoxBtn{ scUtf8 ("Filtros\u2026") }; // v0.83: + BP y panel

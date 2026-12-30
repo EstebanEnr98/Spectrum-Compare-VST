@@ -33,32 +33,49 @@ class VizTabBar : public juce::Component, public juce::SettableTooltipClient
 public:
     static constexpr int kCount = 5;
     std::function<void (VizTab)> onSelect;
+    std::function<void (bool)> onCollapseToggle; // v0.84: persistir estado minimizado
 
     static juce::Rectangle<int> tabRect (int i)    { return { i * 34, 0, 32, 26 }; }
-    static int preferredWidth()                    { return kCount * 34 - 2; }
+    static juce::Rectangle<int> arrowRect()        { return { kCount * 34, 3, 16, 20 }; } // v0.84: minimizar junto al ultimo modulo
+    static int preferredWidth()                    { return kCount * 34 + 16; }
 
     void setShownState (const std::array<bool, 5>& s) { shown = s; repaint(); } // v0.69: multi-modulo
 
     void setNamesEnabled (bool v) { namesEnabled = v; } // v0.84: sin tooltips con mas de un modulo
 
+    void setCollapsed (bool c) { collapsed = c; repaint(); } // v0.84
+    bool isCollapsed() const { return collapsed; }
+
     void paint (juce::Graphics& g) override
     {
         const juce::Colour ink = juce::Colour (0xff9a9a9a);
-        for (int i = 0; i < kCount; ++i)
+        if (! collapsed)
         {
-            const auto r = tabRect (i).toFloat();
-            const bool on = shown[i]; // v0.69: multi-modulo
-            if (on)
+            for (int i = 0; i < kCount; ++i)
             {
-                g.setColour (juce::Colour (0xff3a3020));
-                g.fillRoundedRectangle (r, 5.0f);
-                g.setColour (VizUi::accent());
-                g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
+                const auto r = tabRect (i).toFloat();
+                const bool on = shown[i]; // v0.69: multi-modulo
+                if (on)
+                {
+                    g.setColour (juce::Colour (0xff3a3020));
+                    g.fillRoundedRectangle (r, 5.0f);
+                    g.setColour (VizUi::accent());
+                    g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
+                }
+                drawIcon (g, i, r.reduced (6.0f), on ? VizUi::accent() : ink);
             }
-            drawIcon (g, i, r.reduced (6.0f), on ? VizUi::accent() : ink);
         }
 
-
+        // v0.84: flecha de minimizar junto al ultimo modulo (misma fila,
+        // sin agregar alto). Arriba = minimizar, abajo = restaurar.
+        const auto ar = arrowRect().toFloat();
+        const float cx = ar.getCentreX(), cy = ar.getCentreY();
+        juce::Path tri;
+        if (collapsed) { tri.startNewSubPath (cx - 5.0f, cy - 3.0f); tri.lineTo (cx + 5.0f, cy - 3.0f); tri.lineTo (cx, cy + 4.0f); }
+        else           { tri.startNewSubPath (cx - 5.0f, cy + 3.0f); tri.lineTo (cx + 5.0f, cy + 3.0f); tri.lineTo (cx, cy - 4.0f); }
+        tri.closeSubPath();
+        g.setColour (ink);
+        g.fillPath (tri);
     }
 
     void mouseMove (const juce::MouseEvent& e) override
@@ -68,6 +85,15 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        if (arrowRect().contains (e.x, e.y)) // v0.84: minimizar/restaurar
+        {
+            collapsed = ! collapsed;
+            repaint();
+            if (onCollapseToggle) onCollapseToggle (collapsed);
+            return;
+        }
+        if (collapsed)
+            return;
         for (int i = 0; i < kCount; ++i)
             if (tabRect (i).contains (e.x, e.y))
             {
@@ -79,9 +105,12 @@ public:
 private:
     std::array<bool, 5> shown { false, false, false, true, false }; // v0.69: modulos visibles
     bool namesEnabled = true; // v0.84
+    bool collapsed = false; // v0.84: selector minimizado (solo la flecha)
 
     juce::String tooltipFor (int x, int y) const
     {
+        if (arrowRect().contains (x, y)) // v0.84: siempre, aun con nombres desactivados
+            return collapsed ? "Mostrar selector de modulos" : "Minimizar selector de modulos";
         if (! namesEnabled) return {}; // v0.84: sin nombres con mas de un modulo visible
         static const char* names[kCount] = { "Meter", "Phase Scope", "VU Meter",
                                              "Spectrum Analyzer", "Spectrogram" };
