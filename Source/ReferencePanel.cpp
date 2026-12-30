@@ -26,6 +26,12 @@ namespace
         return juce::String (juce::CharPointer_UTF8 (text));
     }
 
+    // Fonts usados por frame en los paints del waveform: construirlos una vez
+    // en vez de por item/frame.
+    const juce::Font refFont9      { juce::FontOptions (9.0f) };
+    const juce::Font refFont9Bold  { juce::FontOptions (9.0f, juce::Font::bold) };
+    const juce::Font refFont12     { juce::FontOptions (12.0f) };
+
     juce::String clockText (double seconds)
     {
         if (! std::isfinite (seconds) || seconds < 0.0)
@@ -570,8 +576,7 @@ void ReferenceWaveform::drawCue (juce::Graphics& g, int index) const
     g.drawRoundedRectangle (chip, hovered ? 1.5f : 1.0f, 1.0f);
 
     g.setColour (selected ? juce::Colours::black : refText);
-    g.setFont (juce::Font (juce::FontOptions (9.0f, selected ? juce::Font::bold
-                                                                   : juce::Font::plain)));
+    g.setFont (selected ? refFont9Bold : refFont9);
     g.drawFittedText (processor.referenceCueName (index),
                       chip.toNearestInt().reduced (3, 0),
                       juce::Justification::centred, 1, 0.7f);
@@ -589,7 +594,7 @@ void ReferenceWaveform::drawTimeRuler (juce::Graphics& g, const juce::Rectangle<
     const double step = niceStep (span, area.getWidth());
     const double first = std::ceil (viewStart / step) * step;
 
-    g.setFont (juce::Font (juce::FontOptions (9.0f)));
+    g.setFont (refFont9);
 
     const int tickCount = int (std::floor ((viewEnd - first) / step + 1.0e-6));
     for (int i = 0; i <= tickCount; ++i)
@@ -698,7 +703,7 @@ void ReferencePlayheadLayer::paint (juce::Graphics& g)
             g.fillRoundedRectangle (juce::Rectangle<float> (float (bx), p.getY() + 8.0f,
                                                             float (boxW), 14.0f), 3.0f);
             g.setColour (juce::Colours::black);
-            g.setFont (juce::Font (juce::FontOptions (9.0f, juce::Font::bold)));
+            g.setFont (refFont9Bold);
             g.drawText (clockText (position), bx, int (p.getY()) + 8, boxW, 14,
                         juce::Justification::centred, false);
         }
@@ -722,7 +727,7 @@ void ReferenceWaveform::paint (juce::Graphics& g)
     if (waveMin.empty() || waveMax.empty() || duration <= 1.0e-9)
     {
         g.setColour (refDim);
-        g.setFont (juce::Font (juce::FontOptions (12.0f)));
+        g.setFont (refFont12);
         g.drawText (u8 ("Sin referencia cargada. Carga un archivo en una ranura."),
                     getLocalBounds(), juce::Justification::centred);
         return;
@@ -776,7 +781,7 @@ void ReferenceWaveform::paint (juce::Graphics& g)
         }
 
         const double firstBar = std::ceil (viewStart / barSec - 1.0e-9) * barSec;
-        g.setFont (juce::Font (juce::FontOptions (9.0f)));
+        g.setFont (refFont9);
         for (double t = firstBar; t <= viewEnd + 1.0e-9; t += barSec)
         {
             const float x = xForTime (t);
@@ -910,7 +915,7 @@ void ReferenceWaveform::paint (juce::Graphics& g)
     // Legend for the layered view.
     if (waveMode == 2)
     {
-        g.setFont (juce::Font (juce::FontOptions (9.0f)));
+        g.setFont (refFont9);
         g.setColour (juce::Colour (0xfff3f7fb).withAlpha (0.85f));
         g.drawText (u8 ("mezcla"), int (p.getRight()) - 108, int (p.getY()) + 4,
                     46, 11, juce::Justification::centredLeft, false);
@@ -958,7 +963,7 @@ void ReferenceWaveform::paint (juce::Graphics& g)
     // Body hint / move readout.
     if (rx2 - rx1 >= 140.0f)
     {
-        g.setFont (juce::Font (juce::FontOptions (9.0f)));
+        g.setFont (refFont9);
         const juce::String bodyLabel = dragMode == DragMode::MoveLoop
             ? (u8 ("moviendo  ") + clockText (juce::jmin (dragA, dragB)) + u8 ("  →  ")
                + clockText (juce::jmax (dragA, dragB)))
@@ -990,7 +995,7 @@ void ReferenceWaveform::paint (juce::Graphics& g)
         const float x = xForTime (cueDragTime);
         g.setColour (refCueSel.withAlpha (0.85f));
         g.drawVerticalLine (int (x), p.getY(), p.getBottom());
-        g.setFont (juce::Font (juce::FontOptions (9.0f)));
+        g.setFont (refFont9);
         g.drawText (clockText (cueDragTime), int (x) - 28, int (p.getBottom()) - 16, 56, 12,
                     juce::Justification::centred, false);
     }
@@ -1024,13 +1029,13 @@ void ReferenceWaveform::paint (juce::Graphics& g)
         g.fillRoundedRectangle (juce::Rectangle<float> (float (bx), p.getBottom() - 17.0f,
                                                         float (boxW), 14.0f), 2.0f);
         g.setColour (refText);
-        g.setFont (juce::Font (juce::FontOptions (9.0f)));
+        g.setFont (refFont9);
         g.drawText (label, bx, int (p.getBottom()) - 17, boxW, 14,
                     juce::Justification::centred, false);
     }
 
     // Cue loop frames (slots 1-5). Each cue keeps its own loop end.
-    g.setFont (juce::Font (juce::FontOptions (9.0f, juce::Font::bold)));
+    g.setFont (refFont9Bold);
     const int selectedCue = processor.referenceSelectedCue();
     for (int i = 0; i < SpectrumProcessor::maxReferenceCues; ++i)
     {
@@ -1379,7 +1384,7 @@ void ReferenceWaveform::mouseMove (const juce::MouseEvent& e)
         setMouseCursor (juce::MouseCursor::DraggingHandCursor);
     else if (! readOnly && (nearLoopStart (e.position.x) || nearLoopEnd (e.position.x)))
         setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
-    else if (! readOnly && cueAtPoint (e.position) >= 0)
+    else if (! readOnly && hoverCue >= 0)
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
     else if (! readOnly && overLoopBody
              && (loopLane().contains (e.position) || plotArea().contains (e.position)))
@@ -1389,7 +1394,17 @@ void ReferenceWaveform::mouseMove (const juce::MouseEvent& e)
     else
         setMouseCursor (juce::MouseCursor::NormalCursor);
 
-    repaint();
+    // Repaint only when the hover readout actually changes: a bare mouseMove
+    // used to repaint the whole (expensive) waveform paint per event.
+    if (! lastPaintValid || hoverCue != lastPaintHoverCue || hoverPlot != lastPaintHoverPlot
+        || std::abs (hoverX - lastPaintHoverX) >= 2.0f)
+    {
+        lastPaintHoverX = hoverX;
+        lastPaintHoverCue = hoverCue;
+        lastPaintHoverPlot = hoverPlot;
+        lastPaintValid = true;
+        repaint();
+    }
 }
 
 void ReferenceWaveform::mouseExit (const juce::MouseEvent&)
@@ -1397,6 +1412,7 @@ void ReferenceWaveform::mouseExit (const juce::MouseEvent&)
     hoverX = -1.0f;
     hoverPlot = false;
     hoverCue = -1;
+    lastPaintValid = false;
     repaint();
 }
 
@@ -1485,11 +1501,12 @@ bool ReferenceWaveform::keyPressed (const juce::KeyPress& k)
 
 juce::String ReferenceWaveform::getTooltip()
 {
-    return u8 ("Rueda: zoom  |  Shift+rueda: desplazar vista  |  Arrastrar: desplazar vista  |  "
-               "Shift+arrastrar: mover posición  |  Clic: saltar  |  Carril de loop: crear/mover  |  "
-               "Bordes: redimensionar (a cualquier altura)  |  Doble clic: cue  |  "
-               "Clic derecho: menú  |  Flechas: ±5 s (Shift ±30 s)  |  Inicio/Fin: extremos  |  "
-               "Shift+1..5: saltar al cue");
+    static const juce::String tip = u8 ("Rueda: zoom  |  Shift+rueda: desplazar vista  |  Arrastrar: desplazar vista  |  "
+                                        "Shift+arrastrar: mover posición  |  Clic: saltar  |  Carril de loop: crear/mover  |  "
+                                        "Bordes: redimensionar (a cualquier altura)  |  Doble clic: cue  |  "
+                                        "Clic derecho: menú  |  Flechas: ±5 s (Shift ±30 s)  |  Inicio/Fin: extremos  |  "
+                                        "Shift+1..5: saltar al cue");
+    return tip;
 }
 
 //==============================================================================
@@ -2062,15 +2079,24 @@ ReferencePanel::ReferencePanel (SpectrumProcessor& p)
         followButton.setToggleState (wave.isFollowing(), juce::dontSendNotification);
 
         const int slot = processor.activeReferenceIndex();
-        if (slot >= 0)
+        const double start = wave.visibleStart();
+        const double end = wave.visibleEnd();
+        const bool viewChanged = slot >= 0
+                                 && (! hasReportedView || slot != lastReportedViewSlot
+                                     || start != lastReportedViewStart || end != lastReportedViewEnd);
+
+        if (viewChanged)
         {
-            processor.setUiSetting (juce::Identifier (juce::String ("refViewStart") + juce::String (slot)),
-                                    wave.visibleStart());
-            processor.setUiSetting (juce::Identifier (juce::String ("refViewEnd") + juce::String (slot)),
-                                    wave.visibleEnd());
+            processor.setUiSetting (juce::Identifier (juce::String ("refViewStart") + juce::String (slot)), start);
+            processor.setUiSetting (juce::Identifier (juce::String ("refViewEnd") + juce::String (slot)), end);
+            lastReportedViewStart = start;
+            lastReportedViewEnd = end;
+            lastReportedViewSlot = slot;
+            hasReportedView = true;
         }
 
-        updateInfo();
+        if (viewChanged || slot < 0)
+            updateInfo();
     };
 
     // Restore stream / monitor settings saved in the session.
@@ -2955,7 +2981,56 @@ void ReferencePanel::timerCallback()
         restoreViewForSlot (slot);
     }
 
-    updateControls();
+    // Perf: updateControls() arms strings per item on every tick. Gate the
+    // timer path on a cheap scalar signature of everything it reads (the
+    // direct calls from event handlers always execute). updateInfo() keeps
+    // running every tick: it is the live readout tied to the playhead.
+    {
+        juce::uint64 sig = 1469598103934665603ULL;
+        auto mixU = [&sig] (juce::uint64 v) { sig ^= v; sig *= 1099511628211ULL; };
+        auto mixI = [&mixU] (long long v) { mixU (static_cast<juce::uint64> (v)); };
+        auto mixD = [&mixI] (double d, double scale) { mixI (std::llround (d * scale)); };
+
+        mixU (static_cast<juce::uint64> (revision));
+        mixU (static_cast<juce::uint64> (mixRev));
+        mixI (slot);
+        mixU (processor.hasLoadedReference() ? 1u : 0u);
+        mixI (static_cast<long long> (processor.referencePlaybackMode()));
+        mixU (processor.audition.load() ? 1u : 0u);
+        mixI (processor.referenceWaveViewMode());
+        mixI (processor.referenceCueCount());
+        mixI (processor.referenceSelectedCue());
+        mixU (processor.isReferenceLoop() ? 1u : 0u);
+        mixU (processor.isReferencePlaying() ? 1u : 0u);
+        mixU (processor.isReferenceOverlap() ? 1u : 0u);
+        mixD (processor.referenceOverlapGain(), 10000.0);
+        mixI (static_cast<long long> (processor.loudnessMatchMode()));
+        mixI (processor.getMonitorMode());
+        mixU (wave.isFollowing() ? 1u : 0u);
+        mixI (processor.referenceCount());
+        mixD (processor.referenceBpm(), 100.0);
+        mixD (processor.mixGainDb(), 100.0);
+        mixD (processor.referenceStreamGainDb(), 100.0);
+        mixD (processor.referenceGainDb(), 100.0);
+        mixD (processor.referenceSyncOffset(), 1000.0);
+        mixD (static_cast<double> (processor.referenceSampleOffset()), 1.0);
+        mixD (processor.mixLevelDb(), 10.0);
+        mixD (processor.referenceLevelDb(), 10.0);
+
+        for (int i = 0; i < SpectrumProcessor::maxReferenceCues; ++i)
+        {
+            mixU (processor.referenceCueActive (i) ? 1u : 0u);
+            mixU (processor.referenceCueLoopEnabled (i) ? 1u : 0u);
+            mixD (processor.referenceCueTime (i), 1000.0);
+        }
+
+        if (! lastControlsSignatureValid || sig != lastControlsSignature)
+        {
+            lastControlsSignature = sig;
+            lastControlsSignatureValid = true;
+            updateControls();
+        }
+    }
     updateInfo();
 
     // Follow the playhead while it is running and the view is zoomed in.

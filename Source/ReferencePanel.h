@@ -153,6 +153,12 @@ private:
     float hoverX = -1.0f;
     bool hoverPlot = false;
     int hoverCue = -1;
+    // Last hover state that actually reached paint(): mouseMove repaints only
+    // when the hover readout changes (see mouseMove).
+    float lastPaintHoverX = -100000.0f;
+    int lastPaintHoverCue = -2;
+    bool lastPaintHoverPlot = false;
+    bool lastPaintValid = false;
 
     ReferencePlayheadLayer playheadLayer { *this };
 
@@ -279,6 +285,17 @@ private:
     int lastRevision = -1;
     int lastMixRevision = 0;
     int lastSlot = -2;
+
+    // Timer-path gating for updateControls(): cheap scalar signature of every
+    // value updateControls() reads; direct calls from handlers always run.
+    juce::uint64 lastControlsSignature = 0;
+    bool lastControlsSignatureValid = false;
+
+    // Last view reported through onViewChanged (avoids rebuilding Identifiers
+    // and rewriting uiSettings when the view did not actually change).
+    double lastReportedViewStart = -1.0, lastReportedViewEnd = -1.0;
+    int lastReportedViewSlot = -2;
+    bool hasReportedView = false;
 
     // Waveform repaint gating (timerCallback): redraw only when the playhead,
     // zoom, loop region, duration or content changed; 500 ms fallback tick.

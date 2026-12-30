@@ -128,9 +128,8 @@ public:
         WriteGuard guard;
         if (! guard.locked)
             return juce::Result::fail ("Biblioteca ocupada; intenta de nuevo.");
-        auto refreshed = loadLocked();
-        if (refreshed.failed())
-            return refreshed;
+        if (! ensureFreshLocked())
+            return juce::Result::fail ("No se pudo recargar la biblioteca de presets.");
 
         auto clean = name.trim();
         if (clean.isEmpty())
@@ -156,15 +155,11 @@ public:
         if (! writePresetFile (target, v))
             return juce::Result::fail ("No se pudo guardar el preset en su carpeta.");
 
-        // Rescan so the in-memory order always matches the folder contents.
-        const auto rescan = loadLocked();
-        if (rescan.failed())
-        {
-            // The preset is already on disk; rebuild at least its entry.
-            root.addChild (v, -1, nullptr);
-            files.push_back (target);
-            refreshSignature();
-        }
+        // The new entry carries the highest order value, so appending keeps
+        // the same order a full rescan would produce.
+        root.addChild (v, -1, nullptr);
+        files.push_back (target);
+        refreshSignature();
         return juce::Result::ok();
     }
 
@@ -174,9 +169,8 @@ public:
         WriteGuard guard;
         if (! guard.locked)
             return juce::Result::fail ("Biblioteca ocupada; intenta de nuevo.");
-        auto refreshed = loadLocked();
-        if (refreshed.failed())
-            return refreshed;
+        if (! ensureFreshLocked())
+            return juce::Result::fail ("No se pudo recargar la biblioteca de presets.");
         index = resolveIndex (index, expectedName);
         if (! juce::isPositiveAndBelow (index, size()))
             return juce::Result::fail ("Selecciona un preset personal.");
@@ -196,9 +190,8 @@ public:
         WriteGuard guard;
         if (! guard.locked)
             return juce::Result::fail ("Biblioteca ocupada; intenta de nuevo.");
-        auto refreshed = loadLocked();
-        if (refreshed.failed())
-            return refreshed;
+        if (! ensureFreshLocked())
+            return juce::Result::fail ("No se pudo recargar la biblioteca de presets.");
         index = resolveIndex (index, expectedName);
         if (! juce::isPositiveAndBelow (index, size()))
             return juce::Result::fail ("Selecciona un preset personal.");
@@ -237,9 +230,8 @@ public:
         WriteGuard guard;
         if (! guard.locked)
             return juce::Result::fail ("Biblioteca ocupada; intenta de nuevo.");
-        auto refreshed = loadLocked();
-        if (refreshed.failed())
-            return refreshed;
+        if (! ensureFreshLocked())
+            return juce::Result::fail ("No se pudo recargar la biblioteca de presets.");
         index = resolveIndex (index, expectedName);
         if (! juce::isPositiveAndBelow (index, size()))
             return juce::Result::fail ("Selecciona un preset personal.");
@@ -288,9 +280,8 @@ public:
         WriteGuard guard;
         if (! guard.locked)
             return juce::Result::fail ("Biblioteca ocupada; intenta de nuevo.");
-        auto refreshed = loadLocked();
-        if (refreshed.failed())
-            return refreshed;
+        if (! ensureFreshLocked())
+            return juce::Result::fail ("No se pudo recargar la biblioteca de presets.");
         index = resolveIndex (index, expectedName);
         if (! juce::isPositiveAndBelow (index, size()))
             return juce::Result::fail ("Selecciona un preset personal.");
@@ -573,9 +564,17 @@ private:
         return target.replaceWithText (xml->toString());
     }
 
-    juce::String computeSignature() const
+    // FNV-1a 64-bit over (path, genre, size, mtime) sorted by path: replaces
+    // building one giant String with incremental concatenations.
+    juce::uint64 computeSignature() const
     {
-        struct Item { juce::String path, meta; };
+        struct Item
+        {
+            juce::String path;
+            juce::String genre;
+            juce::int64 size = 0;
+            juce::int64 mtime = 0;
+        };
         std::vector<Item> items;
 
         auto collect = [&items] (const juce::File& dir, const juce::String& genre)
@@ -586,9 +585,8 @@ private:
             {
                 if (f.isHidden() || f.getFileName().startsWith ("."))
                     continue;
-                items.push_back ({ f.getFullPathName(),
-                                   genre + "|" + juce::String (f.getSize()) + "|"
-                                       + juce::String (f.getLastModificationTime().toMilliseconds()) });
+                items.push_back ({ f.getFullPathName(), genre, (juce::int64) f.getSize(),
+                                   (juce::int64) f.getLastModificationTime().toMilliseconds() });
             }
         };
 
@@ -606,10 +604,32 @@ private:
             return a.path < b.path;
         });
 
-        juce::String result;
+        juce::uint64 hash = 1469598103934665603ULL;
+        auto mixU = [&hash] (juce::uint64 v) { hash ^= v; hash *= 1099511628211ULL; };
+        auto mixS = [&mixU] (const juce::String& s)
+        {
+            for (int i = 0; i < s.length(); ++i)
+                mixU (static_cast<juce::uint64> (s[i]) + 0x100u);
+            mixU (0xffu);
+        };
+
         for (const auto& i : items)
-            result << i.path << '|' << i.meta << '\n';
-        return result;
+        {
+            mixS (i.path);
+            mixS (i.genre);
+            mixU (static_cast<juce::uint64> (i.size));
+            mixU (static_cast<juce::uint64> (i.mtime));
+        }
+        return hash;
+    }
+
+    // Caller must hold WriteGuard. Re-parses the library only when the folder
+    // drifted on disk since the last load; stat-only walk otherwise.
+    bool ensureFreshLocked()
+    {
+        if (computeSignature() == signature)
+            return true;
+        return loadLocked().wasOk();
     }
 
     void refreshSignature() { signature = computeSignature(); }
@@ -617,5 +637,5 @@ private:
     juce::File folder;
     juce::ValueTree root;
     std::vector<juce::File> files;
-    juce::String signature;
+    juce::uint64 signature = 0;
 };
