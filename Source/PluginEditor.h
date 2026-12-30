@@ -1700,7 +1700,7 @@ public:
                      graphMenuToggle{juce::String::fromUTF8("\xE2\x96\xB2")},
                      peakHoldButton{"Hold"},
                      stereoButton{scUtf8 ("Estéreo")}, monoButton{"Mono"}, sideButton{"Side"},
-                     audioMonoButton{scUtf8 ("Mono (audio)")}, tonalButton{"Tonal"}, tonalOnlyButton{scUtf8 ("Solo tonal")}, // v0.81
+                     tonalButton{"Tonal"}, tonalOnlyButton{scUtf8 ("Solo tonal")}, // v0.81
                      eqButton{scUtf8 ("EQ sug.")}, snapButton{"Snap"},
                      midQuickButton{"M (Mid)"}, sideQuickButton{"S (Side)"}, stereoQuickButton{"Stereo"}; // v0.78/v0.79, v0.82 stereo rapido
     SaveIconButton saveButton;

@@ -1018,7 +1018,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const bool overlapReference = refOverlapEnabled.load() && ref;
     const float overlapGain = refOverlapGain.load();
     const float bStreamGain = juce::Decibels::decibelsToGain (refStreamGainDbValue.load());
-    const bool monoMonitor = monoOperation.load();
+    const int monMode = monitorModeValue.load (std::memory_order_relaxed); // v0.84
     const int sampleTrim = refSampleOffsetValue.load();
 
     // v0.78: filtros de monitor HP/LP (SOLO escucha, despues del ruteo y del
@@ -1529,10 +1529,17 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             outR = mr;
         }
 
-        if (monoMonitor)
+        // v0.84: Mid/Side tambien mandan en el audio (desde el canal).
+        if (monMode == 1)
         {
-            const float mono = 0.5f * (outL + outR);
-            outL = outR = mono;
+            const float mid = 0.5f * (outL + outR);
+            outL = outR = mid;
+        }
+        else if (monMode == 2)
+        {
+            const float side = 0.5f * (outL - outR);
+            outL = side;
+            outR = -side;
         }
 
         if (monHpOn)
@@ -2341,8 +2348,8 @@ float SpectrumProcessor::referenceIntegratedLufsLive() const
     return live > -119.0f ? live : refIntegratedLufsDb.load();
 }
 
-void SpectrumProcessor::setMonoOperation (bool shouldBeMono)      { monoOperation.store (shouldBeMono); }
-bool SpectrumProcessor::isMonoOperation() const                   { return monoOperation.load(); }
+void SpectrumProcessor::setMonitorMode (int mode) { monitorModeValue.store (juce::jlimit (0, 2, mode), std::memory_order_relaxed); }
+int SpectrumProcessor::getMonitorMode() const      { return monitorModeValue.load (std::memory_order_relaxed); }
 
 void SpectrumProcessor::resetLoudnessMeasurement()
 {

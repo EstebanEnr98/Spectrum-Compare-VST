@@ -1736,7 +1736,7 @@ ReferencePanel::ReferencePanel (SpectrumProcessor& p)
 
     monoButton.onClick = [this]
     {
-        processor.setMonoOperation (monoButton.getToggleState());
+        processor.setMonitorMode (monoButton.getToggleState() ? 1 : 0); // v0.84: mono del panel = modo Mid
         processor.setUiSetting ("refMono", monoButton.getToggleState());
         updateControls();
     };
@@ -2077,14 +2077,14 @@ ReferencePanel::ReferencePanel (SpectrumProcessor& p)
     processor.setMixGainDb (float (double (processor.getUiSetting ("refMixGain", processor.mixGainDb()))));
     processor.setReferenceStreamGainDb (float (double (processor.getUiSetting ("refStreamGain",
                                                                                processor.referenceStreamGainDb()))));
-    processor.setMonoOperation (bool (processor.getUiSetting ("refMono", processor.isMonoOperation())));
+    if (bool (processor.getUiSetting ("refMono", false))) processor.setMonitorMode (1); // v0.84
     processor.setReferenceSampleOffset (int (processor.getUiSetting ("refFine",
                                                                      processor.referenceSampleOffset())));
 
     faderASlider.setValue (processor.mixGainDb(), juce::dontSendNotification);
     faderBSlider.setValue (processor.referenceStreamGainDb(), juce::dontSendNotification);
     syncFineSlider.setValue (processor.referenceSampleOffset(), juce::dontSendNotification);
-    monoButton.setToggleState (processor.isMonoOperation(), juce::dontSendNotification);
+    monoButton.setToggleState (processor.getMonitorMode() == 1, juce::dontSendNotification);
 
     refreshFromProcessor();
     lastSlot = processor.activeReferenceIndex();
@@ -3037,7 +3037,7 @@ void ReferencePanel::updateControls()
                                   juce::dontSendNotification);
     streamBButton.setToggleState (auditioning, juce::dontSendNotification);
     abButton.setToggleState (processor.isReferenceOverlap(), juce::dontSendNotification);
-    monoButton.setToggleState (processor.isMonoOperation(), juce::dontSendNotification);
+    monoButton.setToggleState (processor.getMonitorMode() == 1, juce::dontSendNotification);
 
     streamAButton.setColour (juce::TextButton::buttonOnColourId, refWave.withAlpha (0.85f));
     streamBButton.setColour (juce::TextButton::buttonOnColourId, refAccent.withAlpha (0.85f));

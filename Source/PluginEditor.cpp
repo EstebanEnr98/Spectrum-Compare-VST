@@ -640,7 +640,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                                &presetPrev, &presetNext, &presetActions, &saveButton, &favoriteButton,
                                &undoButton, &redoButton, &editButton, &graphMenuToggle,
                                &peakHoldButton,
-                               &stereoButton, &monoButton, &sideButton, &audioMonoButton, &hpFilterBtn, &bpFilterBtn, &lpFilterBtn, &filterBoxBtn, &tonalButton, &tonalOnlyButton,
+                               &stereoButton, &monoButton, &sideButton, &hpFilterBtn, &bpFilterBtn, &lpFilterBtn, &filterBoxBtn, &tonalButton, &tonalOnlyButton,
                                &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &meterResetBtn, &meterHistBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &freezeButton, &overlayButton, &deltaButton,
                                &refEditor};
     for (auto* b : buttons)
@@ -861,25 +861,6 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     };
     filterBoxBtn.onClick = [this] { showMonitorFilterBox(); };
 
-    // v0.78: Mono de AUDIO en la fila de acceso rapido (distinto del boton
-    // Mono de analisis/canal). Queda sincronizado con el mono del panel de
-    // referencia porque ambos escriben el mismo flag del procesador.
-    audioMonoButton.setClickingTogglesState (true);
-    {
-        const bool monoInit = processor.isMonoOperation()
-                           || bool (processor.getUiSetting ("audioMono", false));
-        processor.setMonoOperation (monoInit);
-        audioMonoButton.setToggleState (monoInit, juce::dontSendNotification);
-    }
-    audioMonoButton.setTooltip (scUtf8 ("Mono de AUDIO (L+R)/2 en la salida: el chequeo clasico de compatibilidad. Distinto del canal de analisis."));
-    audioMonoButton.onClick = [this]
-    {
-        const bool v = audioMonoButton.getToggleState();
-        processor.setMonoOperation (v);
-        processor.setUiSetting ("audioMono", v);
-        processor.setUiSetting ("refMono", v);
-    };
-
     // v0.78: mapa tonal estilo Tonal Balance Control sobre el grafico.
     tonalEnabled = bool (processor.getUiSetting ("tonalBalance", false));
     tonalButton.setClickingTogglesState (true);
@@ -919,16 +900,28 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // (1 = Mid (L+R)/2, 5 = Side (L-R)/2) para mezcla y referencia.
     midQuickButton.setClickingTogglesState (true);
     midQuickButton.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
-    midQuickButton.setTooltip (scUtf8 ("Analizar el canal Mid (L+R)/2 de mezcla y referencia"));
-    midQuickButton.onClick = [this] { this->channel.setSelectedId (1, juce::sendNotificationSync); };
+    midQuickButton.setTooltip (scUtf8 ("Canal Mid (L+R)/2 de mezcla y referencia: se ve y se escucha en mono"));
+    midQuickButton.onClick = [this]
+    {
+        this->channel.setSelectedId (1, juce::sendNotificationSync);
+        processor.setMonitorMode (1); // v0.84: Mid tambien suena en mono
+    };
     sideQuickButton.setClickingTogglesState (true);
     sideQuickButton.setToggleState (channel.getSelectedId() == 5, juce::dontSendNotification);
-    sideQuickButton.setTooltip (scUtf8 ("Analizar el canal Side (L-R)/2 de mezcla y referencia"));
-    sideQuickButton.onClick = [this] { this->channel.setSelectedId (5, juce::sendNotificationSync); };
+    sideQuickButton.setTooltip (scUtf8 ("Canal Side (L-R)/2 de mezcla y referencia: se ve y se escucha solo el side"));
+    sideQuickButton.onClick = [this]
+    {
+        this->channel.setSelectedId (5, juce::sendNotificationSync);
+        processor.setMonitorMode (2); // v0.84: Side tambien suena solo el side
+    };
     stereoQuickButton.setClickingTogglesState (true); // v0.82: vuelta a Stereo (potencia L/R, id 4)
     stereoQuickButton.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
-    stereoQuickButton.setTooltip (scUtf8 ("Analizar en Stereo (potencia L/R): vuelve desde Mid/Side"));
-    stereoQuickButton.onClick = [this] { this->channel.setSelectedId (4, juce::sendNotificationSync); };
+    stereoQuickButton.setTooltip (scUtf8 ("Stereo (potencia L/R): vista y audio en mezcla normal sin modificar"));
+    stereoQuickButton.onClick = [this]
+    {
+        this->channel.setSelectedId (4, juce::sendNotificationSync);
+        processor.setMonitorMode (0); // v0.84: Stereo = mezcla normal sin modificar
+    };
 
     lastTargetPreset = processor.uiChoice (ParamIDs::loudnessTargetPreset);
 
@@ -1140,6 +1133,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     channel.onChange = [this]
     {
         processor.analysisChannel.store (channel.getSelectedId() - 1);
+        // v0.84: el canal tambien manda en el audio (Mid=mono, Side=solo side)
+        processor.setMonitorMode (channel.getSelectedId() == 1 ? 1 : (channel.getSelectedId() == 5 ? 2 : 0));
         history.fill (0);
         historyRight.fill (0);
         historyRef.fill (0);
@@ -1149,7 +1144,10 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         stereoButton.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
         monoButton.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
         sideButton.setToggleState (channel.getSelectedId() == 5, juce::dontSendNotification);
-        status.setText (scUtf8 ("Canal de análisis cambiado; la señal de audio no se modifica"), juce::dontSendNotification);
+        status.setText (channel.getSelectedId() == 1 ? scUtf8 ("Canal Mid: se ve y se escucha en mono")
+                        : channel.getSelectedId() == 5 ? scUtf8 ("Canal Side: se ve y se escucha solo el side")
+                                                       : scUtf8 ("Canal de análisis cambiado; el audio no se modifica"),
+                        juce::dontSendNotification);
     };
 
     graphOnly.onClick = [this] { setGraphView (!graphView); };
@@ -2865,7 +2863,6 @@ void SpectrumEditor::updateVisibility()
     // v0.39: el menu del grafo lleva escucha (canal) y ganancias.
     channel.setVisible (!graphView || showGraphPanel);
     // v0.78: mono de audio + HP/LP + tonal (acceso rapido en ambas vistas).
-    audioMonoButton.setVisible (!graphView || showGraphPanel);
     hpFilterBtn.setVisible (!graphView || showGraphPanel); // v0.81
     lpFilterBtn.setVisible (!graphView || showGraphPanel); // v0.81
     bpFilterBtn.setVisible (!graphView || showGraphPanel);   // v0.83
@@ -3627,7 +3624,7 @@ void SpectrumEditor::layoutSpectrumSectionControls()
                 canalMid.setY (canalMid.getY() + 18);
                 placeInSection (canalMid, { { &midQuickButton, 76 }, { &sideQuickButton, 76 }, { &stereoQuickButton, 92 } });
             }
-            placeInSection (secRect (1, 0), { { &hpFilterBtn, 52 }, { &bpFilterBtn, 52 }, { &lpFilterBtn, 52 }, { &audioMonoButton, 88 }, { &filterBoxBtn, 76 } }); // v0.83: +BP +panel
+            placeInSection (secRect (1, 0), { { &hpFilterBtn, 52 }, { &bpFilterBtn, 52 }, { &lpFilterBtn, 52 }, { &filterBoxBtn, 76 } }); // v0.83: +BP +panel
             placeInSection (secRect (1, 1), { { &tonalButton, 62 }, { &tonalOnlyButton, 88 }, { &eqButton, 84 }, { &snapButton, 72 } }); // v0.81: + Solo tonal
 
 }
@@ -7472,7 +7469,6 @@ void SpectrumEditor::resized()
     stereoButton.setBounds (r3.removeFromLeft (83).reduced (2));
     monoButton.setBounds (r3.removeFromLeft (68).reduced (2));
     sideButton.setBounds (r3.removeFromLeft (68).reduced (2));
-    audioMonoButton.setBounds (r3.removeFromLeft (104).reduced (2)); // v0.78: mono de audio
     tonalButton.setBounds (r3.removeFromLeft (86).reduced (2));        // v0.78: mapa tonal
     tonalOnlyButton.setBounds (r3.removeFromLeft (104).reduced (2)); // v0.81: solo tonal
     zoom.setBounds (r3.removeFromLeft (160).reduced (3));
@@ -9295,6 +9291,7 @@ void SpectrumEditor::syncEditorFromParams()
             // The legacy FFT path reads analysisChannel; keep it aligned with
             // the panel even though the combo change was silent.
             processor.analysisChannel.store (chan);
+            processor.setMonitorMode (chan == 0 ? 1 : 0); // v0.84: L+R (Mid) tambien suena en mono
         }
     }
 
@@ -10111,10 +10108,6 @@ void SpectrumEditor::timerCallback()
         if (meterPreset.getSelectedId() != presetIdx + 1)
             meterPreset.setSelectedId (presetIdx + 1, juce::dontSendNotification);
     }
-
-    // v0.78: el boton Mono (audio) sigue al flag compartido con el panel de referencia.
-    if (audioMonoButton.getToggleState() != processor.isMonoOperation())
-        audioMonoButton.setToggleState (processor.isMonoOperation(), juce::dontSendNotification);
 
     // v0.78: captura para el mapa tonal (percentiles p10/p50/p90).
     if (tonalEnabled)
