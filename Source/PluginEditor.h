@@ -1109,8 +1109,6 @@ public:
         g.fillRoundedRectangle (r, 4.0f);
         g.setColour (juce::Colour (0xff34383f));
         g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
-        g.setColour (juce::Colour (0xffe8a52e).withAlpha (0.55f));
-        g.fillRect (r.getX() + 6.0f, r.getY() + 1.0f, 26.0f, 2.0f);
     }
 };
 
