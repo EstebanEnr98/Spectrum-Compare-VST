@@ -55,7 +55,7 @@ void Spectrogram::process (const float* left, const float* right, int numSamples
 
 float Spectrogram::getPixel (int col, int bin) const
 {
-    if (count <= 0 || columns.empty()) return -200.0f;
+    if (count <= 0 || columns.empty() || col < 0 || col >= count) return -200.0f; // v0.84: bounds (antes col fuera de rango envolvía)
 
     // col 0 = oldest visible column
     const int size = (int) columns.size();

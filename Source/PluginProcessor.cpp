@@ -225,10 +225,16 @@ void SpectrumProcessor::rebuildResampleTable (double srIn, double srOut)
 //   RMS = raiz de la media de potencia del 20 % de bloques mas fuertes.
 //   Pico = segundo pico mas alto del audio (evita un pico aislado).
 //   DR_canal = 20*log10(pico / RMS). DR final = promedio de L y R.
-static float dr14Channel (std::vector<float> pow, std::vector<float> pk)
+// v0.84 (auditoria): scratch pre-reservados en prepareToPlay; antes las
+// copias por valor allocaban en el hilo de audio cada 3 s. Mismos valores:
+// se copia, se ordena descendente y se suma en el mismo orden que antes.
+static float dr14Channel (const std::vector<float>& powIn, const std::vector<float>& pkIn,
+                          std::vector<float>& pow, std::vector<float>& pk)
 {
-    const size_t N = pow.size();
-    if (N < 5 || pk.size() != N) return -100.0f;
+    const size_t N = powIn.size();
+    if (N < 5 || pkIn.size() != N) return -100.0f;
+    pow = powIn;
+    pk = pkIn;
     std::sort (pow.begin(), pow.end(), std::greater<float>());
     const size_t n = juce::jmax ((size_t) 1, (size_t) std::ceil (0.2 * (double) N));
     double s = 0.0;
@@ -241,9 +247,10 @@ static float dr14Channel (std::vector<float> pow, std::vector<float> pk)
 }
 
 static float dr14Mix (const std::vector<float>& powL, const std::vector<float>& powR,
-                      const std::vector<float>& pkL, const std::vector<float>& pkR)
+                      const std::vector<float>& pkL, const std::vector<float>& pkR,
+                      std::vector<float>& scratchPow, std::vector<float>& scratchPk)
 {
-    const float dl = dr14Channel (powL, pkL), dr = dr14Channel (powR, pkR);
+    const float dl = dr14Channel (powL, pkL, scratchPow, scratchPk), dr = dr14Channel (powR, pkR, scratchPow, scratchPk);
     if (dl <= -99.0f || dr <= -99.0f) return -100.0f;
     return 0.5f * (dl + dr);
 }
@@ -337,6 +344,13 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     const double currentSampleRate = sr > 0.0 ? sr : 44100.0;
     sampleRate.store (currentSampleRate);
     drPowL.clear(); drPowR.clear(); drPkL.clear(); drPkR.clear();
+    drPowL.reserve (1201); drPowR.reserve (1201); drPkL.reserve (1201); drPkR.reserve (1201);
+    drScratchPow.reserve (1201); drScratchPk.reserve (1201);
+    refLoudScratch.resize (size_t (juce::jmax (8192, samplesPerBlock)) * 2); // v0.84: sin resize en audio
+    // v0.84: tamano fijo de la onda de mezcla (sin realloc en audio ni al
+    // cargar referencias; ver createReferenceFromFile). Solo si difiere.
+    if (mixWaveMin.size() != 2048) mixWaveMin.assign (2048, 0.0f);
+    if (mixWaveMax.size() != 2048) mixWaveMax.assign (2048, 0.0f);
     drAccL = drAccR = 0.0;
     drPkAccL = drPkAccR = 0.0f;
     drBlockN = 0;
@@ -345,7 +359,10 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     fifo.reset();
     quietInputSamples.store (0, std::memory_order_relaxed);
     analysisDropped.store (0, std::memory_order_relaxed);
-    refPosition = 0;
+    {
+        const juce::ScopedLock lock (refsLock); // v0.84: idem que abajo (active)
+        refPosition = 0;
+    }
 
     ensureLatencyBuffers();
     std::fill (latencyMix.begin(), latencyMix.end(), 0.0f);
@@ -366,8 +383,17 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     refLufsIntegratedLive.store (-120.0f, std::memory_order_relaxed);
 
     // v0.23 fix: precarga la tabla de re-muestreo si ya hay referencia.
-    if (active != nullptr)
-        rebuildResampleTable (active->sampleRate, currentSampleRate);
+    // v0.84 (auditoria): antes leia `active` sin lock; ahora copia el
+    // shared_ptr bajo refsLock y lo mantiene vivo durante la precarga.
+    {
+        std::shared_ptr<Reference> refCopy;
+        {
+            const juce::ScopedLock lock (refsLock);
+            refCopy = active;
+        }
+        if (refCopy != nullptr)
+            rebuildResampleTable (refCopy->sampleRate, currentSampleRate);
+    }
 
     rmsHistory.assign (size_t (std::max (1.0, std::round (currentSampleRate * 0.3))), 0.0f);
     rmsIndex = rmsCount = 0;
@@ -488,7 +514,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                     drPowL.erase (drPowL.begin()); drPowR.erase (drPowR.begin());
                     drPkL.erase (drPkL.begin());   drPkR.erase (drPkR.begin());
                 }
-                vizDrDb.store (dr14Mix (drPowL, drPowR, drPkL, drPkR), std::memory_order_relaxed);
+                vizDrDb.store (dr14Mix (drPowL, drPowR, drPkL, drPkR, drScratchPow, drScratchPk), std::memory_order_relaxed);
                 drAccL = drAccR = 0.0;
                 drPkAccL = drPkAccR = 0.0f;
                 drBlockN = 0;
@@ -519,11 +545,17 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         // medidor del panel (antes eran parametros muertos).
         vuPpm.setVUCalibration (param (ParamIDs::vuMeterVUCalibration));
         vuPpm.setPPMCalibration (param (ParamIDs::vuMeterPPMCalibration));
-        // v0.59: detector elegible (default Pico 15 ms, ver Parameters.cpp).
+        // v0.59: detector elegible (default P-norm idx 3, ver Parameters.cpp).
         vuPpm.setDetectorMode (choice (ParamIDs::vuMeterDetector));
-        vuPpm.setDetectorP (param (ParamIDs::vuMeterDetectorP)); // v0.60
-        vuPpm.setPeakReleaseMs (param (ParamIDs::vuMeterPeakReleaseMs));
-        vuPpm.setValueReleaseMs (param (ParamIDs::vuMeterValueReleaseMs)); // v0.63
+        // v0.84 (auditoria): setDetectorP hace 2 tgamma y los releases un exp()
+        // por bloque; con cache por valor los coeficientes son IDENTICOS y
+        // solo se recalculan cuando el parametro realmente cambia.
+        const float detPNow = param (ParamIDs::vuMeterDetectorP);
+        if (detPNow != detPCache) { detPCache = detPNow; vuPpm.setDetectorP (detPNow); }
+        const float pkRelNow = param (ParamIDs::vuMeterPeakReleaseMs);
+        if (pkRelNow != peakRelCache) { peakRelCache = pkRelNow; vuPpm.setPeakReleaseMs (pkRelNow); }
+        const float valRelNow = param (ParamIDs::vuMeterValueReleaseMs);
+        if (valRelNow != valueRelCache) { valueRelCache = valRelNow; vuPpm.setValueReleaseMs (valRelNow); }
         // v0.58: Meter Settings — tipo de medidor (preset PPM) y balistica
         // resuelta desde RISE/FALLBACK/OVERSHOOT segun VU-mode. Solo se
         // recalcula cuando cambia algun ajuste (cache).
@@ -1970,8 +2002,15 @@ SpectrumProcessor::createReferenceFromFile (const juce::File& file, juce::String
         const int channels = r->audio.getNumChannels();
         r->waveMin.assign (wavePoints, 0.0f);
         r->waveMax.assign (wavePoints, 0.0f);
-        mixWaveMin.assign (wavePoints, 0.0f);
-        mixWaveMax.assign (wavePoints, 0.0f);
+        // v0.84 (auditoria): mixWaveMin/Max los lee/escribe el hilo de
+        // audio; un assign aca podia realocar mientras tanto (race sobre
+        // la estructura del vector). El tamano se asegura en
+        // prepareToPlay; aca solo se rellenan a cero si ya tienen el
+        // tamano correcto (mismo efecto visible, sin realloc).
+        if ((int) mixWaveMin.size() == wavePoints)
+            std::fill (mixWaveMin.begin(), mixWaveMin.end(), 0.0f);
+        if ((int) mixWaveMax.size() == wavePoints)
+            std::fill (mixWaveMax.begin(), mixWaveMax.end(), 0.0f);
         mixWaveRevision.store (0);
 
         double sumSquares = 0.0;
@@ -2168,11 +2207,14 @@ void SpectrumProcessor::copyScopeWindow (float* mixOut, float* refOut, int n) co
 
 bool SpectrumProcessor::autoLoopLoudestSection (double preferredSpanSec)
 {
-    Reference* r = nullptr;
+    // v0.84 (auditoria): copia del shared_ptr para mantener vivo el objeto
+    // durante todo el escaneo (antes puntero crudo tras soltar el lock).
+    std::shared_ptr<Reference> hold;
     {
         const juce::ScopedLock lock (refsLock);
-        r = active.get();
+        hold = active;
     }
+    Reference* r = hold.get();
     if (r == nullptr || r->audio.getNumSamples() < 64)
         return false;
 
@@ -4046,7 +4088,11 @@ void SpectrumProcessor::drainSpectrogram()
         return;
 
     // Un solo consumidor (hilo specThread); el lock protege 'spectrogram' frente al dibujo.
-    std::lock_guard<std::mutex> lock (specLock);
+    // v0.84 (auditoria): unique_lock para soltar el lock entre tandas de
+    // columnas (abajo): el panel copia el snapshot bajo el mismo lock y
+    // no debe esperar un lote FFT completo (con solape 16x son cientos
+    // de FFTs seguidas -> tirones de UI).
+    std::unique_lock<std::mutex> lock (specLock);
 
     int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
 
@@ -4088,7 +4134,24 @@ void SpectrumProcessor::drainSpectrogram()
         specCfg = c;
         specHaveCfg = true;
     }
-    spectrogram.setHold (flag (ParamIDs::spectrogramHold));
+    // v0.84 (auditoria): el parametro es una eleccion Off/1s/2s/3s/10s/Infinite
+    // pero se leia como bool (flag): cualquier valor != Off congelaba para
+    // siempre. Ahora el flanco de cambio congela por la duracion elegida
+    // (Infinite = hasta desactivar). Sin cambios de medicion: solo timing
+    // de cuando el Spectrogram deja de apilar columnas nuevas.
+    {
+        const int hc = juce::jlimit (0, 5, choice (ParamIDs::spectrogramHold));
+        if (hc != specHoldChoice)
+        {
+            specHoldChoice = hc;
+            static const juce::int64 holdDurMs[6] = { 0, 1000, 2000, 3000, 10000, -1 };
+            const juce::int64 nowMs = juce::Time::getMillisecondCounter();
+            specHoldUntilMs = hc == 0 ? 0 : (holdDurMs[hc] < 0 ? std::numeric_limits<juce::int64>::max ()
+                                                                : nowMs + holdDurMs[hc]);
+        }
+        const bool holdActive = hc > 0 && juce::Time::getMillisecondCounter() < specHoldUntilMs;
+        spectrogram.setHold (holdActive);
+    }
 
     const int avail = specFifo.getNumReady();
     if (avail <= 0)
@@ -4117,9 +4180,16 @@ void SpectrumProcessor::drainSpectrogram()
 
     // Trozos de exactamente 'hop' muestras: cada trozo produce una columna.
     const int hop = std::max (1, c.fftSize / c.overlap);
+    int sinceYield = 0;
     for (int pos = 0; pos < idx; pos += hop)
     {
         const int len = std::min (hop, idx - pos);
         spectrogram.process (specScratchL.data() + pos, specScratchR.data() + pos, len);
+        if (++sinceYield >= 16)
+        {
+            sinceYield = 0;
+            lock.unlock();
+            lock.lock();
+        }
     }
 }

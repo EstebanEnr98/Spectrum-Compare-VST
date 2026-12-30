@@ -611,7 +611,10 @@ void MeteringSettingsPanel::resized()
 
     const int gap    = 4;
     const int labelW = 90;
-    const int rowH   = juce::jlimit (18, 30,
+    // v0.84 (auditoria): con 20-21 filas (VU/General) el piso de 18 px
+    // desbordaba la ventana a alturas chicas y las ultimas filas quedaban
+    // invisibles. Ahora las filas se comprimen hasta 10 px en vez de salirse.
+    const int rowH   = juce::jlimit (10, 30,
                                      (body.getHeight() - gap * juce::jmax (0, rows - 1))
                                      / juce::jmax (1, rows));
 

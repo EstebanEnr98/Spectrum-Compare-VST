@@ -151,28 +151,10 @@ namespace
 }
 
 //==============================================================================
-// Static per-bin state for legacy FFT processing (non-RTA mode)
-static const int kNumBins = SpectrumProcessor::bins;
-inline static float s_binSmoothed[SpectrumProcessor::bins];
-inline static float s_binPeak[SpectrumProcessor::bins];
-inline static float s_binAveraged[SpectrumProcessor::bins];
-inline static float s_binPower[SpectrumProcessor::bins];
-inline static float s_binHeld[SpectrumProcessor::bins];
-inline static double s_binHeldUntil[SpectrumProcessor::bins];
-
-inline static float s_refBinSmoothed[SpectrumProcessor::bins];
-inline static float s_refBinPeak[SpectrumProcessor::bins];
-inline static float s_refBinAveraged[SpectrumProcessor::bins];
-inline static float s_refBinPower[SpectrumProcessor::bins];
-inline static float s_refBinHeld[SpectrumProcessor::bins];
-inline static double s_refBinHeldUntil[SpectrumProcessor::bins];
-
-// Infinite RMS timing for the legacy FFT path: running power average.
-inline static double s_binInfPower[SpectrumProcessor::bins];
-inline static double s_refBinInfPower[SpectrumProcessor::bins];
-inline static int s_binInfFrames = 0;
-
-inline static bool s_binStateInitialized = false;
+// v0.84 (auditoria): el estado por-binario vive ahora en LegacyBinState
+// (miembro del editor, ver PluginEditor.h). Antes eran globales
+// `inline static` compartidos entre instancias: dos editores abiertos se
+// pisaban las curvas entre si.
 
 // Fixed analysis ranges used by the band view and the band audition menu.
 static constexpr int kBandRangeCount = 10;
@@ -187,28 +169,29 @@ static juce::String bandRangeLabel (int index)
          + juce::String (int (kBandRangeHigh[index])) + " Hz";
 }
 
-void initBinState()
+static constexpr int kNumBins = SpectrumProcessor::bins;
+
+void initBinState (LegacyBinState& st)
 {
-    if (s_binStateInitialized) return;
-    for (int i = 0; i < kNumBins; ++i)
+    if (st.initialized) return;
+    for (int i = 0; i < SpectrumProcessor::bins; ++i)
     {
-        s_binSmoothed[i] = -200.0f;
-        s_binPeak[i] = -200.0f;
-        s_binAveraged[i] = -200.0f;
-        s_binPower[i] = -200.0f;
-        s_binHeld[i] = -200.0f;
-        s_binHeldUntil[i] = 0.0;
-        s_refBinSmoothed[i] = -200.0f;
-        s_refBinPeak[i] = -200.0f;
-        s_refBinAveraged[i] = -200.0f;
-        s_refBinPower[i] = -200.0f;
-        s_refBinHeld[i] = -200.0f;
-        s_refBinHeldUntil[i] = 0.0;
-        s_binInfPower[i] = 0.0;
-        s_refBinInfPower[i] = 0.0;
+        st.binSmoothed[size_t (i)] = -200.0f;
+        st.binPeak[size_t (i)] = -200.0f;
+        st.binAveraged[size_t (i)] = -200.0f;
+        st.binPower[size_t (i)] = -200.0f;
+        st.binHeld[size_t (i)] = -200.0f;
+        st.binHeldUntil[size_t (i)] = 0.0;
+        st.refBinSmoothed[size_t (i)] = -200.0f;
+        st.refBinPeak[size_t (i)] = -200.0f;
+        st.refBinPower[size_t (i)] = -200.0f;
+        st.refBinHeld[size_t (i)] = -200.0f;
+        st.refBinHeldUntil[size_t (i)] = 0.0;
+        st.binInfPower[size_t (i)] = 0.0;
+        st.refBinInfPower[size_t (i)] = 0.0;
     }
-    s_binInfFrames = 0;
-    s_binStateInitialized = true;
+    st.infFrames = 0;
+    st.initialized = true;
 }
 
 //==============================================================================
@@ -524,6 +507,16 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     spectroSubBar.addAndMakeVisible (spectroFftBtn);
     spectroSubBar.addAndMakeVisible (spectroWinBtn);
     spectroSubBar.addAndMakeVisible (spectroChanBtn);
+    spectroSubBar.addAndMakeVisible (spectroHoldBtn); // v0.84
+    spectroSubBar.addAndMakeVisible (spectroOverlapBtn); // v0.84
+    phaseSubBar.addAndMakeVisible (phaseCorrLabel); // v0.84
+    meterSubBar.addAndMakeVisible (meterDeltaLabel); // v0.84
+    phaseCorrLabel.setFont (juce::Font (juce::FontOptions (12.0f)));
+    phaseCorrLabel.setColour (juce::Label::textColourId, juce::Colour (0xff8fa5b5));
+    phaseCorrLabel.setInterceptsMouseClicks (false, false);
+    meterDeltaLabel.setFont (juce::Font (juce::FontOptions (12.0f)));
+    meterDeltaLabel.setColour (juce::Label::textColourId, juce::Colour (0xff8fa5b5));
+    meterDeltaLabel.setInterceptsMouseClicks (false, false);
 
     meterPreset.addItemList (juce::StringArray ("Personalizado", "EBU R128 (-23 LUFS)",
                                                 "ATSC A/85 (-24 LUFS)", "Streaming (-14 LUFS)",
@@ -568,6 +561,15 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     spectroWinBtn.onClick = [this, cycleChoiceParam] { cycleChoiceParam (ParamIDs::spectrogramFFTWindow, 5); };
     spectroChanBtn.setTooltip (scUtf8 ("Canal del espectrograma (cicla: L+R / L / R)"));
     spectroChanBtn.onClick = [this, cycleChoiceParam] { cycleChoiceParam (ParamIDs::spectrogramChannelMode, 3); };
+    // v0.84: congelar (hold infinito on/off) y solape FFT a mano en la sub-bar.
+    spectroHoldBtn.setClickingTogglesState (true);
+    spectroHoldBtn.setTooltip (scUtf8 ("Congelar el espectrograma (hold infinito). Los tiempos finos (1s/2s/3s/10s) estan en Ajustes > Spectrogram > Hold"));
+    spectroHoldBtn.onClick = [this]
+    {
+        processor.getApvts().getParameterAsValue (ParamIDs::spectrogramHold) = spectroHoldBtn.getToggleState() ? 5 : 0;
+    };
+    spectroOverlapBtn.setTooltip (scUtf8 ("Solape FFT del espectrograma: mas solape = columnas mas finas en tiempo, a costa de mas CPU"));
+    spectroOverlapBtn.onClick = [this, cycleChoiceParam] { cycleChoiceParam (ParamIDs::spectrogramFFTOverlap, 4); };
     syncSubBarLabels();
     for (auto& sp : modSplitters)
         addAndMakeVisible (sp); // v0.69: divisores entre modulos, arriba de los paneles
@@ -641,7 +643,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                                &undoButton, &redoButton, &editButton, &graphMenuToggle,
                                &peakHoldButton,
                                &stereoButton, &monoButton, &sideButton, &hpFilterBtn, &bpFilterBtn, &lpFilterBtn, &filterBoxBtn, &tonalButton, &tonalOnlyButton,
-                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &meterResetBtn, &meterHistBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &freezeButton, &overlayButton, &deltaButton,
+                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &meterResetBtn, &meterHistBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &spectroHoldBtn, &spectroOverlapBtn, &freezeButton, &overlayButton, &deltaButton,
                                &refEditor};
     for (auto* b : buttons)
     {
@@ -2522,7 +2524,11 @@ void SpectrumEditor::showSettingsMenu()
         else
         {
             for (int i = 0; i < int (refBank.size()); ++i)
-                removeMenu.addItem (15400 + i, refBank[size_t (i)].name.substring (0, 48));
+                // v0.84 (auditoria): base 20000 (antes 15400: con mas de
+                // 601 entradas los IDs pisaban 16001-16006 de LUFS-update
+                // y el click hacia otra cosa). 20000+ no lo usa nadie mas
+                // en este menu.
+                removeMenu.addItem (20000 + i, refBank[size_t (i)].name.substring (0, 48));
         }
         bankMenu.addSubMenu (scUtf8 ("Quitar del banco"), removeMenu);
         bankMenu.addSeparator();
@@ -2732,9 +2738,9 @@ void SpectrumEditor::showSettingsMenu()
                 }));
             return;
         }
-        if (choice >= 15400) // v0.82: quitar del banco
+        if (choice >= 20000) // v0.82: quitar del banco (base v0.84, ver arriba)
         {
-            const int idx = choice - 15400;
+            const int idx = choice - 20000;
             if (idx >= 0 && idx < int (safe->refBank.size()))
             {
                 const auto removedName = safe->refBank[size_t (idx)].name;
@@ -2863,7 +2869,7 @@ void SpectrumEditor::updateVisibility()
         c->setVisible (false);
 
     // v0.39: el menu del grafo lleva escucha (canal) y ganancias.
-    channel.setVisible (!graphView || showGraphPanel);
+    channel.setVisible (!graphView); // v0.84: el combo ya no vive en la seccion CANAL (quedan los botones rapidos); en graphView quedaba visible flotando con bounds de la vista normal
     // v0.78: mono de audio + HP/LP + tonal (acceso rapido en ambas vistas).
     hpFilterBtn.setVisible (!graphView || showGraphPanel); // v0.81
     lpFilterBtn.setVisible (!graphView || showGraphPanel); // v0.81
@@ -3584,13 +3590,18 @@ void SpectrumEditor::layoutSpectrumSectionControls()
                 for (auto& it : list)
                     total += it.second;
 
+                // v0.84 (auditoria): el piso fijo de 40 px derramaba los
+                // items fuera de la seccion cuando el modulo Espectro era
+                // angosto (p. ej. al lado de la columna VU). Piso adaptativo:
+                // nunca mas de lo que entra en el ancho disponible.
+                const int floorW = juce::jmax (16, juce::jmin (40, avail / juce::jmax (1, n)));
                 if (total > avail && total > 0)
                 {
                     const float scale = float (avail) / float (total);
                     int sum = gap * juce::jmax (0, n - 1);
                     for (auto& it : list)
                     {
-                        it.second = juce::jmax (40, int (float (it.second) * scale));
+                        it.second = juce::jmax (floorW, int (float (it.second) * scale));
                         sum += it.second;
                     }
                     while (sum > avail)
@@ -3599,7 +3610,7 @@ void SpectrumEditor::layoutSpectrumSectionControls()
                         for (int i = 1; i < n; ++i)
                             if (list[size_t (i)].second > list[size_t (widest)].second)
                                 widest = i;
-                        if (list[size_t (widest)].second <= 40)
+                        if (list[size_t (widest)].second <= floorW)
                             break;
                         --list[size_t (widest)].second;
                         --sum;
@@ -3958,15 +3969,19 @@ void SpectrumEditor::showDeltaViewMenu()
     m.addItem (11, scUtf8 ("Escala ±5 dB (RESET)"), true, deltaSpan() == 5);
     m.addItem (12, scUtf8 ("Escala ±10 dB"), true, deltaSpan() == 10);
     m.addItem (13, scUtf8 ("Escala ±20 dB"), true, deltaSpan() == 20);
+    // v0.84 (auditoria): SafePointer (antes [this] crudo: si el editor se
+    // cerraba con el menu abierto, el callback tocaba memoria muerta).
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&deltaButton),
-                     [this] (int choice)
+                     [safe] (int choice)
                      {
+                         if (! safe) return;
                          if (choice >= 1 && choice <= 3)
-                             setDeltaViewMode (choice - 1);
-                         else if (choice == 10) setDeltaSpan (2);
-                         else if (choice == 11) setDeltaSpan (5);
-                         else if (choice == 12) setDeltaSpan (10);
-                         else if (choice == 13) setDeltaSpan (20);
+                             safe->setDeltaViewMode (choice - 1);
+                         else if (choice == 10) safe->setDeltaSpan (2);
+                         else if (choice == 11) safe->setDeltaSpan (5);
+                         else if (choice == 12) safe->setDeltaSpan (10);
+                         else if (choice == 13) safe->setDeltaSpan (20);
                      });
 }
 
@@ -7396,7 +7411,7 @@ void SpectrumEditor::resized()
 
             // v0.39: las tres ganancias del panel de referencia, en el menu.
             auto gainRow = panel.removeFromTop (34);
-            const int gW = 150;
+            const int gW = juce::jlimit (72, 150, (panel.getWidth() - 16) / 3); // v0.84: sin derrame en paneles angostos
             int gx = gainRow.getCentreX() - (gW * 3 + 16) / 2;
             menuGainA.setBounds (gx, gainRow.getY() + 5, gW, 24); gx += gW + 8;
             menuGainB.setBounds (gx, gainRow.getY() + 5, gW, 24); gx += gW + 8;
@@ -10044,7 +10059,7 @@ void SpectrumEditor::timerCallback()
 
     // Denormal-free analysis (filterbank, FFT, envelopes) for this tick.
     const DspFtzScope ftzScope;
-    initBinState();
+    initBinState (binState);
     const double diagnosticStartMs = juce::Time::getMillisecondCounterHiRes();
     bool displayDirty = false;
     signalMeter.updateValues ();
@@ -10487,10 +10502,10 @@ void SpectrumEditor::timerCallback()
         {
             for (int k = 0; k < kNumBins; ++k)
             {
-                s_binInfPower[k] = 0.0;
-                s_refBinInfPower[k] = 0.0;
+                binState.binInfPower[k] = 0.0;
+                binState.refBinInfPower[k] = 0.0;
             }
-            s_binInfFrames = 0;
+            binState.infFrames = 0;
         }
         lastRmsMode = modeId;
         const float attackMs = modeId == 1 ? 60.0f
@@ -10546,31 +10561,31 @@ void SpectrumEditor::timerCallback()
             if (fftInfinite)
             {
                 const double p = std::pow (10.0, double (db) / 10.0);
-                const double avg = (s_binInfPower[k] * double (s_binInfFrames) + p)
-                                 / double (s_binInfFrames + 1);
-                s_binAveraged[k] = float (10.0 * std::log10 (avg + 1.0e-12));
-                s_binInfPower[k] = avg;
+                const double avg = (binState.binInfPower[k] * double (binState.infFrames) + p)
+                                 / double (binState.infFrames + 1);
+                binState.binAveraged[k] = float (10.0 * std::log10 (avg + 1.0e-12));
+                binState.binInfPower[k] = avg;
             }
             else if (avgCoef > 0.0f)
-                s_binAveraged[k] = avgCoef * s_binAveraged[k] + (1.0f - avgCoef) * db;
+                binState.binAveraged[k] = avgCoef * binState.binAveraged[k] + (1.0f - avgCoef) * db;
             else
-                s_binAveraged[k] = db;
+                binState.binAveraged[k] = db;
 
-            float target = s_binAveraged[k];
-            float atkRelCoef = target > s_binSmoothed[k] ? atkCoef : relCoef;
-            s_binSmoothed[k] = atkRelCoef * s_binSmoothed[k] + (1.0f - atkRelCoef) * target;
+            float target = binState.binAveraged[k];
+            float atkRelCoef = target > binState.binSmoothed[k] ? atkCoef : relCoef;
+            binState.binSmoothed[k] = atkRelCoef * binState.binSmoothed[k] + (1.0f - atkRelCoef) * target;
 
-            if (s_binSmoothed[k] > s_binPeak[k])
-                s_binPeak[k] = s_binSmoothed[k];
+            if (binState.binSmoothed[k] > binState.binPeak[k])
+                binState.binPeak[k] = binState.binSmoothed[k];
             else
-                s_binPeak[k] -= 0.5f;
+                binState.binPeak[k] -= 0.5f;
 
-            s_binPower[k] = std::max (s_binSmoothed[k], s_binPeak[k]);
+            binState.binPower[k] = std::max (binState.binSmoothed[k], binState.binPeak[k]);
 
-            if (h != 1 && (s_binPower[k] >= s_binHeld[k] || now > s_binHeldUntil[k]))
+            if (h != 1 && (binState.binPower[k] >= binState.binHeld[k] || now > binState.binHeldUntil[k]))
             {
-                s_binHeld[k] = s_binPower[k];
-                s_binHeldUntil[k] = now + holdSec;
+                binState.binHeld[k] = binState.binPower[k];
+                binState.binHeldUntil[k] = now + holdSec;
             }
 
             if (hasReference)
@@ -10583,36 +10598,36 @@ void SpectrumEditor::timerCallback()
                 if (fftInfinite)
                 {
                     const double p = std::pow (10.0, double (rdb) / 10.0);
-                    const double avg = (s_refBinInfPower[k] * double (s_binInfFrames) + p)
-                                     / double (s_binInfFrames + 1);
-                    s_refBinAveraged[k] = float (10.0 * std::log10 (avg + 1.0e-12));
-                    s_refBinInfPower[k] = avg;
+                    const double avg = (binState.refBinInfPower[k] * double (binState.infFrames) + p)
+                                     / double (binState.infFrames + 1);
+                    binState.refBinAveraged[k] = float (10.0 * std::log10 (avg + 1.0e-12));
+                    binState.refBinInfPower[k] = avg;
                 }
                 else if (avgCoef > 0.0f)
-                    s_refBinAveraged[k] = avgCoef * s_refBinAveraged[k] + (1.0f - avgCoef) * rdb;
+                    binState.refBinAveraged[k] = avgCoef * binState.refBinAveraged[k] + (1.0f - avgCoef) * rdb;
                 else
-                    s_refBinAveraged[k] = rdb;
+                    binState.refBinAveraged[k] = rdb;
 
-                float rtarget = s_refBinAveraged[k];
-                float rAtkRelCoef = rtarget > s_refBinSmoothed[k] ? atkCoef : relCoef;
-                s_refBinSmoothed[k] = rAtkRelCoef * s_refBinSmoothed[k] + (1.0f - rAtkRelCoef) * rtarget;
+                float rtarget = binState.refBinAveraged[k];
+                float rAtkRelCoef = rtarget > binState.refBinSmoothed[k] ? atkCoef : relCoef;
+                binState.refBinSmoothed[k] = rAtkRelCoef * binState.refBinSmoothed[k] + (1.0f - rAtkRelCoef) * rtarget;
 
-                if (s_refBinSmoothed[k] > s_refBinPeak[k])
-                    s_refBinPeak[k] = s_refBinSmoothed[k];
+                if (binState.refBinSmoothed[k] > binState.refBinPeak[k])
+                    binState.refBinPeak[k] = binState.refBinSmoothed[k];
                 else
-                    s_refBinPeak[k] -= 0.5f;
+                    binState.refBinPeak[k] -= 0.5f;
 
-                s_refBinPower[k] = std::max (s_refBinSmoothed[k], s_refBinPeak[k]);
+                binState.refBinPower[k] = std::max (binState.refBinSmoothed[k], binState.refBinPeak[k]);
 
-                if (h != 1 && (s_refBinPower[k] >= s_refBinHeld[k] || now > s_refBinHeldUntil[k]))
+                if (h != 1 && (binState.refBinPower[k] >= binState.refBinHeld[k] || now > binState.refBinHeldUntil[k]))
                 {
-                    s_refBinHeld[k] = s_refBinPower[k];
-                    s_refBinHeldUntil[k] = now + holdSec;
+                    binState.refBinHeld[k] = binState.refBinPower[k];
+                    binState.refBinHeldUntil[k] = now + holdSec;
                 }
             }
         }
 
-        if (fftInfinite) ++s_binInfFrames;
+        if (fftInfinite) ++binState.infFrames;
 
         for (int i = 0; i < count; ++i)
         {
@@ -10648,9 +10663,9 @@ void SpectrumEditor::timerCallback()
             float bandPeakDb = -200.0f;
             for (int k = startBin; k <= endBin; ++k)
             {
-                bandPowerSum    += std::pow (10.0, s_binPower[k] / 10.0);
-                if (s_binPeak[k] > bandPeakDb) bandPeakDb = s_binPeak[k];
-                bandSmoothedSum += std::pow (10.0, s_binSmoothed[k] / 10.0);
+                bandPowerSum    += std::pow (10.0, binState.binPower[k] / 10.0);
+                if (binState.binPeak[k] > bandPeakDb) bandPeakDb = binState.binPeak[k];
+                bandSmoothedSum += std::pow (10.0, binState.binSmoothed[k] / 10.0);
             }
             float db = (bandPowerSum > 0.0) ? float (10.0 * std::log10 (bandPowerSum + 1e-12)) : -200.0f;
             bandPower[i] = db;
@@ -10672,9 +10687,9 @@ void SpectrumEditor::timerCallback()
                 float rBandPeakDb = -200.0f;
                 for (int k = startBin; k <= endBin; ++k)
                 {
-                    rBandPowerSum    += std::pow (10.0, s_refBinPower[k] / 10.0);
-                    if (s_refBinPeak[k] > rBandPeakDb) rBandPeakDb = s_refBinPeak[k];
-                    rBandSmoothedSum += std::pow (10.0, s_refBinSmoothed[k] / 10.0);
+                    rBandPowerSum    += std::pow (10.0, binState.refBinPower[k] / 10.0);
+                    if (binState.refBinPeak[k] > rBandPeakDb) rBandPeakDb = binState.refBinPeak[k];
+                    rBandSmoothedSum += std::pow (10.0, binState.refBinSmoothed[k] / 10.0);
                 }
                 float rdb = (rBandPowerSum > 0.0) ? float (10.0 * std::log10 (rBandPowerSum + 1e-12)) : -200.0f;
                 referenceBandPower[i] = rdb;
@@ -14416,7 +14431,7 @@ void SpectrumEditor::restoreModSettings()
     {
         modVisible[i] = bool (processor.getUiSetting (juce::String ("vizModVis") + juce::String (i), false));
         const double h = double (processor.getUiSetting (juce::String ("vizModH") + juce::String (i), modHeights[i]));
-        if (h > 40.0)
+        if (h > 40.0 && h < 10000.0 && std::isfinite (h)) // v0.84: estado corrupto -> altura default
             modHeights[i] = h;
         any = any || modVisible[i];
     }
@@ -14428,13 +14443,33 @@ void SpectrumEditor::restoreModSettings()
     const bool haveRects = ! processor.getUiSetting ("vizModX0", juce::var()).isVoid();
     if (haveRects)
     {
+        // v0.84 (auditoria): validar lo restaurado. Un estado viejo/corrupto
+        // (NaN, tamanos <= 0, fuera de rango) dejaba modulos invisibles o
+        // con rects imposibles; ante cualquier duda, pila default.
+        std::array<juce::Rectangle<float>, 5> restored;
+        bool rectsOk = true;
         for (int i = 0; i < 5; ++i)
         {
             const juce::String suf = juce::String (i);
-            modRectsNorm[i] = { float (double (processor.getUiSetting (juce::String ("vizModX") + suf, double (modRectsNorm[i].getX())))),
-                                float (double (processor.getUiSetting (juce::String ("vizModY") + suf, double (modRectsNorm[i].getY())))),
-                                float (double (processor.getUiSetting (juce::String ("vizModW") + suf, double (modRectsNorm[i].getWidth())))),
-                                float (double (processor.getUiSetting (juce::String ("vizModHgt") + suf, double (modRectsNorm[i].getHeight())))) };
+            const double vx = double (processor.getUiSetting (juce::String ("vizModX") + suf, double (modRectsNorm[i].getX())));
+            const double vy = double (processor.getUiSetting (juce::String ("vizModY") + suf, double (modRectsNorm[i].getY())));
+            const double vw = double (processor.getUiSetting (juce::String ("vizModW") + suf, double (modRectsNorm[i].getWidth())));
+            const double vh = double (processor.getUiSetting (juce::String ("vizModHgt") + suf, double (modRectsNorm[i].getHeight())));
+            const bool finite = std::isfinite (vx) && std::isfinite (vy) && std::isfinite (vw) && std::isfinite (vh);
+            const bool inRange = vx >= -2.0 && vx <= 2.0 && vy >= -2.0 && vy <= 2.0
+                              && vw > 0.001 && vw <= 2.0 && vh > 0.001 && vh <= 2.0;
+            if (! finite || ! inRange)
+                rectsOk = false;
+            restored[size_t (i)] = { float (vx), float (vy), float (vw), float (vh) };
+        }
+        if (rectsOk)
+        {
+            for (int i = 0; i < 5; ++i)
+                modRectsNorm[i] = restored[size_t (i)];
+        }
+        else
+        {
+            defaultModuleRects();
         }
     }
     else
@@ -14471,27 +14506,44 @@ float SpectrumEditor::reservedSubmenuHeight() const
 void SpectrumEditor::layoutSubBarButtons (int modIdx, juce::Rectangle<float> bar)
 {
     const int w = int (bar.getWidth());
-    auto put = [&] (juce::Component& c, int x, int width)
-    {
-        const int lx = juce::jlimit (0, w, x); // coords locales a la franja
-        c.setBounds (lx, 2, juce::jmax (0, juce::jmin (width, w - lx)), 22);
-    };
+    // v0.84 (auditoria): los items se juntan primero y se colocan al final
+    // con escala proporcional si la franja es angosta. Antes cada boton
+    // con x fijo mas alla del ancho del modulo quedaba invisible/cortado
+    // (p. ej. Solape a x=609 en un espectrograma de 500 px).
+    struct Item { juce::Component* c; int x; int width; };
+    std::vector<Item> items;
+    auto put = [&] (juce::Component& c, int x, int width) { items.push_back ({ &c, x, width }); };
     if (modIdx == 0)
     {
         put (meterPreset, 6, 215);
         put (meterHistBtn, 227, 104);
         put (meterResetBtn, 337, 116);
+        put (meterDeltaLabel, 459, 200); // v0.84: delta a target
     }
     else if (modIdx == 1)
     {
         put (phaseModeBtn, 6, 185);
         put (phaseResetBtn, 197, 120);
+        put (phaseCorrLabel, 323, 220); // v0.84: correlacion numerica
     }
     else if (modIdx == 4)
     {
         put (spectroFftBtn, 6, 150);
         put (spectroWinBtn, 162, 185);
         put (spectroChanBtn, 353, 140);
+        put (spectroHoldBtn, 499, 104); // v0.84
+        put (spectroOverlapBtn, 609, 130); // v0.84
+    }
+
+    int lastRight = 0;
+    for (const auto& it : items)
+        lastRight = juce::jmax (lastRight, it.x + it.width);
+    const float scale = (lastRight > w && lastRight > 0) ? float (w) / float (lastRight) : 1.0f;
+    for (const auto& it : items)
+    {
+        const int lx = juce::jlimit (0, w, int (float (it.x) * scale));
+        const int iw = juce::jmax (0, juce::jmin (int (float (it.width) * scale), w - lx));
+        it.c->setBounds (lx, 2, iw, 22);
     }
 }
 
@@ -14526,6 +14578,48 @@ void SpectrumEditor::syncSubBarLabels()
         subSpectroChanIdx = chn;
         spectroChanBtn.setButtonText ("Canal: " + juce::String (chanNames[juce::jlimit (0, 2, chn)]));
     }
+    // v0.84: solape + congelado del espectrograma
+    const int ov = processor.uiChoice (ParamIDs::spectrogramFFTOverlap);
+    if (ov != subSpectroOverlapIdx)
+    {
+        subSpectroOverlapIdx = ov;
+        static const char* ovNames[] = { "2x", "4x", "8x", "16x" };
+        spectroOverlapBtn.setButtonText ("Solape: " + juce::String (ovNames[juce::jlimit (0, 3, ov)]));
+    }
+    const bool holdOn = processor.uiChoice (ParamIDs::spectrogramHold) != 0;
+    if (spectroHoldBtn.getToggleState() != holdOn)
+    {
+        spectroHoldBtn.setToggleState (holdOn, juce::dontSendNotification);
+        spectroHoldBtn.setButtonText (holdOn ? scUtf8 ("Congelado") : scUtf8 ("Congelar"));
+    }
+    // v0.84: correlacion numerica en la sub-bar de Fase
+    {
+        const int corrKey = int (std::lround (processor.vizCorr.load() * 100.0f));
+        const int corrMinKey = int (std::lround (processor.chkCorrMin.load() * 100.0f));
+        if (corrKey != lastCorrKey || corrMinKey != lastCorrMinKey)
+        {
+            lastCorrKey = corrKey;
+            lastCorrMinKey = corrMinKey;
+            auto sgn = [] (int k) { return juce::String (k >= 0 ? "+" : "") + juce::String (float (k) / 100.0f, 2); };
+            phaseCorrLabel.setText ("Corr " + sgn (corrKey) + "  \u00b7  min " + sgn (corrMinKey),
+                                    juce::dontSendNotification);
+        }
+    }
+    // v0.84: distancia al target LUFS en la sub-bar del Meter
+    {
+        const float lufsI = processor.meterLufsIntegrated.load();
+        const int dKey = lufsI <= -70.0f ? -999999
+                                         : int (std::lround ((processor.uiFloat (ParamIDs::loudnessTargetLufs) - lufsI) * 10.0f));
+        if (dKey != lastMeterDeltaKey)
+        {
+            lastMeterDeltaKey = dKey;
+            meterDeltaLabel.setText (dKey == -999999
+                                         ? juce::String ("Delta a target: --")
+                                         : "Delta a target: " + juce::String (dKey >= 0 ? "+" : "")
+                                               + juce::String (float (dKey) / 10.0f, 1) + " dB",
+                                     juce::dontSendNotification);
+        }
+    }
 }
 
 //==============================================================================
@@ -14557,16 +14651,38 @@ void SpectrumEditor::resizeModuleBy (int idx, int dwPx, int dhPx, int mask)
         return;
 
     const auto& a = lastVizArea;
-    const float minW = idx == 3 ? 190.0f : 110.0f;
-    const float minH = idx == 3 ? 140.0f : 70.0f;
-    const auto oldR = moduleRectPx (idx);
-    auto r = oldR;
-
-    std::array<juce::Rectangle<float>, 5> rects;
+    // v0.84 (auditoria): el arrastre parte de los rects MOSTRADOS
+    // (resueltos), no de los guardados: si la resolucion transitoria los
+    // difiere (ventana chica), agarrar un borde no salta a otro lugar.
+    // Minimos escalados igual que en el resolver (sin saltos a 190/140 px
+    // en areas chicas).
+    float sumMinW = 0.0f, sumMinH = 0.0f;
     for (int i = 0; i < 5; ++i)
-        rects[size_t (i)] = moduleRectPx (i);
-    auto minWOf = [] (int i) { return i == 3 ? 190.0f : 110.0f; };
-    auto minHOf = [] (int i) { return i == 3 ? 140.0f : 70.0f; };
+    {
+        if (! modVisible[i] && i != idx) continue;
+        const float rw = i == 3 ? 190.0f : 110.0f;
+        const float rh = i == 3 ? 140.0f : 70.0f;
+        sumMinW += rw;
+        sumMinH += rh;
+    }
+    const float scaleW = (sumMinW > a.getWidth() && sumMinW > 0.0f) ? a.getWidth() / sumMinW : 1.0f;
+    const float scaleH = (sumMinH > a.getHeight() && sumMinH > 0.0f) ? a.getHeight() / sumMinH : 1.0f;
+    auto minWOf = [&] (int i)
+    {
+        const float raw = i == 3 ? 190.0f : 110.0f;
+        return juce::jmin (raw * scaleW, a.getWidth());
+    };
+    auto minHOf = [&] (int i)
+    {
+        const float raw = i == 3 ? 140.0f : 70.0f;
+        return juce::jmin (raw * scaleH, a.getHeight());
+    };
+    const float minW = minWOf (idx);
+    const float minH = minHOf (idx);
+
+    auto rects = resolvedModuleRects (idx);
+    const auto oldR = rects[size_t (idx)];
+    auto r = oldR;
 
     // 1) aplicar el arrastre segun la mascara de bordes agarrados
     //    (mascara: 1 izq, 2 der, 4 arr, 8 abajo; como las ventanas de Windows)
@@ -14650,6 +14766,15 @@ void SpectrumEditor::resizeModuleBy (int idx, int dwPx, int dhPx, int mask)
             if (j == idx || ! modVisible[j]) continue;
             const auto& o = rects[size_t (j)];
             if (! abutted (o, borde, oldCoord)) continue;
+            // v0.84 (auditoria): el espectrograma esta ANCLADO: si el que se
+            // arrastra es otro modulo, el divisor no lo empuja (el que se
+            // recorta es el protagonista, fase B). El espectrograma solo se
+            // mueve cuando lo arrastra el usuario a el mismo.
+            if (j == kSpectroMod && idx != kSpectroMod)
+            {
+                allowed = 0.0f;
+                continue;
+            }
             const float minS = borde <= 1 ? minWOf (j) : minHOf (j);
             float cand = nearEdgeOf (o, borde) + allowed;
             if (intrudes) // el vecino se achica: respetar su minimo
@@ -14673,10 +14798,16 @@ void SpectrumEditor::resizeModuleBy (int idx, int dwPx, int dhPx, int mask)
             auto& o = rects[size_t (j)];
             if (! abutted (o, borde, oldCoord)) continue;
             const float ne = nearEdgeOf (o, borde) + d;
-            if (borde == 0) o.setX (ne);
-            else if (borde == 1) o.setRight (ne);
-            else if (borde == 2) o.setY (ne);
-            else o.setBottom (ne);
+            // v0.84 (auditoria): ANTES solo se movia el borde cercano
+            // (setX/setY trasladan el rect entero): el vecino se desplazaba
+            // en vez de achicarse/agrandarse, salia del area o dejaba huecos
+            // y el resolver tenia que salir a apagar incendios. Ahora el
+            // borde LEJANO queda fijo y el vecino se achica o crece de verdad.
+            const float farE = farEdgeOf (o, borde);
+            if (borde == 0)      o.setBounds (ne, o.getY(), juce::jmax (1.0f, farE - ne), o.getHeight());
+            else if (borde == 1) o.setBounds (farE, o.getY(), juce::jmax (1.0f, ne - farE), o.getHeight());
+            else if (borde == 2) o.setBounds (o.getX(), ne, o.getWidth(), juce::jmax (1.0f, farE - ne));
+            else                 o.setBounds (o.getX(), farE, o.getWidth(), juce::jmax (1.0f, ne - farE));
         }
     };
     if (mask & 2) followEdge (0);
@@ -14695,25 +14826,42 @@ void SpectrumEditor::resizeModuleBy (int idx, int dwPx, int dhPx, int mask)
     repaint();
 }
 
-void SpectrumEditor::resolveModuleOverlaps (int protagonist)
+std::array<juce::Rectangle<float>, 5> SpectrumEditor::resolvedModuleRects (int protagonist)
 {
+    std::array<juce::Rectangle<float>, 5> rects;
+    for (int i = 0; i < 5; ++i)
+        rects[size_t (i)] = moduleRectPx (i);
+
     if (lastVizArea.isEmpty())
-        return;
+        return rects;
+
     const auto& a = lastVizArea;
     auto rawMinW = [] (int i) { return i == 3 ? 190.0f : 110.0f; };
     auto rawMinH = [] (int i) { return i == 3 ? 140.0f : 70.0f; };
-    auto minWOf = [&] (int i) { return juce::jmin (rawMinW (i), a.getWidth()); };
-    auto minHOf = [&] (int i) { return juce::jmin (rawMinH (i), a.getHeight()); };
+    // v0.84 (auditoria): minimos ESCALADOS al area. Con los minimos crudos,
+    // en ventanas chicas la suma de minimos superaba el area y el solape era
+    // geometricamente inevitable (el resolver se rendia en silencio).
+    // Escalando proporcionalmente, la suma de minimos siempre entra.
+    float sumMinW = 0.0f, sumMinH = 0.0f;
+    for (int i = 0; i < 5; ++i)
+        if (modVisible[i]) { sumMinW += rawMinW (i); sumMinH += rawMinH (i); }
+    const float scaleW = (sumMinW > a.getWidth() && sumMinW > 0.0f) ? a.getWidth() / sumMinW : 1.0f;
+    const float scaleH = (sumMinH > a.getHeight() && sumMinH > 0.0f) ? a.getHeight() / sumMinH : 1.0f;
+    auto minWOf = [&] (int i) { return juce::jmin (rawMinW (i) * scaleW, a.getWidth()); };
+    auto minHOf = [&] (int i) { return juce::jmin (rawMinH (i) * scaleH, a.getHeight()); };
 
-    std::array<juce::Rectangle<float>, 5> rects, orig;
     for (int i = 0; i < 5; ++i)
     {
-        orig[size_t (i)] = moduleRectPx (i);
-        auto r = orig[size_t (i)];
-        // Mismo clamp que la visualizacion en layoutModules (minimos +
-        // dentro del area): lo resuelto coincide con lo que se dibuja.
-        r.setWidth (juce::jmax (r.getWidth(), rawMinW (i)));
-        r.setHeight (juce::jmax (r.getHeight(), rawMinH (i)));
+        auto r = rects[size_t (i)];
+        // v0.84 (auditoria): rect corrupto (NaN/inf desde un estado viejo)
+        // -> esquina del area con tamano minimo: nunca un modulo invisible.
+        if (! std::isfinite (r.getX()) || ! std::isfinite (r.getY())
+            || ! std::isfinite (r.getWidth()) || ! std::isfinite (r.getHeight()))
+            r = { a.getX(), a.getY(), minWOf (i), minHOf (i) };
+        // Mismo clamp que la visualizacion en layoutModules (minimos
+        // escalados + dentro del area): lo resuelto coincide con lo dibujado.
+        r.setWidth (juce::jmin (a.getWidth(), juce::jmax (r.getWidth(), minWOf (i))));
+        r.setHeight (juce::jmin (a.getHeight(), juce::jmax (r.getHeight(), minHOf (i))));
         r.setX (juce::jlimit (a.getX(), juce::jmax (a.getX(), a.getRight() - r.getWidth()), r.getX()));
         r.setY (juce::jlimit (a.getY(), juce::jmax (a.getY(), a.getBottom() - r.getHeight()), r.getY()));
         rects[size_t (i)] = r;
@@ -14798,6 +14946,18 @@ void SpectrumEditor::resolveModuleOverlaps (int protagonist)
                         { first = p; second = q; }
                 }
 
+                // v0.84 (auditoria): espectrograma ANCLADO. Salvo que el
+                // protagonista sea el propio espectrograma (lo esta
+                // redimensionando el usuario), el espectrograma nunca es la
+                // victima: los demas modulos se reacomodan a su alrededor.
+                // (Queda como ultimo recurso en la segunda vuelta si el otro
+                // no entra en ningun lado sin moverlo.)
+                if (protagonist != kSpectroMod)
+                {
+                    if (p == kSpectroMod)      { first = q; second = p; }
+                    else if (q == kSpectroMod) { first = p; second = q; }
+                }
+
                 auto ladoNatural = [&] (int victim, int other, int axis)
                 {
                     const auto& v = rects[size_t (victim)];
@@ -14811,6 +14971,11 @@ void SpectrumEditor::resolveModuleOverlaps (int protagonist)
                 for (int vi = 0; vi < 2 && ! done; ++vi)
                 {
                     const int victim = victims[vi];
+                    // v0.84: anclaje estricto del espectrograma (ver arriba):
+                    // ni como segunda opcion se lo mueve en las pasadas; solo
+                    // cede en el fallback de apilado de areas imposibles.
+                    if (victim == kSpectroMod && protagonist != kSpectroMod)
+                        continue;
                     const int other = victim == p ? q : p;
                     const int axes[2] = { axisSmall, 1 - axisSmall };
                     for (int ai = 0; ai < 2 && ! done; ++ai)
@@ -14829,8 +14994,126 @@ void SpectrumEditor::resolveModuleOverlaps (int protagonist)
             break;
     }
 
+    // v0.84 (auditoria): GARANTIA final. Si despues de las pasadas quedara
+    // algun solape (area imposible), se apila todo en vertical respetando
+    // los minimos escalados: por construccion la suma de minimos entra en
+    // el area, asi que este fallback nunca deja solapes. Es el ultimo
+    // recurso visual (solo se ve en ventanas extremas); en uso normal el
+    // resolver de arriba ya separo todo sin tocar el acomodo 2D.
+    {
+        bool anyOverlap = false;
+        for (int p = 0; p < 5 && ! anyOverlap; ++p)
+        {
+            if (! modVisible[p]) continue;
+            for (int q = p + 1; q < 5; ++q)
+                if (modVisible[q] && overlaps (rects[size_t (p)], rects[size_t (q)]))
+                    { anyOverlap = true; break; }
+        }
+        if (anyOverlap)
+        {
+            // v0.84 (auditoria): ANCLAJE en el fallback. Si el espectrograma
+            // esta visible y no es el protagonista, queda FIJO y los demas
+            // se apilan en las franjas libres a su alrededor (arriba/abajo/
+            // izquierda/derecha), achicandose si hace falta: la garantia
+            // "sin solapes" se mantiene sin moverlo. Solo si el
+            // espectrograma llena toda el area (sin franjas) se usa la
+            // pila global de abajo, que si lo mueve.
+            bool pinned = false;
+            if (modVisible[kSpectroMod] && protagonist != kSpectroMod)
+            {
+                const auto sp = rects[size_t (kSpectroMod)];
+                const std::array<juce::Rectangle<float>, 4> strips = { {
+                    { a.getX(), a.getY(), a.getWidth(), juce::jmax (0.0f, sp.getY() - a.getY()) },
+                    { a.getX(), sp.getBottom(), a.getWidth(), juce::jmax (0.0f, a.getBottom() - sp.getBottom()) },
+                    { a.getX(), sp.getY(), juce::jmax (0.0f, sp.getX() - a.getX()), sp.getHeight() },
+                    { sp.getRight(), sp.getY(), juce::jmax (0.0f, a.getRight() - sp.getRight()), sp.getHeight() }
+                } };
+                int bestStrip = 0;
+                float bestArea = -1.0f;
+                for (int si = 0; si < 4; ++si)
+                {
+                    const float ar = strips[size_t (si)].getWidth() * strips[size_t (si)].getHeight();
+                    if (ar > bestArea) { bestArea = ar; bestStrip = si; }
+                }
+                if (bestArea > 0.0f)
+                {
+                    int stripOf[5] = { -1, -1, -1, -1, -1 };
+                    int stripCount[4] = { 0, 0, 0, 0 };
+                    int stripPlaced[4] = { 0, 0, 0, 0 };
+                    float stripDesH[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+                    for (int i = 0; i < 5; ++i)
+                    {
+                        if (i == kSpectroMod || ! modVisible[i]) continue;
+                        const auto c = rects[size_t (i)].getCentre();
+                        int si = bestStrip;
+                        if (c.getY() < sp.getY()) si = 0;
+                        else if (c.getY() > sp.getBottom()) si = 1;
+                        else if (c.getX() < sp.getX()) si = 2;
+                        else if (c.getX() > sp.getRight()) si = 3;
+                        if (strips[size_t (si)].getWidth() <= 0.0f || strips[size_t (si)].getHeight() <= 0.0f)
+                            si = bestStrip;
+                        stripOf[i] = si;
+                        ++stripCount[si];
+                        stripDesH[si] += rects[size_t (i)].getHeight();
+                    }
+                    float placedY[4] = { strips[0].getY(), strips[1].getY(), strips[2].getY(), strips[3].getY() };
+                    for (int i = 0; i < 5; ++i)
+                    {
+                        const int si = stripOf[i];
+                        if (si < 0) continue;
+                        const auto& st = strips[size_t (si)];
+                        float hh = 0.0f;
+                        if (stripPlaced[si] + 1 >= stripCount[si])
+                            hh = juce::jmax (0.0f, st.getBottom() - placedY[si]);
+                        else if (stripDesH[si] > 0.0f)
+                            hh = rects[size_t (i)].getHeight() / stripDesH[si] * st.getHeight();
+                        else
+                            hh = st.getHeight() / float (juce::jmax (1, stripCount[si]));
+                        rects[size_t (i)] = { st.getX(), placedY[si], st.getWidth(), hh };
+                        placedY[si] += hh;
+                        ++stripPlaced[si];
+                    }
+                    pinned = true;
+                }
+            }
+
+            if (! pinned)
+            {
+float sumBase = 0.0f, sumExtra = 0.0f;
+            for (int i = 0; i < 5; ++i)
+                if (modVisible[i])
+                {
+                    sumBase += minHOf (i);
+                    sumExtra += juce::jmax (0.0f, rects[size_t (i)].getHeight() - minHOf (i));
+                }
+            const float frac = sumExtra > 0.0f ? juce::jmax (0.0f, a.getHeight() - sumBase) / sumExtra : 0.0f;
+            float yy = a.getY();
+            int lastVis = -1;
+            for (int i = 0; i < 5; ++i)
+                if (modVisible[i]) lastVis = i;
+            for (int i = 0; i < 5; ++i)
+            {
+                if (! modVisible[i]) continue;
+                float hh = minHOf (i) + juce::jmax (0.0f, rects[size_t (i)].getHeight() - minHOf (i)) * frac;
+                if (i == lastVis)
+                    hh = juce::jmax (minHOf (i), a.getBottom() - yy);
+                rects[size_t (i)] = { a.getX(), yy, a.getWidth(), hh };
+                yy += hh;
+            }
+        }
+            }
+        }
+
+    return rects;
+}
+
+void SpectrumEditor::resolveModuleOverlaps (int protagonist)
+{
+    if (lastVizArea.isEmpty())
+        return;
+    const auto rects = resolvedModuleRects (protagonist);
     for (int i = 0; i < 5; ++i)
-        if (modVisible[i] && rects[size_t (i)] != orig[size_t (i)])
+        if (modVisible[i] && rects[size_t (i)] != moduleRectPx (i))
             setModuleRectNorm (i, rects[size_t (i)]);
 }
 
@@ -15004,7 +15287,12 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
 
         juce::Rectangle<float> spectrumGraph;
 
-        resolveModuleOverlaps (-1); // v0.84: layout viejo solapado -> encaja solo
+        // v0.84 (auditoria): la resolucion es SOLO PARA MOSTRAR. Antes se
+        // persistia en cada resized(): achicar la ventana reacomodaba (y
+        // guardaba) los rects, y al volver a agrandar el layout se habia
+        // perdido. Los rects guardados solo cambian con acciones del
+        // usuario (resize de modulo, plantillas, toggles via resolver).
+        const auto dispRects = resolvedModuleRects (-1);
 
         for (int i = 0; i < 5; ++i)
         {
@@ -15013,11 +15301,11 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
             if (! modVisible[i])
                 continue;
 
-            auto r = moduleRectPx (i);
-            const float minW = i == 3 ? 190.0f : 110.0f;
-            const float minH = i == 3 ? 140.0f : 70.0f;
-            r.setWidth (juce::jmax (r.getWidth(), minW));
-            r.setHeight (juce::jmax (r.getHeight(), minH));
+            // v0.84 (auditoria): se confia en dispRects tal cual (ya viene
+            // clampeado/resuelto; el fallback anclado puede achicar un
+            // modulo bajo su minimo para no mover el espectrograma).
+            // Re-expandir aca reintroduceria solapes.
+            auto r = dispRects[size_t (i)];
             r.setX (juce::jlimit (area.getX(), juce::jmax (area.getX(), area.getRight() - r.getWidth()), r.getX()));
             r.setY (juce::jlimit (area.getY(), juce::jmax (area.getY(), area.getBottom() - r.getHeight()), r.getY()));
 

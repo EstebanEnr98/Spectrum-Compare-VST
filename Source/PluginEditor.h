@@ -1114,6 +1114,20 @@ public:
     }
 };
 
+// v0.84 (auditoria): estado por-binario del camino FFT legacy. Antes eran
+// globales `inline static` compartidos por TODAS las instancias del plugin:
+// dos editores abiertos se pisaban las curvas. Ahora cada editor tiene el suyo.
+struct LegacyBinState
+{
+    std::array<float, SpectrumProcessor::bins> binSmoothed {}, binPeak {}, binAveraged {},
+        binPower {}, binHeld {}, refBinSmoothed {}, refBinPeak {}, refBinAveraged {},
+        refBinPower {}, refBinHeld {};
+    std::array<double, SpectrumProcessor::bins> binHeldUntil {}, refBinHeldUntil {},
+        binInfPower {}, refBinInfPower {};
+    int infFrames = 0;
+    bool initialized = false;
+};
+
 class SpectrumEditor : public juce::AudioProcessorEditor,
                        private juce::Timer,
                        public juce::FileDragAndDropTarget
@@ -1579,8 +1593,11 @@ public:
     juce::TextButton meterResetBtn{ "Reset LUFS" }, meterHistBtn{ "Hist. LUFS" };
     juce::TextButton phaseModeBtn{ "Modo" }, phaseResetBtn{ "Reset fase" };
     juce::TextButton spectroFftBtn{ "FFT" }, spectroWinBtn{ "Ventana" }, spectroChanBtn{ "Canal" };
+    juce::TextButton spectroHoldBtn{ "Congelar" }, spectroOverlapBtn{ "Solape: 4x" }; // v0.84: hold + overlap a mano
+    juce::Label phaseCorrLabel, meterDeltaLabel; // v0.84: lecturas numericas en las sub-barras
     juce::Rectangle<float> spectrumBarRect; // rect del sub-menu del Espectro (set por layoutModules)
-    int subPhaseModeIdx = -1, subSpectroFftIdx = -1, subSpectroWinIdx = -1, subSpectroChanIdx = -1;
+    int subPhaseModeIdx = -1, subSpectroFftIdx = -1, subSpectroWinIdx = -1, subSpectroChanIdx = -1, subSpectroOverlapIdx = -1; // v0.84
+    int lastCorrKey = 999999, lastCorrMinKey = 999999, lastMeterDeltaKey = 999999; // v0.84: caches de labels
     std::array<ModuleSplitter, 4> modSplitters;
     // v0.84: layout libre 2D: rects normalizados al area de visualizacion,
     // resize por esquinas/bordes invisibles (sin lock).
@@ -1597,6 +1614,8 @@ public:
     void setModuleRectNorm (int idx, juce::Rectangle<float> px);
     void resizeModuleBy (int idx, int dwPx, int dhPx, int mask);
     void resolveModuleOverlaps (int protagonist); // v0.84: encaje sin solapes (-1 = al cargar)
+    std::array<juce::Rectangle<float>, 5> resolvedModuleRects (int protagonist); // v0.84: igual pero SIN persistir (display)
+    static constexpr int kSpectroMod = 4; // v0.84: espectrograma ANCLADO (el sistema nunca lo mueve)
     void setHoveredModule (int idx, bool entered); // v0.84: contorno del modulo al acercar el mouse
     void resetModuleLayout();
     void defaultModuleRects();
@@ -1634,6 +1653,7 @@ public:
     juce::dsp::FFT fft { SpectrumProcessor::order };
     juce::dsp::WindowingFunction<float> window { SpectrumProcessor::size, juce::dsp::WindowingFunction<float>::hann };
     std::array<float, SpectrumProcessor::bins> power{}, peakTrace{}, held{};
+    LegacyBinState binState; // v0.84: estado FFT legacy por instancia (antes globales)
     std::array<float, 512> bandPower{}, bandPeak{}, bandHeld{},
                            referenceBandPower{}, referenceBandPeak{}, referenceBandSmoothed{};
     std::array<float, 512> bandSmoothed{}, bandAveraged{};

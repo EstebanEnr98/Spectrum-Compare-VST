@@ -2868,12 +2868,17 @@ void ReferencePanel::resized()
     mixLabel.setBounds (take (30));
     mixSlider.setBounds (take (112));
 
-    auto zoomGroup = mixer.removeFromRight (juce::jmin (214, juce::jmax (150, mixer.getWidth())));
-    zoomOutButton.setBounds (zoomGroup.removeFromLeft (28).reduced (2, 6));
-    zoomInButton.setBounds (zoomGroup.removeFromLeft (28).reduced (2, 6));
-    fitButton.setBounds (zoomGroup.removeFromLeft (64).reduced (3, 6));
-    followButton.setBounds (zoomGroup.removeFromLeft (64).reduced (3, 6));
-    waveViewButton.setBounds (zoomGroup.removeFromLeft (104).reduced (3, 6));
+    // v0.84 (auditoria): el grupo media max 214 px pero los botones suman
+    // 288: waveViewButton ("Onda: Ref") quedaba recortado a ~30 px siempre.
+    // Ancho real 296 con reduccion proporcional solo si el panel es angosto.
+    auto zoomGroup = mixer.removeFromRight (juce::jmin (296, juce::jmax (16, mixer.getWidth())));
+    const float zs = float (zoomGroup.getWidth()) / 296.0f;
+    auto takeZ = [&zoomGroup, zs] (int w) { return zoomGroup.removeFromLeft (juce::jmax (16, int (float (w) * zs))).reduced (2, 6); };
+    zoomOutButton.setBounds (takeZ (28));
+    zoomInButton.setBounds (takeZ (28));
+    fitButton.setBounds (takeZ (64));
+    followButton.setBounds (takeZ (64));
+    waveViewButton.setBounds (takeZ (104));
 
     auto bottom = r.removeFromBottom (82);
     auto row1 = bottom.removeFromTop (41);

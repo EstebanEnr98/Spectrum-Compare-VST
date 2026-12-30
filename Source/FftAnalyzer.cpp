@@ -167,7 +167,7 @@ void FftAnalyzer::process (const float* left, const float* right, int numSamples
                                        : 0.5f * (l + r);
 
         hist[(size_t) writePos] = mono;
-        writePos = (writePos + 1) % fftSize;
+        if (++writePos >= fftSize) writePos = 0; // v0.84: misma secuencia que (writePos+1)%fftSize, sin modulo por muestra
 
         if (++sinceHop >= hop)
         {
@@ -179,8 +179,13 @@ void FftAnalyzer::process (const float* left, const float* right, int numSamples
 
 void FftAnalyzer::runFrame()
 {
-    for (int i = 0; i < fftSize; ++i)
-        frame[(size_t) i] = hist[(size_t) ((writePos + i) % fftSize)];
+    // v0.84: dos segmentos lineales en vez de modulo por elemento (mismos valores).
+    {
+        const int first = juce::jmin (fftSize, fftSize - writePos);
+        std::copy (hist.begin() + writePos, hist.begin() + writePos + first, frame.begin());
+        if (first < fftSize)
+            std::copy (hist.begin(), hist.begin() + (fftSize - first), frame.begin() + first);
+    }
 
     window->multiplyWithWindowingTable (frame.data(), (size_t) fftSize);
 

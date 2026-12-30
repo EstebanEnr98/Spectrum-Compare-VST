@@ -266,6 +266,45 @@ public:
         };
         auto fmtLUFS = [] (float v) { return v <= -70.0f ? juce::String ("--") : juce::String (v, 1); };
 
+        // v0.84 (auditoria): tier compacto. Con <300 px de ancho o <180 de
+        // alto las 6 cajas de medicion se cortaban fuera del panel; en su
+        // lugar: barras L/R + LUFS integrado grande + target. Solo dibujo.
+        if (getWidth() < 300 || getHeight() < 180)
+        {
+            auto body = getLocalBounds().withTrimmedTop (hideTitle ? 8 : 30).reduced (10, 6);
+            const float topT = (float) body.getY() + 4.0f;
+            const float botT = (float) body.getBottom() - 18.0f;
+            auto yOfT = [topT, botT] (float db) { return topT + (botT - topT) * juce::jlimit (0.0f, 1.0f, -db / 50.0f); };
+            const float bx0 = (float) body.getX() + 2.0f;
+            const float pkv[2] = { pkL, pkR };
+            for (int k = 0; k < 2; ++k)
+            {
+                const float bx = bx0 + float (k) * 26.0f;
+                g.setColour (gridSoft());
+                g.fillRect (bx, topT, 20.0f, juce::jmax (0.0f, botT - topT));
+                g.setColour (pkv[k] > 0.0f ? juce::Colour (0xffd23a3a) : juce::Colour (0xff299cd3));
+                g.fillRect (bx, yOfT (pkv[k]), 20.0f, juce::jmax (0.0f, botT - yOfT (pkv[k])));
+                g.setColour (VizUi::dim());
+                g.setFont (9.0f);
+                g.drawText (k == 0 ? "L" : "R", juce::Rectangle<float> (bx, botT + 2.0f, 20.0f, 12.0f), juce::Justification::centred, false);
+            }
+            const float tx = bx0 + 60.0f;
+            const float tw = juce::jmax (0.0f, (float) body.getRight() - tx);
+            g.setColour (VizUi::dim());
+            g.setFont (9.5f);
+            g.drawText ("LUFS INTEGRADO", juce::Rectangle<float> (tx, topT, tw, 12.0f), juce::Justification::centredLeft, false);
+            g.setColour (VizUi::accent());
+            g.setFont (juce::jlimit (14.0f, 24.0f, (botT - topT) * 0.30f));
+            g.drawText (fmtLUFS (lufsI), juce::Rectangle<float> (tx, topT + 12.0f, tw, juce::jmax (14.0f, (botT - topT) * 0.40f)),
+                        juce::Justification::centredLeft, false);
+            g.setColour (VizUi::dim());
+            g.setFont (10.0f);
+            g.drawText ("target " + juce::String (target, 1) + " LUFS · TP " + VizUi::fmt (tpDb) + " dBTP",
+                        juce::Rectangle<float> (tx, botT - 14.0f, tw, 13.0f), juce::Justification::centredLeft, false);
+            return;
+        }
+
+
         const auto area = getLocalBounds().withTrimmedTop (30).reduced (14, 8);
         const float bottomTextH = 34.0f;
         auto body = area.withTrimmedBottom (bottomTextH);
@@ -427,7 +466,11 @@ public:
         paintTitle (g);
 
         auto area = getLocalBounds().withTrimmedTop (30).reduced (14, 8);
-        const int bottomH = 94; // v0.78: + linea del Mono & Phase Checker
+        // v0.84 (auditoria): con modulos bajos el bloque inferior fijo de
+        // 94 px dejaba el area negativa y todo se dibujaba cortado/encima.
+        // Tiers: alto -> completo (corr+balance+checker); medio -> corr +
+        // balance sin rotulos; bajo -> solo barra de correlacion.
+        const int bottomH = getHeight() < 170 ? 30 : (getHeight() < 250 || getWidth() < 260) ? 62 : 94; // v0.78: + linea del Mono & Phase Checker
         auto plotArea = area.withTrimmedBottom (bottomH);
         const int side = juce::jmax (10, juce::jmin (plotArea.getWidth(), plotArea.getHeight()) - 10);
         const auto sq = plotArea.withSizeKeepingCentre (side, side).toFloat();
@@ -475,20 +518,27 @@ public:
         g.drawText ("+1", juce::Rectangle<float> (bx + bw - 30.0f, y1 + 14.0f, 30.0f, 12.0f), juce::Justification::right, false);
 
         // Barra de balance (L .. R) a partir de los picos L/R.
+        const float y2 = y1 + 34.0f; // v0.84: fuera del bloque tier (lo usa el checker)
+        if (bottomH >= 62)
+        {
         const float pl = std::pow (10.0f, proc.vizPeakL.load() / 20.0f);
         const float pr = std::pow (10.0f, proc.vizPeakR.load() / 20.0f);
         const float bal = (pl + pr > 1e-6f) ? juce::jlimit (-1.0f, 1.0f, (pr - pl) / (pr + pl)) : 0.0f;
-        const float y2 = y1 + 34.0f;
         g.setColour (gridSoft());
         g.fillRect (bx, y2, bw, 8.0f);
         g.setColour (VizUi::blue());
         g.fillRect (bx + bw * (bal + 1.0f) * 0.5f - 2.0f, y2 - 3.0f, 4.0f, 14.0f);
         g.setColour (VizUi::dim());
-        g.drawText ("L", juce::Rectangle<float> (bx, y2 + 14.0f, 30.0f, 12.0f), juce::Justification::left, false);
-        g.drawText ("C", juce::Rectangle<float> (bx + bw * 0.5f - 15.0f, y2 + 14.0f, 30.0f, 12.0f), juce::Justification::centred, false);
-        g.drawText ("R", juce::Rectangle<float> (bx + bw - 30.0f, y2 + 14.0f, 30.0f, 12.0f), juce::Justification::right, false);
+        if (bottomH >= 94) // v0.84: en tiers bajos los rotulos L/C/R se cortaban
+        {
+            g.drawText ("L", juce::Rectangle<float> (bx, y2 + 14.0f, 30.0f, 12.0f), juce::Justification::left, false);
+            g.drawText ("C", juce::Rectangle<float> (bx + bw * 0.5f - 15.0f, y2 + 14.0f, 30.0f, 12.0f), juce::Justification::centred, false);
+            g.drawText ("R", juce::Rectangle<float> (bx + bw - 30.0f, y2 + 14.0f, 30.0f, 12.0f), juce::Justification::right, false);
+        }
+        } // v0.84: fin bloque balance (tier medio/alto)
 
         // v0.78: Mono & Phase Checker (estadisticas desde el ultimo reset).
+        if (bottomH >= 94)
         {
             const float corrMin = proc.chkCorrMin.load (std::memory_order_relaxed);
             const double below0 = proc.chkBelowZeroSec.load (std::memory_order_relaxed);
@@ -1676,35 +1726,33 @@ public:
                 g.setColour (gridCol());
                 g.drawVerticalLine ((int) x, y0, y0 + h);
                 g.setColour (VizUi::text());
-                g.drawText (juce::String (s), juce::Rectangle<float> (x - 20.0f, y0 + h + 4.0f, 40.0f, 14.0f),
+                g.drawText (juce::String (s), juce::Rectangle<float> (x - 20.0f, y0 + h + 3.0f, 40.0f, 13.0f),
                             juce::Justification::centred, false);
             }
         }
         g.setColour (gridCol());
         g.drawRect (x0, y0, w, h, 1.0f);
+        // v0.84 (auditoria): los numeros de tiempo y el rotulo "Seconds"
+        // compartian la misma fila y se pisaban en el centro. Ahora los
+        // numeros van arriba y el rotulo centrado debajo (trimBottom 36).
+        // Tambien se quito el overlay DEBUG permanente (los contadores
+        // quedan en el procesador: specOverflow/specIn/specDone).
         g.setColour (VizUi::dim());
-        g.drawText ("Seconds", juce::Rectangle<float> (x0, y0 + h + 4.0f, w, 14.0f), juce::Justification::centred, false);
-
-        // DEBUG: contadores del espectrograma (bloques descartados por lock).
-        {
-            const unsigned ov = proc.specOverflow.load (std::memory_order_relaxed);
-            const unsigned long long in = proc.specIn.load (std::memory_order_relaxed);
-            const unsigned long long done = proc.specDone.load (std::memory_order_relaxed);
-            g.setColour (ov == 0 ? juce::Colours::yellow : juce::Colours::red);
-            g.drawText (juce::String::formatted ("DEBUG perdidas %u (%s) | entrada %llu | procesadas %llu | duracion %.1f s",
-                                                 ov, ov == 0 ? "OK" : "HAY PERDIDAS", in, done, durationSec),
-                        juce::Rectangle<float> (x0 + 6.0f, y0 + 4.0f, w - 12.0f, 14.0f),
-                        juce::Justification::left, false);
-        }
+        g.setFont (11.0f);
+        g.drawText ("Seconds", juce::Rectangle<float> (x0, y0 + h + 19.0f, w, 13.0f), juce::Justification::centred, false);
     }
 
 private:
     juce::Image img;
     double durationSec = 0.0;
+    // v0.84: buffers reutilizados del rebuild (sin allocs por frame)
+    std::vector<float> snap;
+    std::vector<int> snapLens, rowLo, rowHi;
+    std::vector<float> rowFr, acc;
 
     juce::Rectangle<int> plotRect() const
     {
-        return getLocalBounds().withTrimmedTop (30).withTrimmedLeft (56).withTrimmedRight (14).withTrimmedBottom (26);
+        return getLocalBounds().withTrimmedTop (30).withTrimmedLeft (56).withTrimmedRight (14).withTrimmedBottom (36);
     }
 
     // Azul (silencio) -> cian -> verde -> amarillo -> rojo (mapa "jet").
@@ -1725,13 +1773,41 @@ private:
         if (! img.isValid() || img.getWidth() != w || img.getHeight() != h)
             img = juce::Image (juce::Image::ARGB, w, h, true);
 
-        // Lock del espectrograma: el hilo de consumo escribe bajo el mismo lock.
-        std::lock_guard<std::mutex> lock (proc.getSpectrogramLock());
-        auto& sp = proc.getSpectrogram();
-
-        const int cols = sp.getNumColumns(), bins = sp.getNumBins();
-        const double sr = sp.getSampleRate(), fft = (double) sp.getFftSize();
-        durationSec = cols * sp.getHopSeconds();
+        // v0.84 (auditoria): antes TODO el rebuild (w*h*columnas) corria con
+        // el lock del espectrograma tomado -> el hilo de drenaje no podia
+        // consumir la FIFO, esta se llenaba y el audio descartaba muestras
+        // del espectrograma. Ahora el lock solo cubre la COPIA de columnas
+        // a un snapshot plano; el armado de la imagen corre sin lock.
+        // Mismos datos y mismo mapeo: valores identicos.
+        int cols = 0, bins = 0;
+        double sr = 0.0, fft = 0.0;
+        {
+            std::lock_guard<std::mutex> lock (proc.getSpectrogramLock());
+            auto& sp = proc.getSpectrogram();
+            cols = sp.getNumColumns();
+            bins = sp.getNumBins();
+            sr = sp.getSampleRate();
+            fft = (double) sp.getFftSize();
+            durationSec = cols * sp.getHopSeconds();
+            snapLens.assign ((size_t) juce::jmax (0, cols), 0);
+            if (cols > 0 && bins > 0)
+            {
+                snap.assign ((size_t) cols * (size_t) bins, -200.0f);
+                for (int c = 0; c < cols; ++c)
+                {
+                    const auto& col = sp.getColumn (c);
+                    const int len = juce::jmin (bins, (int) col.size());
+                    snapLens[(size_t) c] = len;
+                    if (len > 0)
+                        std::copy (col.begin(), col.begin() + len,
+                                   snap.begin() + (size_t) c * (size_t) bins);
+                }
+            }
+            else
+            {
+                snap.clear();
+            }
+        }
 
         juce::Image::BitmapData bd (img, juce::Image::BitmapData::writeOnly);
         if (cols <= 0 || bins <= 0 || sr <= 0.0)
@@ -1745,8 +1821,12 @@ private:
         // Eje Y (log, 20 Hz - 20 kHz): cada fila interpola linealmente entre los
         // dos bins que la rodean, en vez de tomar uno solo (en graves varias
         // filas caian en el mismo bin y se veian bloques).
-        std::vector<int>   rowLo ((size_t) h), rowHi ((size_t) h);
-        std::vector<float> rowFr ((size_t) h);
+        if ((int) rowLo.size() != h)
+        {
+            rowLo.assign ((size_t) h, 0);
+            rowHi.assign ((size_t) h, 0);
+            rowFr.assign ((size_t) h, 0.0f);
+        }
         for (int y = 0; y < h; ++y)
         {
             const double f = 20.0 * std::pow (1000.0, 1.0 - (y + 0.5) / (double) h);
@@ -1760,7 +1840,8 @@ private:
         // Eje X (tiempo): cada pixel cubre el rango de columnas que le toca.
         // Se toma el MAXIMO en dB de todas ellas, asi ninguna columna queda
         // fuera del dibujo (antes se tomaba una de cada varias y se perdian).
-        std::vector<float> acc ((size_t) h);
+        if ((int) acc.size() != h)
+            acc.assign ((size_t) h, -200.0f);
         for (int x = 0; x < w; ++x)
         {
             const int c0 = (int) ((long long) x * cols / w);
@@ -1768,8 +1849,8 @@ private:
             std::fill (acc.begin(), acc.end(), -200.0f);
             for (int c = c0; c < c1; ++c)
             {
-                const auto& col = sp.getColumn (c);
-                if ((int) col.size() < bins) continue;
+                if (snapLens[(size_t) c] < bins) continue; // misma guarda que antes (columna incompleta)
+                const float* col = snap.data() + (size_t) c * (size_t) bins;
                 for (int y = 0; y < h; ++y)
                 {
                     const size_t y0 = (size_t) y;

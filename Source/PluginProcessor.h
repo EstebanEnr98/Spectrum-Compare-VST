@@ -571,11 +571,15 @@ public:
     std::atomic<bool>     specClearPending { false };
     Spectrogram::Config   specCfg {};                 // solo hilo de UI
     bool                  specHaveCfg = false;        // solo hilo de UI
+    int                   specHoldChoice = -1;        // solo hilo spec (v0.84: hold temporizado)
+    juce::int64           specHoldUntilMs = 0;        // solo hilo spec
+    float detPCache = -1.0f, peakRelCache = -1.0f, valueRelCache = -1.0f; // solo audio (v0.84)
     void pushSpectrogramInput (const float* l, const float* r, int n);
     // v0.43: DR14 (bloques de 3 s por canal; RMS del 20 % mas fuerte; pico = 2do pico).
     // Solo lo toca el hilo de audio.
     std::atomic<float> vizDrDb { -100.0f };
     std::vector<float> drPowL, drPowR, drPkL, drPkR;
+    std::vector<float> drScratchPow, drScratchPk; // v0.84: scratch DR14 (solo audio, sin alloc)
     double drAccL = 0.0, drAccR = 0.0;
     float drPkAccL = 0.0f, drPkAccR = 0.0f;
     int drBlockN = 0;
