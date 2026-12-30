@@ -1953,6 +1953,7 @@ public:
     juce::String builtinPresetSignature { "<uninitialized>" };
     std::vector<SongPreset> songPresets;
     bool graphView = true, settingsOpen = false;
+    bool soloInPlace = false; // v0.84: segmento S de la tira CANAL (Solo in-place monitor)
 
     // Settings Panel (from MeteringClone)
     MeteringSettingsPanel settingsPanel;

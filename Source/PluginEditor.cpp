@@ -911,21 +911,33 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         // el modo de monitor lo fija channel.onChange en ambos casos
         this->channel.setSelectedId (channel.getSelectedId() == 1 ? 4 : 1, juce::sendNotificationSync);
     };
+    // v0.84: S NO es un canal: es el modificador "Solo in-place monitor" de
+    // la referencia. Con S activo, L/R se escuchan solo en su auricular;
+    // con Mono o Sides no afecta en nada (el modo lo resuelve channel.onChange).
+    soloInPlace = bool (processor.getUiSetting ("canalSoloInPlace", false));
     sideQuickButton.setClickingTogglesState (true);
-    sideQuickButton.setToggleState (channel.getSelectedId() == 6, juce::dontSendNotification);
-    sideQuickButton.setTooltip (scUtf8 ("Canal Side mono (L-R)/2 de mezcla y referencia, estilo Metric AB: se ve y se escucha plegado a mono (correlacion +1). Volver a tocarlo vuelve a Stereo"));
+    sideQuickButton.setToggleState (soloInPlace, juce::dontSendNotification);
+    sideQuickButton.setTooltip (scUtf8 ("S - Solo in-place monitor: con S activo, al elegir L o R solo se escucha ese canal en su auricular. Con Mono o Sides no afecta. No es Stereo ni Side."));
     sideQuickButton.onClick = [this]
     {
-        // v0.84 fix: tocar Side ya seleccionado = deseleccion -> Stereo (id 4)
-        this->channel.setSelectedId (channel.getSelectedId() == 6 ? 4 : 6, juce::sendNotificationSync);
+        soloInPlace = sideQuickButton.getToggleState();
+        processor.setUiSetting ("canalSoloInPlace", soloInPlace);
+        const int chanSelId = channel.getSelectedId();
+        if (chanSelId == 2)      processor.setMonitorMode (soloInPlace ? 4 : 0);
+        else if (chanSelId == 3) processor.setMonitorMode (soloInPlace ? 5 : 0);
+        status.setText (soloInPlace ? scUtf8 ("Solo in-place activado: L/R se escuchan solo en su auricular")
+                                    : scUtf8 ("Solo in-place desactivado"),
+                        juce::dontSendNotification);
+        repaint();
     };
-    stereoQuickButton.setClickingTogglesState (true); // v0.82: vuelta a Stereo (potencia L/R, id 4)
-    stereoQuickButton.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
-    stereoQuickButton.setTooltip (scUtf8 ("Sides: Stereo (L+R), vista y audio en mezcla normal sin modificar"));
+    stereoQuickButton.setClickingTogglesState (true); // v0.84: Sides = solo Side mono (id 6), como estaba marcado antes
+    stereoQuickButton.setToggleState (channel.getSelectedId() == 6, juce::dontSendNotification);
+    stereoQuickButton.setTooltip (scUtf8 ("Sides: se escucha solo el Side (L-R)/2 plegado a mono, estilo Metric AB (correlacion +1). Volver a tocarlo vuelve a Stereo"));
     stereoQuickButton.onClick = [this]
     {
-        this->channel.setSelectedId (4, juce::sendNotificationSync);
-        processor.setMonitorMode (0); // v0.84: Stereo = mezcla normal sin modificar
+        // Tocar Sides ya seleccionado = deseleccion -> Stereo (id 4);
+        // el modo de monitor (Side mono) lo fija channel.onChange.
+        this->channel.setSelectedId (channel.getSelectedId() == 6 ? 4 : 6, juce::sendNotificationSync);
     };
 
     // v0.84: fondo continuo de la tira CANAL (detras de los 7 segmentos)
@@ -936,7 +948,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // v0.84: segmentos L/R de la fila CANAL (mismo patron toggle -> Stereo id 4)
     leftQuickButton.setClickingTogglesState (true);
     leftQuickButton.setToggleState (channel.getSelectedId() == 2, juce::dontSendNotification);
-    leftQuickButton.setTooltip (scUtf8 ("Canal izquierdo: se analiza solo L; el audio no se modifica. Volver a tocarlo vuelve a Stereo"));
+    leftQuickButton.setTooltip (scUtf8 ("Canal izquierdo: se analiza solo L. Con S (Solo in-place) activo se escucha solo en el auricular izquierdo; sin S el audio no se modifica. Volver a tocarlo vuelve a Stereo"));
     leftQuickButton.onClick = [this]
     {
         this->channel.setSelectedId (channel.getSelectedId() == 2 ? 4 : 2, juce::sendNotificationSync);
@@ -944,7 +956,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
 
     rightQuickButton.setClickingTogglesState (true);
     rightQuickButton.setToggleState (channel.getSelectedId() == 3, juce::dontSendNotification);
-    rightQuickButton.setTooltip (scUtf8 ("Canal derecho: se analiza solo R; el audio no se modifica. Volver a tocarlo vuelve a Stereo"));
+    rightQuickButton.setTooltip (scUtf8 ("Canal derecho: se analiza solo R. Con S (Solo in-place) activo se escucha solo en el auricular derecho; sin S el audio no se modifica. Volver a tocarlo vuelve a Stereo"));
     rightQuickButton.onClick = [this]
     {
         this->channel.setSelectedId (channel.getSelectedId() == 3 ? 4 : 3, juce::sendNotificationSync);
@@ -955,10 +967,12 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // referencia activa al A; derecho = todas las referencias al A), con el
     // mismo menu Match del panel de referencia al clic derecho.
     channelMonoIconBtn.setTooltip (scUtf8 ("Match: iguala el loudness de la referencia activa a la mezcla A. Con volumenes similares se compara mejor la referencia contra la mezcla del DAW. Clic derecho (Control+clic): menu Match para elegir otro modo."));
+    channelMonoIconBtn.setClickingTogglesState (false); // accion Match: el encendido lo marca el timer tras aplicar
     channelMonoIconBtn.onClick = [this] { applyLoudnessMatch (false); };
     channelMonoIconBtn.onRightClick = [this] { showLoudnessMatchMenu (channelMonoIconBtn); };
 
     channelStereoIconBtn.setTooltip (scUtf8 ("Match: iguala el loudness de TODAS las referencias a la mezcla A, con compensacion aproximada para las demas referencias. Con volumenes similares se compara mejor contra la mezcla del DAW. Clic derecho (Control+clic): menu Match para elegir otro modo."));
+    channelStereoIconBtn.setClickingTogglesState (false);
     channelStereoIconBtn.onClick = [this] { applyLoudnessMatch (true); };
     channelStereoIconBtn.onRightClick = [this] { showLoudnessMatchMenu (channelStereoIconBtn); };
 
@@ -1184,6 +1198,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         int monMode = 0;
         if (chanSelId == 1) monMode = 1;
         else if (chanSelId == 6) monMode = 3;
+        else if (chanSelId == 2 && soloInPlace) monMode = 4; // S + L: solo auricular izquierdo
+        else if (chanSelId == 3 && soloInPlace) monMode = 5; // S + R: solo auricular derecho
         processor.setMonitorMode (monMode);
         history.fill (0);
         historyRight.fill (0);
@@ -1197,6 +1213,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         juce::String chanStatus;
         if (chanSelId == 1)       chanStatus = scUtf8 ("Canal Mid: se ve y se escucha en mono");
         else if (chanSelId == 6)  chanStatus = scUtf8 ("Canal Side mono (estilo Metric AB): se ve y se escucha (L-R)/2 plegado a mono");
+        else if (chanSelId == 2 && soloInPlace) chanStatus = scUtf8 ("Solo in-place L: solo se escucha el canal izquierdo, en su auricular");
+        else if (chanSelId == 3 && soloInPlace) chanStatus = scUtf8 ("Solo in-place R: solo se escucha el canal derecho, en su auricular");
         else                      chanStatus = scUtf8 ("Canal de análisis cambiado; el audio no se modifica");
         status.setText (chanStatus, juce::dontSendNotification);
     };
@@ -10156,21 +10174,43 @@ void SpectrumEditor::timerCallback()
     }
     if (midQuickButton.getToggleState() != (channel.getSelectedId() == 1))
         midQuickButton.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
-    if (sideQuickButton.getToggleState() != (channel.getSelectedId() == 6))
-        sideQuickButton.setToggleState (channel.getSelectedId() == 6, juce::dontSendNotification);
+    if (sideQuickButton.getToggleState() != soloInPlace)
+        sideQuickButton.setToggleState (soloInPlace, juce::dontSendNotification);
     {
-        const juce::String wantSideText = "S"; // v0.84: segmento Side de la fila CANAL
+        const juce::String wantSideText = "S"; // v0.84: segmento Solo in-place de la fila CANAL
         if (sideQuickButton.getButtonText() != wantSideText)
             sideQuickButton.setButtonText (wantSideText);
     }
-    if (stereoQuickButton.getToggleState() != (channel.getSelectedId() == 4)) // v0.82
-        stereoQuickButton.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
+    if (stereoQuickButton.getToggleState() != (channel.getSelectedId() == 6)) // v0.84: Sides = Side mono
+        stereoQuickButton.setToggleState (channel.getSelectedId() == 6, juce::dontSendNotification);
     if (leftQuickButton.getToggleState() != (channel.getSelectedId() == 2))
         leftQuickButton.setToggleState (channel.getSelectedId() == 2, juce::dontSendNotification);
     if (rightQuickButton.getToggleState() != (channel.getSelectedId() == 3))
         rightQuickButton.setToggleState (channel.getSelectedId() == 3, juce::dontSendNotification);
-    // v0.84: los iconos de los extremos ya no son toggles de canal (son
-    // botones de accion de Loudness Match); nada que sincronizar por timer.
+    // v0.84: los iconos de parlante se encienden solo tras aplicar el Match
+    // desde la tira (flags canalMatchSingle/canalMatchAll), nunca por el
+    // canal elegido; se apagan si las ganancias se alejan de las del match.
+    {
+        bool matchSingle = bool (processor.getUiSetting ("canalMatchSingle", false));
+        bool matchAll = bool (processor.getUiSetting ("canalMatchAll", false));
+        if ((matchSingle || matchAll)
+            && ! processor.getUiSetting ("canalMatchGainA", juce::var()).isVoid())
+        {
+            const double gainA = double (processor.getUiSetting ("canalMatchGainA", 0.0));
+            const double gainB = double (processor.getUiSetting ("canalMatchGainB", 0.0));
+            if (std::abs (processor.mixGainDb() - float (gainA)) > 0.1f
+                || std::abs (processor.referenceStreamGainDb() - float (gainB)) > 0.1f)
+            {
+                matchSingle = matchAll = false;
+                processor.setUiSetting ("canalMatchSingle", false);
+                processor.setUiSetting ("canalMatchAll", false);
+            }
+        }
+        if (channelMonoIconBtn.getToggleState() != matchSingle)
+            channelMonoIconBtn.setToggleState (matchSingle, juce::dontSendNotification);
+        if (channelStereoIconBtn.getToggleState() != matchAll)
+            channelStereoIconBtn.setToggleState (matchAll, juce::dontSendNotification);
+    }
         refreshMonitorFilterButtons(); // v0.83: toggles HP/BP/LP sincronizados con Ajustes/panel
 
     // v0.78: timeline QC alineado (1 muestra/s).
@@ -13961,6 +14001,7 @@ juce::ValueTree SpectrumEditor::captureLayoutPreset (bool withDistribution, bool
             ana.setProperty (entry.second, entry.first->getSelectedId(), nullptr);
 
         ana.setProperty ("panel", graphMenuExpanded, nullptr);
+        ana.setProperty ("soloInPlace", soloInPlace, nullptr);
         ana.setProperty ("tonal", tonalEnabled, nullptr);
         ana.setProperty ("tonalOnly", tonalOnly, nullptr);
         ana.setProperty ("eq", eqSuggestEnabled, nullptr);
@@ -14050,6 +14091,12 @@ void SpectrumEditor::applyLayoutPreset (const juce::ValueTree& preset)
             if (box.indexOfItemId (id) >= 0)
                 box.setSelectedId (id, juce::sendNotificationSync);
         };
+        if (ana.hasProperty ("soloInPlace"))
+        {
+            soloInPlace = bool (ana.getProperty ("soloInPlace"));
+            processor.setUiSetting ("canalSoloInPlace", soloInPlace);
+            sideQuickButton.setToggleState (soloInPlace, juce::dontSendNotification);
+        }
         // Order matters: bands/detail/channel mirror into the RTA APVTS
         // through their chained onChange handlers; profile goes last and
         // silent so it cannot override the rest via applyAnalyzerProfile.
@@ -14216,6 +14263,12 @@ void SpectrumEditor::applyLoudnessMatch (bool allReferences)
     processor.setUiSetting ("refStreamGain", processor.referenceStreamGainDb());
     menuGainA.setValue (processor.mixGainDb(), juce::dontSendNotification);
     menuGainB.setValue (processor.referenceStreamGainDb(), juce::dontSendNotification);
+    // Encendido de los iconos de la tira: solo tras un Match aplicado; el
+    // timer los apaga si las ganancias dejan de coincidir con las del match.
+    processor.setUiSetting ("canalMatchSingle", ok && ! allReferences);
+    processor.setUiSetting ("canalMatchAll", ok && allReferences);
+    processor.setUiSetting ("canalMatchGainA", double (processor.mixGainDb()));
+    processor.setUiSetting ("canalMatchGainB", double (processor.referenceStreamGainDb()));
 
     status.setText (ok ? (allReferences ? scUtf8 ("Loudness match aplicado a todas las referencias")
                                        : scUtf8 ("Loudness match aplicado a la referencia activa"))

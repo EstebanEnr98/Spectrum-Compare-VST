@@ -254,7 +254,7 @@ public:
     float referenceTruePeakLive() const; // v0.84: TP en vivo de la referencia (dBTP, -120 = sin medicion)
 
     // Monitor utilities.
-    void setMonitorMode (int mode); // v0.84: 0 passthrough, 1 mid (mono), 2 side matriz, 3 side mono (Metric AB)
+    void setMonitorMode (int mode); // v0.84: 0 passthrough, 1 mid (mono), 2 side matriz, 3 side mono (Metric AB), 4 solo L in-place, 5 solo R in-place
     int getMonitorMode() const;
     // v0.78: reinicio REAL de la medicion LUFS (recrea el estado ebur128 en
     // el hilo de audio en el proximo bloque) y de las estadisticas QC/fase.
