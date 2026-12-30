@@ -1589,6 +1589,19 @@ public:
     void settingsWindowClosed();
     void setGraphView (bool);
     void showPresetMenu();
+    // v0.84: biblioteca global de presets de layout (LayoutPresets.xml en la
+    // carpeta de datos). Cada preset guarda las secciones pedidas al guardar:
+    // distribucion de modulos, ajustes del analizador, ajustes de los demas
+    // modulos (APVTS) y vista/tamano de ventana.
+    void showLayoutPresetMenu();
+    void promptSaveLayoutPreset (bool overwrite, const juce::String& initialName);
+    juce::File layoutPresetsFile() const;
+    juce::ValueTree loadLayoutPresets() const;
+    bool saveLayoutPresets (const juce::ValueTree& root) const;
+    int layoutPresetIndex (const juce::ValueTree& root, const juce::String& name) const;
+    juce::ValueTree captureLayoutPreset (bool withDistribution, bool withAnalyzer,
+                                         bool withModules, bool withWorkspace) const;
+    void applyLayoutPreset (const juce::ValueTree& preset);
     void openPresetBuilder (const std::vector<PresetBuilderSpec>& prefill = {},
                             const juce::String& importNote = {});
     void importPresetFromTxt();
@@ -1856,7 +1869,7 @@ public:
     PresetComboBox songs;
     SubtleCombo genre, element;
     juce::TextButton load{"Cargar referencia"}, add{"+ Burbuja"}, clear{"Limpiar"}, reset{"Reset"},
-                     presetPrev{"<"}, presetNext{">"}, presetActions{"..."},
+                     presetPrev{"<"}, presetNext{">"}, presetActions{"..."}, layoutButton{"Layout"}, // v0.84: menu de layouts generales
                      favoriteButton{juce::String::fromUTF8("\xE2\x99\xA1")},
                      undoButton{juce::String::fromUTF8("\xe2\x86\xb6")},
                      redoButton{juce::String::fromUTF8("\xe2\x86\xb7")},

@@ -638,7 +638,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // Style buttons
     juce::Button* buttons[] = {&load, &ab, &add, &clear, &reset, &graphOnly, &settings,
                                &presetPrev, &presetNext, &presetActions, &saveButton, &favoriteButton,
-                               &undoButton, &redoButton, &editButton, &graphMenuToggle,
+                               &undoButton, &redoButton, &editButton, &graphMenuToggle, &layoutButton,
                                &peakHoldButton,
                                &stereoButton, &monoButton, &sideButton, &hpFilterBtn, &bpFilterBtn, &lpFilterBtn, &filterBoxBtn, &tonalButton, &tonalOnlyButton,
                                &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &leftQuickButton, &rightQuickButton, &channelMonoIconBtn, &channelStereoIconBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &spectroHoldBtn, &spectroClearBtn, &freezeButton, &overlayButton, &deltaButton,
@@ -1020,8 +1020,14 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // every preset (personal and built-in) is browsable from Explorer.
     syncBuiltinPresetFiles();
 
-    presetActions.setTooltip (scUtf8 ("Crear, guardar, editar o renombrar preset; abrir carpeta de presets (personales e integradas)"));
+    // v0.84: los presets clasicos (burbujas/canciones) son del ANALIZADOR:
+    // solo afectan la curva del Espectro. El layout general vive en su propio
+    // menu (boton Layout), con biblioteca global independiente.
+    presetActions.setTooltip (scUtf8 ("Analizador: crear, guardar, editar o renombrar preset de burbujas/canciones; abrir carpeta de presets (personales e integradas)"));
     presetActions.onClick = [this] { showPresetMenu(); };
+    songs.setTooltip (scUtf8 ("Preset del analizador (curva de referencia y burbujas): solo afecta al Espectro. El layout general se guarda con el boton Layout."));
+    layoutButton.setTooltip (scUtf8 ("Layout general: guardar y aplicar distribuciones de modulos (y ajustes a eleccion) en una biblioteca global reutilizable en todos los proyectos"));
+    layoutButton.onClick = [this] { showLayoutPresetMenu(); };
 
     saveButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
     saveButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2f6b4a));
@@ -7404,6 +7410,7 @@ void SpectrumEditor::resized()
     auto presetSpace = juce::Rectangle<int> (570, 7, getWidth() - 657, 30);
     presetActions.setBounds (presetSpace.removeFromRight (30));
     saveButton.setBounds (presetSpace.removeFromRight (30));
+    layoutButton.setBounds (presetSpace.removeFromRight (58)); // v0.84: layouts generales junto al preset del analizador
     presetPrev.setBounds (presetSpace.removeFromLeft (30));
     presetNext.setBounds (presetSpace.removeFromRight (30));
     songs.setBounds (presetSpace);
@@ -13668,6 +13675,7 @@ void SpectrumEditor::showPresetMenu()
 {
     syncCustomPresetsFromDisk();
     juce::PopupMenu menu;
+    menu.addSectionHeader (scUtf8 ("Analizador (burbujas)")); // v0.84: presets actuales = solo analizador
     const int id = songs.getSelectedId();
     const int index = id - 10000;
     const bool personal = juce::isPositiveAndBelow (index, customPresets.size());
@@ -13757,6 +13765,569 @@ void SpectrumEditor::showPresetMenu()
                 if (!safe || result != 1) return;
                 safe->overwriteSelectedPreset();
             }));
+        }
+    });
+}
+
+
+//==============================================================================
+// Save dialog for general layout presets: the user independently chooses what
+// each preset includes (distribution / analyzer settings / other modules /
+// view+window). At least one section must stay ticked.
+class LayoutPresetSaveDialog : public juce::Component
+{
+public:
+    LayoutPresetSaveDialog (bool overwriteMode, const juce::String& initialName)
+    {
+        titleLabel.setText (overwriteMode ? scUtf8 ("Sobrescribir layout") : scUtf8 ("Guardar layout general"),
+                            juce::dontSendNotification);
+        titleLabel.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)));
+        titleLabel.setColour (juce::Label::textColourId, juce::Colour (0xffd7e3ec));
+        addAndMakeVisible (titleLabel);
+
+        nameEditor.setText (initialName);
+        nameEditor.setFont (juce::Font (14.0f));
+        nameEditor.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff0d141b));
+        nameEditor.setColour (juce::TextEditor::textColourId, juce::Colours::white);
+        nameEditor.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xff2b3947));
+        nameEditor.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (0xffeea63a));
+        nameEditor.setTooltip (scUtf8 ("Nombre del layout (unico en la biblioteca)"));
+        addAndMakeVisible (nameEditor);
+
+        auto setupToggle = [this] (juce::TextButton& btn, const char* text, const char* tip, bool on)
+        {
+            btn.setButtonText (scUtf8 (text));
+            btn.setClickingTogglesState (true);
+            btn.setToggleState (on, juce::dontSendNotification);
+            btn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1c232c));
+            btn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2f6b4a));
+            btn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff8fa5b5));
+            btn.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+            btn.setTooltip (scUtf8 (tip));
+            addAndMakeVisible (btn);
+        };
+        setupToggle (distToggle, "Distribucion de modulos",
+                     "Que modulos se ven, si el layout es libre 2D o en pila, y la posicion/tamano de cada modulo.", true);
+        setupToggle (analyzerToggle, "Ajustes del analizador (Espectro)",
+                     "Forma/modo/bandas/suavizado/canal, panel de secciones abierto y toggles del panel (filtros de escucha, tonal, EQ sugerida, snapshot, overlay, delta, pincel).", false);
+        setupToggle (modulesToggle, "Ajustes de los demas modulos",
+                     "Parametros de Meter/LUFS, Fase, VU y Espectrograma guardados en el plugin.", false);
+        setupToggle (workspaceToggle, "Vista y tamano de ventana",
+                     "Vista normal o de grafo completo y el tamano del editor al aplicar.", false);
+
+        hintLabel.setText (scUtf8 ("Elegi que incluye este preset. Lo demas queda como esta al aplicar."),
+                           juce::dontSendNotification);
+        hintLabel.setColour (juce::Label::textColourId, juce::Colour (0xff8fa5b5));
+        hintLabel.setFont (juce::Font (11.0f));
+        addAndMakeVisible (hintLabel);
+
+        saveButton.onClick = [this]
+        {
+            if (nameEditor.getText().trim().isEmpty()
+                || ! (distToggle.getToggleState() || analyzerToggle.getToggleState()
+                      || modulesToggle.getToggleState() || workspaceToggle.getToggleState()))
+            {
+                hintLabel.setText (scUtf8 ("Escribi un nombre y marca al menos una seccion."),
+                                   juce::dontSendNotification);
+                hintLabel.setColour (juce::Label::textColourId, juce::Colour (0xffff8080));
+                return;
+            }
+            exitModalState (1);
+        };
+        saveButton.setButtonText ("Guardar");
+        addAndMakeVisible (saveButton);
+
+        cancelButton.onClick = [this] { exitModalState (0); };
+        cancelButton.setButtonText ("Cancelar");
+        addAndMakeVisible (cancelButton);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (juce::Colour (0xff12161c));
+        g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 8.0f);
+        g.setColour (juce::Colour (0xff2b3947));
+        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 8.0f, 1.0f);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (16, 14);
+        titleLabel.setBounds (r.removeFromTop (24));
+        r.removeFromTop (8);
+        nameEditor.setBounds (r.removeFromTop (30));
+        r.removeFromTop (10);
+        for (auto* b : { &distToggle, &analyzerToggle, &modulesToggle, &workspaceToggle })
+        {
+            b->setBounds (r.removeFromTop (27));
+            r.removeFromTop (5);
+        }
+        r.removeFromTop (4);
+        hintLabel.setBounds (r.removeFromTop (30));
+        r.removeFromTop (10);
+        auto buttons = r.removeFromTop (30);
+        cancelButton.setBounds (buttons.removeFromRight (95));
+        buttons.removeFromRight (8);
+        saveButton.setBounds (buttons.removeFromRight (110));
+    }
+
+    bool keyPressed (const juce::KeyPress& key) override
+    {
+        if (key == juce::KeyPress::escapeKey)
+        {
+            exitModalState (0);
+            return true;
+        }
+        if (key == juce::KeyPress::returnKey)
+        {
+            saveButton.triggerClick();
+            return true;
+        }
+        return juce::Component::keyPressed (key);
+    }
+
+    juce::Label titleLabel, hintLabel;
+    juce::TextEditor nameEditor;
+    juce::TextButton distToggle, analyzerToggle, modulesToggle, workspaceToggle, saveButton, cancelButton;
+};
+
+juce::File SpectrumEditor::layoutPresetsFile() const
+{
+    return getUltimateReferenceDataDir().getChildFile ("LayoutPresets.xml");
+}
+
+juce::ValueTree SpectrumEditor::loadLayoutPresets() const
+{
+    juce::ValueTree root ("LayoutPresets");
+    const auto file = layoutPresetsFile();
+    if (file.existsAsFile())
+    {
+        if (auto xml = juce::XmlDocument::parse (file))
+        {
+            auto parsed = juce::ValueTree::fromXml (*xml);
+            if (parsed.isValid() && parsed.hasType ("LayoutPresets"))
+                return parsed;
+        }
+    }
+    return root;
+}
+
+bool SpectrumEditor::saveLayoutPresets (const juce::ValueTree& root) const
+{
+    const auto file = layoutPresetsFile();
+    if (file.getParentDirectory().createDirectory().failed())
+        return false;
+    auto xml = root.createXml();
+    return xml != nullptr && file.replaceWithText (xml->toString());
+}
+
+int SpectrumEditor::layoutPresetIndex (const juce::ValueTree& root, const juce::String& name) const
+{
+    const auto clean = name.trim();
+    for (int i = 0; i < root.getNumChildren(); ++i)
+        if (root.getChild (i).getProperty ("name").toString().equalsIgnoreCase (clean))
+            return i;
+    return -1;
+}
+
+juce::ValueTree SpectrumEditor::captureLayoutPreset (bool withDistribution, bool withAnalyzer,
+                                                     bool withModules, bool withWorkspace) const
+{
+    juce::ValueTree preset ("LayoutPreset");
+    preset.setProperty ("version", 1, nullptr);
+
+    if (withDistribution)
+    {
+        juce::ValueTree dist ("Distribution");
+        dist.setProperty ("free", modFreeLayout, nullptr);
+        for (int i = 0; i < 5; ++i)
+        {
+            const juce::String suf (i);
+            dist.setProperty ("vis" + suf, modVisible[size_t (i)], nullptr);
+            dist.setProperty ("h" + suf, modHeights[size_t (i)], nullptr);
+            const auto& nr = modRectsNorm[size_t (i)];
+            dist.setProperty ("x" + suf, double (nr.getX()), nullptr);
+            dist.setProperty ("y" + suf, double (nr.getY()), nullptr);
+            dist.setProperty ("w" + suf, double (nr.getWidth()), nullptr);
+            dist.setProperty ("hh" + suf, double (nr.getHeight()), nullptr);
+        }
+        preset.addChild (dist, -1, nullptr);
+    }
+
+    if (withAnalyzer)
+    {
+        juce::ValueTree ana ("Analyzer");
+        const std::pair<const juce::ComboBox*, const char*> combos[] =
+        {
+            { &mode, "mode" }, { &hold, "hold" }, { &bands, "bands" }, { &top, "top" },
+            { &range, "range" }, { &rate, "rate" }, { &tilt, "tilt" }, { &zoom, "zoom" },
+            { &detail, "detail" }, { &channel, "channel" }, { &axis, "axis" },
+            { &graphHeight, "graphHeight" }, { &plotStyle, "style" }, { &smoothing, "smoothing" },
+            { &analyzerProfile, "profile" }
+        };
+        for (const auto& entry : combos)
+            ana.setProperty (entry.second, entry.first->getSelectedId(), nullptr);
+
+        ana.setProperty ("panel", graphMenuExpanded, nullptr);
+        ana.setProperty ("tonal", tonalEnabled, nullptr);
+        ana.setProperty ("tonalOnly", tonalOnly, nullptr);
+        ana.setProperty ("eq", eqSuggestEnabled, nullptr);
+        ana.setProperty ("snap", snapEnabled, nullptr);
+        ana.setProperty ("overlay", graphLinkEnabled, nullptr);
+        ana.setProperty ("delta", deltaCurveEnabled, nullptr);
+        ana.setProperty ("deltaMode", deltaViewMode, nullptr);
+        ana.setProperty ("deltaSpan", deltaSpanDb, nullptr);
+        ana.setProperty ("brush", brushEnabled, nullptr);
+        ana.setProperty ("hp", processor.uiFlag (ParamIDs::monitorHpEnabled), nullptr);
+        ana.setProperty ("bp", processor.uiFlag (ParamIDs::monitorBpEnabled), nullptr);
+        ana.setProperty ("lp", processor.uiFlag (ParamIDs::monitorLpEnabled), nullptr);
+        preset.addChild (ana, -1, nullptr);
+    }
+
+    if (withModules)
+    {
+        juce::ValueTree mods ("ModuleParams");
+        const auto state = processor.getApvts().copyState();
+        for (int i = 0; i < state.getNumChildren(); ++i)
+        {
+            auto child = state.getChild (i);
+            const juce::String id = child.getType().toString();
+            if (id.startsWith ("loudness") || id == "useTruePeak" || id == "peakMeterScale"
+                || id.startsWith ("phaseScope") || id.startsWith ("spectrogram")
+                || id.startsWith ("vuMeter") || id == "vuTestMode")
+                mods.addChild (child.createCopy(), -1, nullptr);
+        }
+        preset.addChild (mods, -1, nullptr);
+    }
+
+    if (withWorkspace)
+    {
+        juce::ValueTree ws ("Workspace");
+        ws.setProperty ("graphView", graphView, nullptr);
+        ws.setProperty ("width", getWidth(), nullptr);
+        ws.setProperty ("height", getHeight(), nullptr);
+        preset.addChild (ws, -1, nullptr);
+    }
+
+    return preset;
+}
+
+void SpectrumEditor::applyLayoutPreset (const juce::ValueTree& preset)
+{
+    if (! preset.isValid())
+    {
+        status.setText (scUtf8 ("Layout invalido"), juce::dontSendNotification);
+        return;
+    }
+
+    if (auto dist = preset.getChildWithName ("Distribution"); dist.isValid())
+    {
+        modFreeLayout = bool (dist.getProperty ("free", modFreeLayout));
+        for (int i = 0; i < 5; ++i)
+        {
+            const juce::String suf (i);
+            auto& vis = modVisible[size_t (i)];
+            if (dist.hasProperty ("vis" + suf))
+                vis = bool (dist.getProperty ("vis" + suf));
+
+            const double hh = double (dist.getProperty ("h" + suf, modHeights[size_t (i)]));
+            if (std::isfinite (hh) && hh > 40.0 && hh < 10000.0)
+                modHeights[size_t (i)] = hh;
+
+            const double vx = double (dist.getProperty ("x" + suf, modRectsNorm[size_t (i)].getX()));
+            const double vy = double (dist.getProperty ("y" + suf, modRectsNorm[size_t (i)].getY()));
+            const double vw = double (dist.getProperty ("w" + suf, modRectsNorm[size_t (i)].getWidth()));
+            const double vh = double (dist.getProperty ("hh" + suf, modRectsNorm[size_t (i)].getHeight()));
+            const bool finite = std::isfinite (vx) && std::isfinite (vy) && std::isfinite (vw) && std::isfinite (vh);
+            const bool inRange = vx >= -2.0 && vx <= 2.0 && vy >= -2.0 && vy <= 2.0
+                              && vw > 0.001 && vw <= 2.0 && vh > 0.001 && vh <= 2.0;
+            if (finite && inRange)
+                modRectsNorm[size_t (i)] = { float (vx), float (vy), float (vw), float (vh) };
+        }
+        saveModSettings();
+        applyModVisibility();
+    }
+
+    if (auto ana = preset.getChildWithName ("Analyzer"); ana.isValid())
+    {
+        auto setCombo = [&] (juce::ComboBox& box, const char* prop)
+        {
+            if (! ana.hasProperty (prop))
+                return;
+            const int id = int (ana.getProperty (prop));
+            if (box.indexOfItemId (id) >= 0)
+                box.setSelectedId (id, juce::sendNotificationSync);
+        };
+        // Order matters: bands/detail/channel mirror into the RTA APVTS
+        // through their chained onChange handlers; profile goes last and
+        // silent so it cannot override the rest via applyAnalyzerProfile.
+        setCombo (mode, "mode");
+        setCombo (bands, "bands");
+        setCombo (tilt, "tilt");
+        setCombo (zoom, "zoom");
+        setCombo (detail, "detail");
+        setCombo (channel, "channel");
+        setCombo (hold, "hold");
+        setCombo (rate, "rate");
+        setCombo (top, "top");
+        setCombo (range, "range");
+        setCombo (axis, "axis");
+        setCombo (graphHeight, "graphHeight");
+        setCombo (plotStyle, "style");
+        setCombo (smoothing, "smoothing");
+        if (ana.hasProperty ("profile"))
+        {
+            const int id = int (ana.getProperty ("profile"));
+            if (analyzerProfile.indexOfItemId (id) >= 0)
+                analyzerProfile.setSelectedId (id, juce::dontSendNotification);
+        }
+
+        if (ana.hasProperty ("tonal"))     setTonalEnabled (bool (ana.getProperty ("tonal")));
+        if (ana.hasProperty ("tonalOnly")) setTonalOnly (bool (ana.getProperty ("tonalOnly")));
+        if (ana.hasProperty ("eq"))        setEqSuggestEnabled (bool (ana.getProperty ("eq")));
+        if (ana.hasProperty ("snap"))      setSnapEnabled (bool (ana.getProperty ("snap")));
+        if (ana.hasProperty ("overlay"))   setGraphLinkEnabled (bool (ana.getProperty ("overlay")));
+        if (ana.hasProperty ("delta"))     setDeltaCurveEnabled (bool (ana.getProperty ("delta")));
+        if (ana.hasProperty ("deltaMode")) setDeltaViewMode (int (ana.getProperty ("deltaMode")));
+        if (ana.hasProperty ("deltaSpan")) setDeltaSpan (int (ana.getProperty ("deltaSpan")));
+        if (ana.hasProperty ("brush"))     setBrushEnabled (bool (ana.getProperty ("brush")));
+        if (ana.hasProperty ("hp")) processor.uiSetBool (ParamIDs::monitorHpEnabled, bool (ana.getProperty ("hp")));
+        if (ana.hasProperty ("bp")) processor.uiSetBool (ParamIDs::monitorBpEnabled, bool (ana.getProperty ("bp")));
+        if (ana.hasProperty ("lp")) processor.uiSetBool (ParamIDs::monitorLpEnabled, bool (ana.getProperty ("lp")));
+        refreshMonitorFilterButtons();
+
+        if (ana.hasProperty ("panel"))
+        {
+            graphMenuExpanded = bool (ana.getProperty ("panel"));
+            graphMenuToggle.setToggleState (graphMenuExpanded, juce::dontSendNotification);
+            processor.setUiSetting ("graphMenuExpanded", graphMenuExpanded);
+        }
+    }
+
+    if (auto mods = preset.getChildWithName ("ModuleParams"); mods.isValid())
+    {
+        auto& apvts = processor.getApvts();
+        for (int i = 0; i < mods.getNumChildren(); ++i)
+        {
+            auto child = mods.getChild (i);
+            if (auto* param = apvts.getParameter (child.getType().toString()))
+                param->setValueNotifyingHost (double (child.getProperty ("value", 0.0)));
+        }
+        refreshMonitorFilterButtons();
+    }
+
+    if (auto ws = preset.getChildWithName ("Workspace"); ws.isValid())
+    {
+        if (ws.hasProperty ("graphView"))
+        {
+            const bool wantGraph = bool (ws.getProperty ("graphView"));
+            if (wantGraph != graphView)
+                setGraphView (wantGraph);
+        }
+        if (ws.hasProperty ("width") && ws.hasProperty ("height"))
+        {
+            const int w = juce::jlimit (800, 1800, int (ws.getProperty ("width")));
+            const int hh = juce::jlimit (650, 1200, int (ws.getProperty ("height")));
+            setSize (w, hh);
+        }
+    }
+
+    updateVisibility();
+    resized();
+    repaint();
+
+    const juce::String layoutName = preset.getProperty ("name").toString();
+    status.setText (scUtf8 ("Layout aplicado") + (layoutName.isNotEmpty() ? ": " + layoutName : juce::String()),
+                    juce::dontSendNotification);
+}
+
+void SpectrumEditor::promptSaveLayoutPreset (bool overwrite, const juce::String& initialName)
+{
+    auto* dialog = new LayoutPresetSaveDialog (overwrite, initialName);
+    const int w = 460, hh = 300;
+    dialog->setBounds (juce::jlimit (4, juce::jmax (4, getWidth() - w - 4), (getWidth() - w) / 2),
+                       juce::jlimit (4, juce::jmax (4, getHeight() - hh - 4), (getHeight() - hh) / 2), w, hh);
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    juce::Component::SafePointer<LayoutPresetSaveDialog> safeDialog (dialog);
+    dialog->enterModalState (true, juce::ModalCallbackFunction::create ([safe, safeDialog, overwrite] (int result)
+    {
+        if (! safe || ! safeDialog || result != 1)
+            return;
+
+        const juce::String name = safeDialog->nameEditor.getText().trim();
+        if (name.isEmpty())
+            return;
+        const bool withDist = safeDialog->distToggle.getToggleState();
+        const bool withAna = safeDialog->analyzerToggle.getToggleState();
+        const bool withMods = safeDialog->modulesToggle.getToggleState();
+        const bool withWs = safeDialog->workspaceToggle.getToggleState();
+
+        auto doSave = [safe, name, withDist, withAna, withMods, withWs]
+        {
+            auto root = safe->loadLayoutPresets();
+            auto preset = safe->captureLayoutPreset (withDist, withAna, withMods, withWs);
+            preset.setProperty ("name", name, nullptr);
+            const int idx = safe->layoutPresetIndex (root, name);
+            if (idx >= 0)
+            {
+                root.removeChild (root.getChild (idx), nullptr);
+                root.addChild (preset, idx, nullptr);
+            }
+            else
+            {
+                root.addChild (preset, -1, nullptr);
+            }
+            if (! safe->saveLayoutPresets (root))
+            {
+                safe->status.setText (scUtf8 ("No se pudo guardar el layout"), juce::dontSendNotification);
+                return;
+            }
+            safe->processor.setUiSetting ("layoutPresetCurrent", name);
+            safe->status.setText (scUtf8 ("Layout guardado: ") + name, juce::dontSendNotification);
+            safe->repaint();
+        };
+
+        const bool exists = safe->layoutPresetIndex (safe->loadLayoutPresets(), name) >= 0;
+        if (exists && ! overwrite)
+        {
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, scUtf8 ("Sobrescribir layout"),
+                                                scUtf8 ("Ya existe un layout con ese nombre. Sobrescribirlo?"),
+                                                "Sobrescribir", "Cancelar", safe.getComponent(),
+                                                juce::ModalCallbackFunction::create ([doSave] (int r)
+            {
+                if (r == 1)
+                    doSave();
+            }));
+        }
+        else
+        {
+            doSave();
+        }
+    }), true);
+}
+
+void SpectrumEditor::showLayoutPresetMenu()
+{
+    auto root = loadLayoutPresets();
+    juce::PopupMenu menu;
+    menu.addSectionHeader (scUtf8 ("Layout general"));
+
+    const juce::String current = processor.getUiSetting ("layoutPresetCurrent", juce::var()).toString();
+    const bool currentValid = current.isNotEmpty() && layoutPresetIndex (root, current) >= 0;
+
+    if (root.getNumChildren() == 0)
+    {
+        menu.addItem (40999, scUtf8 ("(sin layouts guardados)"), false);
+    }
+    else
+    {
+        for (int i = 0; i < root.getNumChildren(); ++i)
+        {
+            const juce::String layoutName = root.getChild (i).getProperty ("name").toString();
+            menu.addItem (40000 + i, layoutName, true, layoutName == current);
+        }
+    }
+
+    menu.addSeparator();
+    menu.addItem (41001, scUtf8 ("Guardar layout actual..."), true);
+    menu.addItem (41002, scUtf8 ("Sobrescribir layout actual..."), currentValid);
+    menu.addItem (41003, scUtf8 ("Eliminar layout actual..."), currentValid);
+
+    menu.addSeparator();
+    juce::PopupMenu templates;
+    const auto& defs = layoutTemplateDefs();
+    for (int ti = 0; ti < int (defs.size()); ++ti)
+        templates.addItem (42000 + ti, scUtf8 (defs[size_t (ti)].name));
+    menu.addSubMenu (scUtf8 ("Plantillas"), templates);
+    menu.addItem (42801, scUtf8 ("Layout libre 2D"), true, modFreeLayout);
+    menu.addItem (42802, scUtf8 ("Restablecer layout de modulos"), true);
+    menu.addItem (42803, scUtf8 ("Elegir layout... (selector)"), true);
+    menu.addItem (42804, scUtf8 ("Abrir carpeta de layouts"), true);
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&layoutButton),
+                        [safe] (int choice)
+    {
+        if (! safe)
+            return;
+
+        if (choice >= 40000 && choice < 41000)
+        {
+            auto savedRoot = safe->loadLayoutPresets();
+            const int idx = choice - 40000;
+            if (juce::isPositiveAndBelow (idx, savedRoot.getNumChildren()))
+            {
+                auto preset = savedRoot.getChild (idx);
+                safe->processor.setUiSetting ("layoutPresetCurrent", preset.getProperty ("name").toString());
+                safe->applyLayoutPreset (preset);
+            }
+            return;
+        }
+        if (choice == 41001)
+        {
+            safe->promptSaveLayoutPreset (false, {});
+            return;
+        }
+        if (choice == 41002)
+        {
+            safe->promptSaveLayoutPreset (true, safe->processor.getUiSetting ("layoutPresetCurrent", juce::var()).toString());
+            return;
+        }
+        if (choice == 41003)
+        {
+            const juce::String name = safe->processor.getUiSetting ("layoutPresetCurrent", juce::var()).toString();
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, scUtf8 ("Eliminar layout"),
+                                                scUtf8 ("Eliminar el layout guardado ") + name + "?",
+                                                scUtf8 ("Eliminar"), "Cancelar", safe.getComponent(),
+                                                juce::ModalCallbackFunction::create ([safe, name] (int result)
+            {
+                if (! safe || result != 1)
+                    return;
+                auto savedRoot = safe->loadLayoutPresets();
+                const int idx = safe->layoutPresetIndex (savedRoot, name);
+                if (idx < 0)
+                    return;
+                savedRoot.removeChild (savedRoot.getChild (idx), nullptr);
+                if (safe->saveLayoutPresets (savedRoot))
+                {
+                    safe->processor.setUiSetting ("layoutPresetCurrent", {});
+                    safe->status.setText (scUtf8 ("Layout eliminado: ") + name, juce::dontSendNotification);
+                    safe->repaint();
+                }
+            }));
+            return;
+        }
+        if (choice >= 42000 && choice < 42800)
+        {
+            safe->applyLayoutTemplate (choice - 42000);
+            safe->processor.setUiSetting ("layoutPresetCurrent", {}); // plantilla: no es un preset guardado
+            return;
+        }
+        if (choice == 42801)
+        {
+            safe->modFreeLayout = ! safe->modFreeLayout;
+            safe->saveModSettings();
+            safe->resized();
+            return;
+        }
+        if (choice == 42802)
+        {
+            safe->resetModuleLayout();
+            safe->processor.setUiSetting ("layoutPresetCurrent", {});
+            return;
+        }
+        if (choice == 42803)
+        {
+            safe->showLayoutChooser();
+            return;
+        }
+        if (choice == 42804)
+        {
+            auto dir = safe->layoutPresetsFile().getParentDirectory();
+            dir.createDirectory();
+            dir.revealToUser();
+            return;
         }
     });
 }
