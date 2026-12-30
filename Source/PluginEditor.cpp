@@ -1134,7 +1134,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     {
         processor.analysisChannel.store (channel.getSelectedId() - 1);
         // v0.84: el canal tambien manda en el audio (Mid=mono, Side=solo side)
-        processor.setMonitorMode (channel.getSelectedId() == 1 ? 1 : (channel.getSelectedId() == 5 ? 2 : 0));
+        const int chanSelId = channel.getSelectedId();
+        processor.setMonitorMode (chanSelId == 1 ? 1 : (chanSelId == 5 ? 2 : 0));
         history.fill (0);
         historyRight.fill (0);
         historyRef.fill (0);
@@ -1144,10 +1145,11 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         stereoButton.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
         monoButton.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
         sideButton.setToggleState (channel.getSelectedId() == 5, juce::dontSendNotification);
-        status.setText (channel.getSelectedId() == 1 ? scUtf8 ("Canal Mid: se ve y se escucha en mono")
-                        : channel.getSelectedId() == 5 ? scUtf8 ("Canal Side: se ve y se escucha solo el side")
-                                                       : scUtf8 ("Canal de análisis cambiado; el audio no se modifica"),
-                        juce::dontSendNotification);
+        juce::String chanStatus;
+        if (chanSelId == 1)       chanStatus = scUtf8 ("Canal Mid: se ve y se escucha en mono");
+        else if (chanSelId == 5)  chanStatus = scUtf8 ("Canal Side: se ve y se escucha solo el side");
+        else                      chanStatus = scUtf8 ("Canal de análisis cambiado; el audio no se modifica");
+        status.setText (chanStatus, juce::dontSendNotification);
     };
 
     graphOnly.onClick = [this] { setGraphView (!graphView); };
