@@ -509,7 +509,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     addAndMakeVisible (vizTabBar);
     for (auto* c : vizPanelPtrs()) addChildComponent (*c);
     vizTabBar.onSelect = [this] (VizTab t) { toggleModule (t); }; // v0.69: cada icono muestra/oculta su modulo
-    vizTabBar.onCollapseToggle = [this] (bool c) { processor.setUiSetting ("vizTabsCollapsed", c); }; // v0.84
+    vizTabBar.onCollapseToggle = [this] (bool c) { processor.setUiSetting ("vizTabsCollapsed", c); resized(); }; // v0.84: al minimizar, los modulos ganan el alto
     vizTabBar.setCollapsed (bool (processor.getUiSetting ("vizTabsCollapsed", false))); // v0.84
 
     // v0.80: sub-menus visuales por modulo (franja bajo su modulo en la pila).
@@ -7346,7 +7346,7 @@ void SpectrumEditor::resized()
 
         // v0.69/v0.80: pila modular; el rect del Espectro y su sub-menu pegado
         // debajo vuelven de layoutModules (la reserva se descuenta del area).
-        auto areaFull = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (76).withTrimmedBottom (38);
+        auto areaFull = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (vizTabBar.isCollapsed() ? 42.0f : 76.0f).withTrimmedBottom (38);
         const float reservedGraph = reservedSubmenuHeight();
         if (! modFreeLayout && reservedGraph > 0.0f) // v0.84: en libre las sub-barras van dentro de cada rect
             areaFull = areaFull.withHeight (juce::jmax (10.0f, areaFull.getHeight() - reservedGraph));
@@ -7415,7 +7415,7 @@ void SpectrumEditor::resized()
     auto bottom = all.removeFromBottom (255);
     referenceSlots.setBounds (all.removeFromBottom (32).reduced (25, 2));
     // v0.69: pila modular (igual que en graphView)
-    auto areaFull = all.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (76).withTrimmedBottom (39);
+    auto areaFull = all.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (vizTabBar.isCollapsed() ? 42.0f : 76.0f).withTrimmedBottom (39);
     const float reservedNormal = reservedSubmenuHeight(); // v0.80
     if (! modFreeLayout && reservedNormal > 0.0f) // v0.84: en libre van dentro de cada rect
         areaFull = areaFull.withHeight (juce::jmax (10.0f, areaFull.getHeight() - reservedNormal));
@@ -15185,6 +15185,7 @@ void SpectrumEditor::layoutVizArea()
     // aca solo queda la barra de iconos de modulos.
     const int tabW = VizTabBar::preferredWidth();
     vizTabBar.setBounds (juce::jmax (0, (getWidth() - tabW) / 2), 46, tabW, 26);
+    vizTabBar.toFront (false); // v0.84: la flecha queda visible sobre los modulos al minimizar
 }
 
 //==============================================================================
