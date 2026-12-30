@@ -7399,7 +7399,7 @@ void SpectrumEditor::resized()
             if (! modFreeLayout && onlySpectrumModule() && spectrumBarRect.isEmpty()) // legado: % de altura cuando el Espectro es el unico modulo
                 graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
             // The delta lane geometry is shared by the curve and zone-bar views.
-            if (deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2))
+            if (deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2) && graph.getHeight() >= 200.0f) // v0.84 widgets: sin carril delta en el grafico chico
             {
                 const float laneH = juce::jmax (56.0f, graph.getHeight() * 0.30f);
                 deltaLane = graph.withTrimmedTop (graph.getHeight() - laneH);
@@ -7467,7 +7467,7 @@ void SpectrumEditor::resized()
     {
         if (! modFreeLayout && onlySpectrumModule())
             graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
-        if (deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2))
+        if (deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2) && graph.getHeight() >= 200.0f) // v0.84 widgets: sin carril delta en el grafico chico
         {
             const float laneH = juce::jmax (56.0f, graph.getHeight() * 0.30f);
             deltaLane = graph.withTrimmedTop (graph.getHeight() - laneH);
@@ -7786,6 +7786,7 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
     g.setColour (VizUi::darkBg());
     g.fillRect (graph.expanded (0, 1));
     g.setFont (12.0f);
+    const bool smallGraph = graph.getWidth() < 340.0f || graph.getHeight() < 200.0f; // v0.84 widgets: sin rotulos de ejes en el grafico chico
 
     float lo = topDb() - rangeDb();
     for (float d = std::ceil (lo / 5) * 5; d <= topDb(); d += 5)
@@ -7794,7 +7795,7 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
         g.setColour (d == 0 ? VizUi::grid() : VizUi::gridSoft());
         g.drawHorizontalLine (int (y), graph.getX(), graph.getRight());
         g.setColour (juce::Colour (0xff8799a7));
-        g.drawText (juce::String (int (d)), 5, int (y - 7), int (graph.getX() - 14), 14, juce::Justification::right);
+        if (! smallGraph) g.drawText (juce::String (int (d)), 5, int (y - 7), int (graph.getX() - 14), 14, juce::Justification::right);
     }
 
     if (range.getSelectedId() == 5)
@@ -7810,7 +7811,7 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
 
     g.setColour (juce::Colour (0xffa8b9c3));
     g.setFont (12.0f);
-    g.drawText ("dB", 15, int (graph.getY() - 20), 28, 18, juce::Justification::left);
+    if (! smallGraph) g.drawText ("dB", 15, int (graph.getY() - 20), 28, 18, juce::Justification::left);
 
     // Frequency ticks. When the graph is zoomed the fixed lists are too
     // sparse (and, filtered by lowHz/highHz, their out-of-view entries
@@ -7874,7 +7875,7 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
         else
             text = hz >= 1000 ? juce::String (int (hz / 1000)) + " k" : juce::String (int (hz));
         g.setColour (juce::Colour (0xff8598a6));
-        g.drawText (text, int (x - 18),
+        if (! smallGraph) g.drawText (text, int (x - 18),
                     int ((deltaStripActive() ? deltaLane.getBottom() : graph.getBottom()) + 8),
                     40, 16, juce::Justification::centred);
     }
@@ -8970,7 +8971,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
             g.fillRoundedRectangle (x - 50, y - 17, 100, 34, 8);
             g.setColour (juce::Colours::white);
             g.setFont (10.0f);
-            g.drawText (m.name, int (x - 48), int (y - 16), 96, 16, juce::Justification::centred, true);
+            if (graph.getWidth() >= 340.0f && graph.getHeight() >= 200.0f) g.drawText (m.name, int (x - 48), int (y - 16), 96, 16, juce::Justification::centred, true); // v0.84 widgets
             g.setFont (9.0f);
             g.drawText (juce::String (int (std::round (m.low))) + " - " + juce::String (int (std::round (m.high))) + " Hz",
                         int (x - 48), int (y), 96, 15, juce::Justification::centred, true);
@@ -9024,6 +9025,9 @@ void SpectrumEditor::paint (juce::Graphics& g)
             g.setColour (base.withAlpha (0.78f));
             g.drawRoundedRectangle (r, 8.0f, 1.0f);
 
+            // v0.84 widgets: en el grafico chico las burbujas se dibujan sin rotulos
+            if (graph.getWidth() >= 340.0f && graph.getHeight() >= 200.0f)
+            {
             g.setColour (textColour.withAlpha (0.92f));
             g.setFont (10.0f);
             g.drawText (b.name, r.reduced (5.0f, 1.0f).removeFromTop (17.0f),
@@ -9034,6 +9038,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
             g.setFont (9.0f);
             g.drawText (detail, r.reduced (5.0f, 1.0f).removeFromBottom (15.0f),
                         juce::Justification::centred, true);
+            }
         }
     }
 

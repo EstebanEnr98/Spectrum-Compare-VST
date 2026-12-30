@@ -271,6 +271,62 @@ public:
         // lugar: barras L/R + LUFS integrado grande + target. Solo dibujo.
         if (getWidth() < 300 || getHeight() < 180)
         {
+            // v0.84 widgets: micro tier (<110 px): LUFS-I protagonista, TRUE
+            // PEAK a la derecha (rojo si supera el techo) y, con alto para
+            // dos filas, picos L/R + LUFS-S + target abajo.
+            if (getHeight() < 110)
+            {
+                const juce::Colour mRed (0xffd23a3a);
+                auto mBody = getLocalBounds().withTrimmedTop (hideTitle ? 4 : 24).reduced (8, 3);
+                const float bh = (float) mBody.getHeight();
+                if (bh >= 12.0f)
+                {
+                    const bool twoRows = bh >= 44.0f;
+                    const float headH = twoRows ? bh * 0.58f : bh;
+                    const float valW = juce::jmin ((float) mBody.getWidth() * 0.55f, 170.0f);
+                    const float valFs = juce::jlimit (14.0f, 30.0f, headH * 0.62f);
+                    const float topOff = twoRows ? 11.0f : 0.0f;
+                    if (twoRows)
+                    {
+                        g.setColour (VizUi::dim());
+                        g.setFont (9.0f);
+                        g.drawText ("LUFS INTEGRADO", mBody.withHeight (11), juce::Justification::left, false);
+                    }
+                    g.setColour (VizUi::accent());
+                    g.setFont (juce::Font (valFs).boldened());
+                    g.drawText (fmtLUFS (lufsI),
+                                juce::Rectangle<float> ((float) mBody.getX(), (float) mBody.getY() + topOff, valW, juce::jmax (0.0f, headH - topOff)),
+                                juce::Justification::centredLeft, false);
+                    const float tpX = (float) mBody.getX() + valW + 8.0f;
+                    const juce::Rectangle<float> tpRect (tpX, (float) mBody.getY() + topOff,
+                                                         juce::jmax (0.0f, (float) mBody.getRight() - tpX),
+                                                         juce::jmax (0.0f, headH - topOff));
+                    if (tpRect.getWidth() > 34.0f)
+                    {
+                        g.setColour (VizUi::dim());
+                        g.setFont (9.0f);
+                        g.drawText ("TRUE PEAK", tpRect.withHeight (11.0f), juce::Justification::left, false);
+                        g.setColour (tpDb > ceiling ? mRed : VizUi::text());
+                        g.setFont (juce::Font (juce::jlimit (12.0f, 20.0f, valFs * 0.62f)).boldened());
+                        g.drawText (VizUi::fmt (tpDb) + " dBTP", tpRect.withTrimmedTop (11.0f),
+                                    juce::Justification::centredLeft, false);
+                    }
+                    if (twoRows)
+                    {
+                        const float rowY = (float) mBody.getY() + headH + 2.0f;
+                        g.setColour (VizUi::dim());
+                        g.setFont (10.5f);
+                        g.drawText ("L " + VizUi::fmt (pkL) + "  \u00b7  R " + VizUi::fmt (pkR)
+                                    + "  \u00b7  S " + fmtLUFS (lufsS)
+                                    + "  \u00b7  target " + juce::String (target, 1),
+                                    juce::Rectangle<float> ((float) mBody.getX(), rowY, (float) mBody.getWidth(),
+                                                            juce::jmax (0.0f, (float) mBody.getBottom() - rowY)),
+                                    juce::Justification::centredLeft, false);
+                    }
+                }
+                return;
+            }
+
             auto body = getLocalBounds().withTrimmedTop (hideTitle ? 8 : 30).reduced (10, 6);
             const float topT = (float) body.getY() + 4.0f;
             const float botT = (float) body.getBottom() - 18.0f;
@@ -465,6 +521,14 @@ public:
         g.fillAll (bg());
         paintTitle (g);
 
+        // v0.84 widgets: panel bajo/angosto -> correlacion numerica
+        // protagonista + barra, mini-rombo y checker en una linea.
+        if (getHeight() < 170 || getWidth() < 210)
+        {
+            paintWidget (g);
+            return;
+        }
+
         auto area = getLocalBounds().withTrimmedTop (30).reduced (14, 8);
         // v0.84 (auditoria): con modulos bajos el bloque inferior fijo de
         // 94 px dejaba el area negativa y todo se dibujaba cortado/encima.
@@ -569,6 +633,106 @@ public:
     }
 
 private:
+    // v0.84 widgets: datos clave de Phase en poco espacio: numero de
+    // correlacion grande (rojo si es negativa), su barra -1..+1, mini
+    // rombo/cuadrado Lissajous a la izquierda y checker/balance en una
+    // linea tenue (naranja si el checker marca REVISAR).
+    void paintWidget (juce::Graphics& g)
+    {
+        const float corr = juce::jlimit (-1.0f, 1.0f, proc.vizCorr.load());
+        const bool xyMode = proc.uiChoice (ParamIDs::phaseScopeDisplayMode) == 2;
+        auto body = getLocalBounds().withTrimmedTop (hideTitle ? 6 : 26).reduced (8, 5).toFloat();
+        if (body.getHeight() < 10.0f || body.getWidth() < 40.0f)
+            return;
+
+        const float diaSide = juce::jlimit (0.0f, juce::jmin (body.getHeight(), 130.0f), body.getWidth() * 0.34f);
+        if (diaSide >= 24.0f)
+        {
+            const juce::Rectangle<float> dia (body.getX(), body.getCentreY() - diaSide * 0.5f, diaSide, diaSide);
+            const float cx = dia.getCentreX(), cy = dia.getCentreY(), half = diaSide * 0.5f;
+            juce::Path shape;
+            if (xyMode)
+                shape.addRectangle (dia);
+            else
+            {
+                shape.startNewSubPath (cx, cy - half);
+                shape.lineTo (cx + half, cy);
+                shape.lineTo (cx, cy + half);
+                shape.lineTo (cx - half, cy);
+                shape.closeSubPath();
+            }
+            g.setColour (gridCol());
+            g.strokePath (shape, juce::PathStrokeType (1.0f));
+            g.setColour (gridSoft());
+            g.drawLine (cx, dia.getY(), cx, dia.getBottom(), 1.0f);
+            g.drawLine (dia.getX(), cy, dia.getRight(), cy, 1.0f);
+            g.saveState();
+            g.reduceClipRegion (shape);
+            g.drawImage (phaseImg, dia);
+            g.restoreState();
+        }
+
+        auto tx = diaSide >= 24.0f ? body.withTrimmedLeft (diaSide + 10.0f) : body;
+        const float th = tx.getHeight();
+        const bool labelRow = th >= 56.0f;
+        const float corrFs = juce::jlimit (16.0f, 38.0f, th * (labelRow ? 0.34f : 0.44f));
+        const float valTop = tx.getY() + (labelRow ? 11.0f : 0.0f);
+        const float valH = labelRow ? corrFs * 1.3f : juce::jmin (th, corrFs * 1.3f);
+
+        if (labelRow)
+        {
+            g.setColour (VizUi::dim());
+            g.setFont (9.0f);
+            g.drawText ("CORRELACION", juce::Rectangle<float> (tx.getX(), tx.getY(), tx.getWidth(), 11.0f),
+                        juce::Justification::left, false);
+        }
+        g.setColour (corr < 0.0f ? juce::Colour (0xffd23a3a) : VizUi::accent());
+        g.setFont (juce::Font (corrFs).boldened());
+        g.drawText ((corr >= 0.0f ? juce::String ("+") : juce::String ()) + juce::String (corr, 2),
+                    juce::Rectangle<float> (tx.getX(), valTop, tx.getWidth(), valH),
+                    juce::Justification::centredLeft, false);
+
+        // Barra de correlacion
+        float curY = valTop + valH + 3.0f;
+        const float bw = juce::jmin (tx.getWidth(), 280.0f);
+        if (curY + 14.0f <= tx.getBottom())
+        {
+            g.setColour (gridSoft());
+            g.fillRect (tx.getX(), curY, bw, 8.0f);
+            g.setColour (corr < 0.0f ? juce::Colour (0xffd23a3a) : VizUi::accent());
+            g.fillRect (tx.getX() + bw * (corr + 1.0f) * 0.5f - 2.0f, curY - 3.0f, 4.0f, 14.0f);
+            curY += 14.0f;
+            if (bw >= 170.0f && curY + 12.0f <= tx.getBottom())
+            {
+                g.setColour (VizUi::dim());
+                g.setFont (9.0f);
+                g.drawText ("-1", juce::Rectangle<float> (tx.getX(), curY, 24.0f, 11.0f), juce::Justification::left, false);
+                g.drawText ("+1", juce::Rectangle<float> (tx.getX() + bw - 24.0f, curY, 24.0f, 11.0f), juce::Justification::right, false);
+                curY += 12.0f;
+            }
+        }
+
+        // Checker + balance en una linea (si entra)
+        if (curY + 13.0f <= tx.getBottom() + 6.0f)
+        {
+            const float corrMin = proc.chkCorrMin.load (std::memory_order_relaxed);
+            const double below0 = proc.chkBelowZeroSec.load (std::memory_order_relaxed);
+            const float monoDrop = proc.chkMonoDropDb.load (std::memory_order_relaxed);
+            const bool bad = corrMin < 0.0f || below0 > 0.5 || monoDrop > 3.0f;
+            const float pl = std::pow (10.0f, proc.vizPeakL.load() / 20.0f);
+            const float pr = std::pow (10.0f, proc.vizPeakR.load() / 20.0f);
+            const float bal = (pl + pr > 1e-6f) ? juce::jlimit (-1.0f, 1.0f, (pr - pl) / (pr + pl)) : 0.0f;
+            auto sgn = [] (float v) { return juce::String (v >= 0.0f ? "+" : "") + juce::String (v, 2); };
+            g.setColour (bad ? juce::Colour (0xffffa61e) : VizUi::dim());
+            g.setFont (10.0f);
+            juce::String line = "min " + sgn (corrMin) + "  \u00b7  bal " + sgn (bal);
+            if (tx.getWidth() >= 210.0f)
+                line += "  \u00b7  <0: " + juce::String (below0, 1) + " s  \u00b7  mono -" + juce::String (monoDrop, 1) + " dB";
+            g.drawText (line, juce::Rectangle<float> (tx.getX(), curY, tx.getWidth(), 13.0f),
+                        juce::Justification::left, false);
+        }
+    }
+
     void updateDensity()
     {
         const int resIdx  = proc.uiChoice (ParamIDs::phaseScopeResolution);    // 0 very low, 1 medium, 2 very high
@@ -1705,6 +1869,13 @@ public:
         // Rejilla gris (frecuencias y tiempo)
         const float x0 = (float) plot.getX(), y0 = (float) plot.getY();
         const float w = (float) plot.getWidth(), h = (float) plot.getHeight();
+        if (widgetMode()) // v0.84 widgets: solo imagen + borde, sin rejilla ni rotulos
+        {
+            g.setColour (gridCol());
+            g.drawRect (x0, y0, w, h, 1.0f);
+            return;
+        }
+
         const float freqs[] = { 20.0f, 50.0f, 100.0f, 200.0f, 500.0f, 1000.0f, 2000.0f, 5000.0f, 10000.0f, 20000.0f };
         const char* fl[] = { "20", "50", "100", "200", "500", "1k", "2k", "5k", "10k", "20k" };
         g.setFont (11.0f);
@@ -1750,8 +1921,14 @@ private:
     std::vector<int> snapLens, rowLo, rowHi;
     std::vector<float> rowFr, acc;
 
+    // v0.84 widgets: panel chico = imagen a pantalla completa, sin ejes
+    // (los margenes de ejes dejaban el plot en negativo a 110x70).
+    bool widgetMode() const { return getHeight() < 150 || getWidth() < 260; }
+
     juce::Rectangle<int> plotRect() const
     {
+        if (widgetMode())
+            return getLocalBounds().reduced (3, 3);
         return getLocalBounds().withTrimmedTop (30).withTrimmedLeft (56).withTrimmedRight (14).withTrimmedBottom (36);
     }
 
