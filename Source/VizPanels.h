@@ -272,9 +272,10 @@ public:
         // lugar: barras L/R + LUFS integrado grande + target. Solo dibujo.
         if (getWidth() < 300 || getHeight() < 180)
         {
-            // v0.84 widgets: micro tier (<110 px): LUFS-I protagonista, TRUE
-            // PEAK a la derecha (rojo si supera el techo) y, con alto para
-            // dos filas, picos L/R + LUFS-S + target abajo.
+            // v0.84 widgets: micro tier (<110 px): A (mezcla) y B (referencia)
+            // como numeros grandes estilo foto ("A: -4.3 LUFS", con LUFS en
+            // letras chicas), uno al lado del otro. Con alto para dos filas,
+            // la segunda lleva picos L/R + LUFS-S + TP (y techo B en Ref B).
             if (getHeight() < 110)
             {
                 const juce::Colour mRed (0xffd23a3a);
@@ -282,45 +283,78 @@ public:
                 const float bh = (float) mBody.getHeight();
                 if (bh >= 12.0f)
                 {
+                    const float refLufs = proc.referenceIntegratedLufsLive();
+                    const bool haveRef = refLufs > -70.0f && refLufs < 10.0f;
+                    const bool haveMix = lufsI > -70.0f;
                     const bool twoRows = bh >= 44.0f;
                     const float headH = twoRows ? bh * 0.58f : bh;
-                    const float valW = juce::jmin ((float) mBody.getWidth() * 0.55f, 170.0f);
-                    const float valFs = juce::jlimit (14.0f, 30.0f, headH * 0.62f);
-                    const float topOff = twoRows ? 11.0f : 0.0f;
-                    if (twoRows)
+                    const float mx = (float) mBody.getX();
+                    const float bodyW = (float) mBody.getWidth();
+                    const bool wide = bodyW >= 260.0f;
+                    const float valFs = juce::jlimit (15.0f, 30.0f, headH * 0.66f);
+
+                    // "X: valor LUFS" centrado en su columna; si no entra, la
+                    // fuente se achica proporcional hasta que entre.
+                    auto drawValue = [&] (float colX, float colW, const char* letter, bool have, float v, float fsIn)
                     {
+                        const juce::String letTxt = juce::String (letter) + ":";
+                        const juce::String valTxt = have ? juce::String (v, 1) : juce::String ("--");
+                        float fs = fsIn;
+                        auto fLet = juce::Font (juce::jlimit (9.0f, 13.0f, fs * 0.45f)).boldened();
+                        auto fVal = juce::Font (fs).boldened();
+                        auto fUnit = juce::Font (juce::jlimit (7.5f, 11.0f, fs * 0.38f));
+                        float wLet = (float) fLet.getStringWidth (letTxt);
+                        float wVal = (float) fVal.getStringWidth (valTxt);
+                        float wUnit = (float) fUnit.getStringWidth ("LUFS");
+                        float total = wLet + 3.0f + wVal + 4.0f + wUnit;
+                        if (total > colW && total > 0.0f)
+                        {
+                            const float k = colW / total;
+                            fs *= k;
+                            fLet = juce::Font (juce::jmax (7.5f, fs * 0.45f)).boldened();
+                            fVal = juce::Font (juce::jmax (8.0f, fs)).boldened();
+                            fUnit = juce::Font (juce::jmax (7.0f, fs * 0.38f));
+                            wLet = (float) fLet.getStringWidth (letTxt);
+                            wVal = (float) fVal.getStringWidth (valTxt);
+                            wUnit = (float) fUnit.getStringWidth ("LUFS");
+                            total = wLet + 3.0f + wVal + 4.0f + wUnit;
+                        }
+                        float x = colX + juce::jmax (0.0f, (colW - total) * 0.5f);
+                        const juce::Rectangle<float> row (0.0f, (float) mBody.getY(), 0.0f, headH);
                         g.setColour (VizUi::dim());
-                        g.setFont (9.0f);
-                        g.drawText ("LUFS INTEGRADO", mBody.withHeight (11), juce::Justification::left, false);
-                    }
-                    g.setColour (VizUi::accent());
-                    g.setFont (juce::Font (valFs).boldened());
-                    g.drawText (fmtLUFS (lufsI),
-                                juce::Rectangle<float> ((float) mBody.getX(), (float) mBody.getY() + topOff, valW, juce::jmax (0.0f, headH - topOff)),
-                                juce::Justification::centredLeft, false);
-                    const float tpX = (float) mBody.getX() + valW + 8.0f;
-                    const juce::Rectangle<float> tpRect (tpX, (float) mBody.getY() + topOff,
-                                                         juce::jmax (0.0f, (float) mBody.getRight() - tpX),
-                                                         juce::jmax (0.0f, headH - topOff));
-                    if (tpRect.getWidth() > 34.0f)
+                        g.setFont (fLet);
+                        g.drawText (letTxt, juce::Rectangle<float> (x, row.getY(), wLet + 2.0f, headH), juce::Justification::centredLeft, false);
+                        x += wLet + 3.0f;
+                        g.setColour (have ? VizUi::accent() : VizUi::dim());
+                        g.setFont (fVal);
+                        g.drawText (valTxt, juce::Rectangle<float> (x, row.getY(), wVal + 2.0f, headH), juce::Justification::centredLeft, false);
+                        x += wVal + 4.0f;
+                        g.setColour (VizUi::dim());
+                        g.setFont (fUnit);
+                        g.drawText ("LUFS", juce::Rectangle<float> (x, row.getY(), wUnit + 2.0f, headH), juce::Justification::centredLeft, false);
+                    };
+
+                    const float colAW = wide ? bodyW * 0.5f : bodyW * 0.58f;
+                    drawValue (mx, colAW, "A", haveMix, lufsI, valFs);
+                    drawValue (mx + colAW, bodyW - colAW, "B", haveRef, refLufs, wide ? valFs : valFs * 0.7f);
+                    if (wide && headH >= 20.0f)
                     {
-                        g.setColour (VizUi::dim());
-                        g.setFont (9.0f);
-                        g.drawText (refBMode ? juce::String ("TRUE PEAK ") + "\u00b7 TECHO B " + juce::String (ceiling, 1) : "TRUE PEAK", tpRect.withHeight (11.0f), juce::Justification::left, false); // (String + const char*: decodifica UTF-8)
-                        g.setColour (tpDb > ceiling ? mRed : VizUi::text());
-                        g.setFont (juce::Font (juce::jlimit (12.0f, 20.0f, valFs * 0.62f)).boldened());
-                        g.drawText (VizUi::fmt (tpDb) + " dBTP", tpRect.withTrimmedTop (11.0f),
-                                    juce::Justification::centredLeft, false);
+                        g.setColour (juce::Colour (0xff2c2c2c));
+                        g.drawVerticalLine (int (mx + colAW), (float) mBody.getY() + 4.0f, (float) mBody.getY() + headH - 4.0f);
                     }
+
                     if (twoRows)
                     {
                         const float rowY = (float) mBody.getY() + headH + 2.0f;
-                        g.setColour (VizUi::dim());
-                        g.setFont (10.5f);
-                        g.drawText ("L " + VizUi::fmt (pkL) + "  \u00b7  R " + VizUi::fmt (pkR)
-                                    + "  \u00b7  S " + fmtLUFS (lufsS)
-                                    + "  \u00b7  target " + juce::String (target, 1),
-                                    juce::Rectangle<float> ((float) mBody.getX(), rowY, (float) mBody.getWidth(),
+                        g.setColour (tpDb > ceiling ? mRed : VizUi::dim());
+                        g.setFont (10.0f);
+                        juce::String line = "L " + VizUi::fmt (pkL) + "  \u00b7  R " + VizUi::fmt (pkR)
+                                          + "  \u00b7  S " + fmtLUFS (lufsS)
+                                          + "  \u00b7  TP " + VizUi::fmt (tpDb);
+                        line += refBMode ? "  \u00b7  techo B " + juce::String (ceiling, 1)
+                                         : "  \u00b7  target " + juce::String (target, 1);
+                        g.drawText (line,
+                                    juce::Rectangle<float> (mx, rowY, bodyW,
                                                             juce::jmax (0.0f, (float) mBody.getBottom() - rowY)),
                                     juce::Justification::centredLeft, false);
                     }
