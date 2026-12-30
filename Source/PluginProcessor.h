@@ -253,7 +253,7 @@ public:
     float referenceIntegratedLufsLive() const;
 
     // Monitor utilities.
-    void setMonitorMode (int mode); // v0.84: 0 passthrough, 1 mid (mono), 2 side
+    void setMonitorMode (int mode); // v0.84: 0 passthrough, 1 mid (mono), 2 side matriz, 3 side mono (Metric AB)
     int getMonitorMode() const;
     // v0.78: reinicio REAL de la medicion LUFS (recrea el estado ebur128 en
     // el hilo de audio en el proximo bloque) y de las estadisticas QC/fase.
@@ -671,7 +671,7 @@ private:
     std::atomic<float>  mixGainDbValue{0.0f};
     std::atomic<float>  refStreamGainDbValue{0.0f};
     std::atomic<float>  refIntegratedLufsDb{-120.0f};
-    std::atomic<int>    monitorModeValue{0}; // v0.84: 0 pasa, 1 mid, 2 side
+    std::atomic<int>    monitorModeValue{0}; // v0.84: 0 pasa, 1 mid, 2 side matriz, 3 side mono
     std::atomic<int>    refSampleOffsetValue{0};
     std::atomic<int>    loudnessMatchModeValue{0};
     std::atomic<float>  loudnessTargetLufsValue{-14.0f};

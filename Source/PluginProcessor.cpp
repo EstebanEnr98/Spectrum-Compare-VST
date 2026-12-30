@@ -1573,6 +1573,14 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             outL = side;
             outR = -side;
         }
+        else if (monMode == 3)
+        {
+            // v0.84: Side mono ESTILO Metric AB (verificado: correlacion +1
+            // y picos > 0 dBFS): (L-R) SIN dividir, plegado a ambos
+            // canales. Suena +6.02 dB vs el modo 2 y puede superar 0 dBFS.
+            const float sideMono = outL - outR;
+            outL = outR = sideMono;
+        }
 
         if (monHpOn)
         {
@@ -2390,7 +2398,7 @@ float SpectrumProcessor::referenceIntegratedLufsLive() const
     return live > -119.0f ? live : refIntegratedLufsDb.load();
 }
 
-void SpectrumProcessor::setMonitorMode (int mode) { monitorModeValue.store (juce::jlimit (0, 2, mode), std::memory_order_relaxed); }
+void SpectrumProcessor::setMonitorMode (int mode) { monitorModeValue.store (juce::jlimit (0, 3, mode), std::memory_order_relaxed); }
 int SpectrumProcessor::getMonitorMode() const      { return monitorModeValue.load (std::memory_order_relaxed); }
 
 void SpectrumProcessor::resetLoudnessMeasurement()

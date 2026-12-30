@@ -844,7 +844,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         "de Ultimate Reference (compensacion de pendiente anclada en 1 kHz). No cambia "
         "la medicion ni el audio; conserva las diferencias entre instrumentos."));
 
-    channel.addItemList (juce::StringArray ("Mono (L+R)/2", "L", "R", scUtf8 ("Estéreo (potencia L/R)"), "Side (L-R)/2"), 1);
+    channel.addItemList (juce::StringArray ("Mono (L+R)/2", "L", "R", scUtf8 ("Estéreo (potencia L/R)"), "Side (L-R)/2", "Side mono (L-R)"), 1); // v0.84: id 6 = side mono estilo Metric AB
     channel.setSelectedId (1);
 
     // v0.78/v0.81/v0.83: toggles HP/BP/LP de monitor (solo escucha). La
@@ -922,12 +922,13 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         processor.setMonitorMode (1); // v0.84: Mid tambien suena en mono
     };
     sideQuickButton.setClickingTogglesState (true);
-    sideQuickButton.setToggleState (channel.getSelectedId() == 5, juce::dontSendNotification);
-    sideQuickButton.setTooltip (scUtf8 ("Canal Side (L-R)/2 de mezcla y referencia: se ve y se escucha solo el side"));
+    sideQuickButton.setToggleState (channel.getSelectedId() == 5 || channel.getSelectedId() == 6, juce::dontSendNotification);
+    sideQuickButton.setTooltip (scUtf8 ("Canal Side de mezcla y referencia (la vista es la misma): clic = matriz (L-R)/2 antifase; otro clic = Side mono (L-R) plegado estilo Metric AB (+6 dB, puede superar 0 dBFS)"));
     sideQuickButton.onClick = [this]
     {
-        this->channel.setSelectedId (5, juce::sendNotificationSync);
-        processor.setMonitorMode (2); // v0.84: Side tambien suena solo el side
+        // v0.84: cicla entre Side matriz (id 5, modo 2) y Side mono (id 6, modo 3)
+        const bool monoVariant = processor.getMonitorMode() == 3;
+        this->channel.setSelectedId (monoVariant ? 5 : 6, juce::sendNotificationSync);
     };
     stereoQuickButton.setClickingTogglesState (true); // v0.82: vuelta a Stereo (potencia L/R, id 4)
     stereoQuickButton.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
@@ -1147,10 +1148,16 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     };
     channel.onChange = [this]
     {
-        processor.analysisChannel.store (channel.getSelectedId() - 1);
-        // v0.84: el canal tambien manda en el audio (Mid=mono, Side=solo side)
+        // v0.84: el canal tambien manda en el audio (Mid=mono, Side=solo side).
+        // Id 6 = Side mono estilo Metric AB: misma vista que Side (canal 4)
+        // pero audio plegado a mono sin dividir (modo monitor 3).
         const int chanSelId = channel.getSelectedId();
-        processor.setMonitorMode (chanSelId == 1 ? 1 : (chanSelId == 5 ? 2 : 0));
+        processor.analysisChannel.store (chanSelId == 6 ? 4 : chanSelId - 1);
+        int monMode = 0;
+        if (chanSelId == 1) monMode = 1;
+        else if (chanSelId == 5) monMode = 2;
+        else if (chanSelId == 6) monMode = 3;
+        processor.setMonitorMode (monMode);
         history.fill (0);
         historyRight.fill (0);
         historyRef.fill (0);
@@ -1159,10 +1166,11 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         resetBandState();
         stereoButton.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
         monoButton.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
-        sideButton.setToggleState (channel.getSelectedId() == 5, juce::dontSendNotification);
+        sideButton.setToggleState (channel.getSelectedId() == 5 || channel.getSelectedId() == 6, juce::dontSendNotification);
         juce::String chanStatus;
         if (chanSelId == 1)       chanStatus = scUtf8 ("Canal Mid: se ve y se escucha en mono");
-        else if (chanSelId == 5)  chanStatus = scUtf8 ("Canal Side: se ve y se escucha solo el side");
+        else if (chanSelId == 5)  chanStatus = scUtf8 ("Canal Side: se ve y se escucha solo el side (matriz)");
+        else if (chanSelId == 6)  chanStatus = scUtf8 ("Canal Side mono (estilo Metric AB): se escucha plegado a mono, +6 dB");
         else                      chanStatus = scUtf8 ("Canal de análisis cambiado; el audio no se modifica");
         status.setText (chanStatus, juce::dontSendNotification);
     };
@@ -1524,10 +1532,10 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         applyAnalyzerProfile (2);
     }
 
-    processor.analysisChannel.store (channel.getSelectedId() - 1);
+    processor.analysisChannel.store (channel.getSelectedId() == 6 ? 4 : channel.getSelectedId() - 1); // v0.84: id 6 = side mono (vista side)
     stereoButton.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
     monoButton.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
-    sideButton.setToggleState (channel.getSelectedId() == 5, juce::dontSendNotification);
+    sideButton.setToggleState (channel.getSelectedId() == 5 || channel.getSelectedId() == 6, juce::dontSendNotification);
 
     double savedGain = double (processor.getUiSetting ("bubbleGain", 0.0));
     displayGain.setValue (savedGain, juce::dontSendNotification);
@@ -2554,6 +2562,7 @@ void SpectrumEditor::showSettingsMenu()
     menu.addItem (15019, scUtf8 ("Copiar curva EQ sugerida"));
     menu.addItem (15020, scUtf8 ("Canal Mid (L+R)/2"), true, channel.getSelectedId() == 1);
     menu.addItem (15021, scUtf8 ("Canal Side (L-R)/2"), true, channel.getSelectedId() == 5);
+    menu.addItem (15029, scUtf8 ("Canal Side mono (L-R) estilo Metric AB"), true, channel.getSelectedId() == 6); // v0.84
     menu.addItem (15024, scUtf8 ("Canal Stereo (potencia L/R)"), true, channel.getSelectedId() == 4); // v0.82
     menu.addItem (15025, scUtf8 ("Panel de filtros de escucha…"), true, false); // v0.83
     menu.addItem (15026, scUtf8 ("Restablecer layout de módulos"), true, false); // v0.84
@@ -2788,6 +2797,11 @@ void SpectrumEditor::showSettingsMenu()
         if (choice == 15021)
         {
             safe->channel.setSelectedId (5, juce::sendNotificationSync);
+            return;
+        }
+        if (choice == 15029) // v0.84: Side mono plegado (estilo Metric AB)
+        {
+            safe->channel.setSelectedId (6, juce::sendNotificationSync);
             return;
         }
         if (choice == 15025) // v0.83
@@ -3648,7 +3662,7 @@ void SpectrumEditor::layoutSpectrumSectionControls()
             {
                 auto canalMid = secRect (0, 2);
                 canalMid.setY (canalMid.getY() + 18);
-                placeInSection (canalMid, { { &midQuickButton, 76 }, { &sideQuickButton, 76 }, { &stereoQuickButton, 92 } });
+                placeInSection (canalMid, { { &midQuickButton, 76 }, { &sideQuickButton, 104 }, { &stereoQuickButton, 92 } }); // v0.84: 104 para "Side mono"
             }
             placeInSection (secRect (1, 0), { { &hpFilterBtn, 52 }, { &bpFilterBtn, 52 }, { &lpFilterBtn, 52 }, { &filterBoxBtn, 76 } }); // v0.83: +BP +panel
             placeInSection (secRect (1, 1), { { &tonalButton, 62 }, { &tonalOnlyButton, 88 }, { &eqButton, 84 }, { &snapButton, 72 } }); // v0.81: + Solo tonal
@@ -10166,8 +10180,13 @@ void SpectrumEditor::timerCallback()
     }
     if (midQuickButton.getToggleState() != (channel.getSelectedId() == 1))
         midQuickButton.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
-    if (sideQuickButton.getToggleState() != (channel.getSelectedId() == 5))
-        sideQuickButton.setToggleState (channel.getSelectedId() == 5, juce::dontSendNotification);
+    if (sideQuickButton.getToggleState() != (channel.getSelectedId() == 5 || channel.getSelectedId() == 6))
+        sideQuickButton.setToggleState (channel.getSelectedId() == 5 || channel.getSelectedId() == 6, juce::dontSendNotification);
+    {
+        const juce::String wantSideText = channel.getSelectedId() == 6 ? "Side mono" : "S (Side)";
+        if (sideQuickButton.getButtonText() != wantSideText)
+            sideQuickButton.setButtonText (wantSideText);
+    }
     if (stereoQuickButton.getToggleState() != (channel.getSelectedId() == 4)) // v0.82
         stereoQuickButton.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
         refreshMonitorFilterButtons(); // v0.83: toggles HP/BP/LP sincronizados con Ajustes/panel
@@ -10289,7 +10308,7 @@ void SpectrumEditor::timerCallback()
             const float* rtaR = samplesRawR.data();
             if (chMode == 2)      rtaR = rtaL;                       // L
             else if (chMode == 3) rtaL = rtaR;                       // R
-            else if (chMode == 5) { rtaL = samples.data(); rtaR = samples.data(); } // Side
+            else if (chMode == 5 || chMode == 6) { rtaL = samples.data(); rtaR = samples.data(); } // Side (6 = side mono, misma vista)
 
             rtaLive.process (rtaL, rtaR, SpectrumProcessor::hop);
             if (hasReference)
@@ -10303,7 +10322,7 @@ void SpectrumEditor::timerCallback()
                 const float* rtaRefR = samplesRawRefR.data();
                 if (chMode == 2)      rtaRefR = rtaRefL;
                 else if (chMode == 3) rtaRefL = rtaRefR;
-                else if (chMode == 5)
+                else if (chMode == 5 || chMode == 6)
                 {
                     for (int s = 0; s < SpectrumProcessor::hop; ++s)
                         refSideBuf[size_t (s)] = 0.5f * (samplesRawRefL[size_t (s)]
