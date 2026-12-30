@@ -36,9 +36,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     params.push_back (choiceSync  (ParamIDs::peakMeterScale,       { "0.5x", "0.75x", "1.0x", "1.5x", "2.0x" }, 2));
     params.push_back (choiceSync  (ParamIDs::loudnessUpdateBlocks, { "1 bloque (10 ms)", "2 bloques (21 ms)", "4 bloques (43 ms)", "8 bloques (85 ms)", "16 bloques (171 ms)", "32 bloques (310 ms)" }, 3));
     // v0.78: presets de entrega (el editor aplica LUFS/techo al elegir preset).
-    params.push_back (choiceSync  (ParamIDs::loudnessTargetPreset, { "Personalizado", "EBU R128 (-23 LUFS)", "ATSC A/85 (-24 LUFS)", "Streaming (-14 LUFS)", "Podcast (-16 LUFS)" }, 3));
+    params.push_back (choiceSync  (ParamIDs::loudnessTargetPreset, { "Personalizado", "EBU R128 (-23 LUFS)", "ATSC A/85 (-24 LUFS)", "Streaming (-14 LUFS)", "Podcast (-16 LUFS)", "Ref. B (en vivo)" }, 3));
     params.push_back (floatSync   (ParamIDs::loudnessTargetLufs, -40.0f, 0.0f, -14.0f, 0.1f));
-    params.push_back (floatSync   (ParamIDs::loudnessTruePeakCeiling, -6.0f, 0.0f, -1.0f, 0.1f));
+    params.push_back (floatSync   (ParamIDs::loudnessTruePeakCeiling, -6.0f, 6.0f, -1.0f, 0.1f)); // v0.84: hasta +6 (el TP en vivo de B puede superar 0 sin limiting)
     // v0.78: monitor HP/LP (escucha).
     params.push_back (booleanSync (ParamIDs::monitorHpEnabled, false));
     params.push_back (floatSync   (ParamIDs::monitorHpFreq, 10.0f, 2000.0f, 30.0f, 1.0f)); // v0.81: rango amplio (arrastre en el grafico)

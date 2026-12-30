@@ -530,7 +530,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
 
     meterPreset.addItemList (juce::StringArray ("Personalizado", "EBU R128 (-23 LUFS)",
                                                 "ATSC A/85 (-24 LUFS)", "Streaming (-14 LUFS)",
-                                                "Podcast (-16 LUFS)"), 1);
+                                                "Podcast (-16 LUFS)", "Ref. B (en vivo)"), 1); // v0.84: id 6 = preset idx 5, sigue el LUFS/TP de B en vivo
     meterPreset.setSelectedId (processor.uiChoice (ParamIDs::loudnessTargetPreset) + 1,
                                juce::dontSendNotification);
     meterPreset.setTooltip (scUtf8 ("Preset de entrega LUFS (aplica target y techo true-peak)"));
@@ -10139,6 +10139,25 @@ void SpectrumEditor::timerCallback()
         }
     }
 
+    // v0.84: preset "Ref. B (en vivo)" (idx 5): el target LUFS y el techo
+    // true-peak SIGUEN en vivo a la referencia B (loop/stream), adoptando
+    // ambos valores; cuantizado a 0.1 dB para no escribir el parametro en
+    // cada tick. Sin B valida no se toca nada (queda el ultimo objetivo).
+    if (processor.uiChoice (ParamIDs::loudnessTargetPreset) == 5)
+    {
+        const float refLufs = processor.referenceIntegratedLufsLive();
+        if (refLufs > -70.0f && refLufs < 10.0f
+            && std::abs (refLufs - processor.uiFloat (ParamIDs::loudnessTargetLufs)) > 0.05f)
+            setFloatParam (ParamIDs::loudnessTargetLufs, refLufs);
+
+        float refTp = processor.referenceTruePeakLive();
+        if (refTp <= -119.0f)
+            refTp = processor.referencePeakDb (-1); // fallback: pico de muestra del archivo cargado
+        if (refTp > -119.0f
+            && std::abs (refTp - processor.uiFloat (ParamIDs::loudnessTruePeakCeiling)) > 0.05f)
+            setFloatParam (ParamIDs::loudnessTruePeakCeiling, refTp);
+    }
+
     // v0.80: sync de las sub-barras por modulo (etiquetas, historial, preset).
     syncSubBarLabels();
     if (meterHistBtn.getToggleState() != lufsHistoryEnabled)
@@ -10147,6 +10166,15 @@ void SpectrumEditor::timerCallback()
         const int presetIdx = processor.uiChoice (ParamIDs::loudnessTargetPreset);
         if (meterPreset.getSelectedId() != presetIdx + 1)
             meterPreset.setSelectedId (presetIdx + 1, juce::dontSendNotification);
+        if (presetIdx == 5) // v0.84: el item muestra el LUFS vivo de B
+        {
+            const float refLufs = processor.referenceIntegratedLufsLive();
+            const juce::String t = (refLufs > -70.0f && refLufs < 10.0f)
+                ? "Ref. B: " + juce::String (refLufs, 1) + " LUFS"
+                : juce::String ("Ref. B (en vivo)");
+            if (meterPreset.getItemText (6) != t)
+                meterPreset.changeItemText (6, t);
+        }
     }
 
     // v0.78: captura para el mapa tonal (percentiles p10/p50/p90).

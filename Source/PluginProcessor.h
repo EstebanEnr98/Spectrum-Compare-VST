@@ -251,6 +251,7 @@ public:
     // v0.23 fix: integrado EN VIVO de la referencia (fallback al de archivo)
     // mientras no haya frames de ref medidos).
     float referenceIntegratedLufsLive() const;
+    float referenceTruePeakLive() const; // v0.84: TP en vivo de la referencia (dBTP, -120 = sin medicion)
 
     // Monitor utilities.
     void setMonitorMode (int mode); // v0.84: 0 passthrough, 1 mid (mono), 2 side matriz, 3 side mono (Metric AB)
@@ -746,6 +747,7 @@ private:
     int refLoudnessChannels = 0;
     size_t refLoudnessSamples = 0;
     std::atomic<float> refLufsIntegratedLive{-120.0f};
+    std::atomic<float> refTruePeakLiveDb{-120.0f}; // v0.84: TP vivo de la ref (ebur128 4x, maximo acumulado)
     std::vector<float> refLoudScratch;
     std::vector<float> rmsHistory;
     size_t rmsIndex = 0, rmsCount = 0;

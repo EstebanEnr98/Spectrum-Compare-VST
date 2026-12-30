@@ -256,6 +256,7 @@ public:
         const float target = proc.uiFloat (ParamIDs::loudnessTargetLufs);
         const float ceiling = proc.uiFloat (ParamIDs::loudnessTruePeakCeiling);
         const bool haveI = lufsI > -70.0f && lufsI < 10.0f;
+        const bool refBMode = proc.uiChoice (ParamIDs::loudnessTargetPreset) == 5; // v0.84: target/techo siguen a B en vivo
         const float gainToTarget = haveI ? target - lufsI : 0.0f;
         const float predTp = tpDb > -119.0f ? tpDb + gainToTarget : -120.0f;
 
@@ -305,7 +306,7 @@ public:
                     {
                         g.setColour (VizUi::dim());
                         g.setFont (9.0f);
-                        g.drawText ("TRUE PEAK", tpRect.withHeight (11.0f), juce::Justification::left, false);
+                        g.drawText (refBMode ? "TRUE PEAK \u00b7 TECHO B " + juce::String (ceiling, 1) : "TRUE PEAK", tpRect.withHeight (11.0f), juce::Justification::left, false);
                         g.setColour (tpDb > ceiling ? mRed : VizUi::text());
                         g.setFont (juce::Font (juce::jlimit (12.0f, 20.0f, valFs * 0.62f)).boldened());
                         g.drawText (VizUi::fmt (tpDb) + " dBTP", tpRect.withTrimmedTop (11.0f),
@@ -355,7 +356,8 @@ public:
                         juce::Justification::centredLeft, false);
             g.setColour (VizUi::dim());
             g.setFont (10.0f);
-            g.drawText ("target " + juce::String (target, 1) + " LUFS · TP " + VizUi::fmt (tpDb) + " dBTP",
+            g.drawText (refBMode ? "target Ref B " + juce::String (target, 1) + " LUFS · TP " + VizUi::fmt (tpDb) + " · techo B " + juce::String (ceiling, 1)
+                                 : "target " + juce::String (target, 1) + " LUFS · TP " + VizUi::fmt (tpDb) + " dBTP",
                         juce::Rectangle<float> (tx, botT - 14.0f, tw, 13.0f), juce::Justification::centredLeft, false);
             return;
         }
@@ -431,11 +433,13 @@ public:
             { "MOMENTANEO (400 ms)", fmtLUFS (lufsM),
               "max " + fmtLUFS (proc.lufsMomentaryMax.load()) + " @" + fmtTime (proc.lufsMomentaryMaxSec.load()), false },
             { "TRUE PEAK MAX", VizUi::fmt (tpDb) + " dBTP",
-              "sobre techo (" + juce::String (ceiling, 1) + "): " + juce::String (proc.measTruePeakOverCeiling.load()), tpDb > ceiling },
-            { "TARGET", juce::String (target, 1) + " LUFS",
+              refBMode ? "techo Ref B " + juce::String (ceiling, 1) + " \u00b7 sobre: " + juce::String (proc.measTruePeakOverCeiling.load())
+                       : "sobre techo (" + juce::String (ceiling, 1) + "): " + juce::String (proc.measTruePeakOverCeiling.load()), tpDb > ceiling },
+            { refBMode ? "TARGET · REF B" : "TARGET", juce::String (target, 1) + " LUFS",
               haveI ? juce::String ("ganancia ") + (gainToTarget >= 0 ? "+" : "") + juce::String (gainToTarget, 1) + " dB" : juce::String ("sin medicion"), false },
             { "TP AL NORMALIZAR", predTp <= -119.0f ? juce::String ("--") : juce::String (predTp, 1) + " dBTP",
-              predTp <= -119.0f ? juce::String ("--") : juce::String ("techo ") + juce::String (ceiling, 1) + " dBTP", predTp > ceiling },
+              refBMode ? juce::String ("techo Ref B ") + juce::String (ceiling, 1) + " dBTP"
+                       : (predTp <= -119.0f ? juce::String ("--") : juce::String ("techo ") + juce::String (ceiling, 1) + " dBTP"), predTp > ceiling },
         };
         const float gap = 8.0f;
         const float boxW = juce::jmax (90.0f, (body.getWidth() - gap) * 0.5f);

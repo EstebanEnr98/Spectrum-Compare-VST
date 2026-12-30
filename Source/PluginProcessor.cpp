@@ -381,6 +381,7 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     refLoudnessChannels = 0;
     refLoudnessSamples = 0;
     refLufsIntegratedLive.store (-120.0f, std::memory_order_relaxed);
+    refTruePeakLiveDb.store (-120.0f, std::memory_order_relaxed); // v0.84
 
     // v0.23 fix: precarga la tabla de re-muestreo si ya hay referencia.
     // v0.84 (auditoria): antes leia `active` sin lock; ahora copia el
@@ -1176,10 +1177,11 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         refLoudnessChannels = ref ? juce::jlimit (1, 2, ref->audio.getNumChannels()) : 0;
         refLoudnessSamples = 0;
         refLufsIntegratedLive.store (-120.0f, std::memory_order_relaxed);
+        refTruePeakLiveDb.store (-120.0f, std::memory_order_relaxed); // v0.84: TP vivo se reinicia con la referencia
         if (ref != nullptr && refLoudnessChannels > 0)
             refLoudnessState = ebur128_init (unsigned (refLoudnessChannels),
                                              (unsigned long) std::llround (pluginSr),
-                                             int (EBUR128_MODE_I | EBUR128_MODE_HISTOGRAM));
+                                             int (EBUR128_MODE_I | EBUR128_MODE_HISTOGRAM | EBUR128_MODE_TRUE_PEAK)); // v0.84: + true peak vivo de B
     }
     if (refLoudnessState != nullptr && int (refLoudScratch.size()) < numSamples * 2)
         refLoudScratch.resize (size_t (numSamples * 2));
@@ -1711,6 +1713,21 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             && ebur128_loudness_global (refLoudnessState, &refIntegrated) == EBUR128_SUCCESS
             && std::isfinite (refIntegrated))
             refLufsIntegratedLive.store (float (refIntegrated), std::memory_order_relaxed);
+        // v0.84: TP verdadero EN VIVO de la referencia (maximo acumulado del
+        // stream B, oversampling 4x de libebur128): alimenta el modo
+        // "Ref. B (en vivo)" del Meter (target + techo adoptados de B).
+        if (refLoudnessSamples >= size_t (std::ceil (pluginSr * 0.4)))
+        {
+            float tpDbLive = -120.0f;
+            for (int c = 0; c < refLoudnessChannels; ++c)
+            {
+                double v = 0.0;
+                if (ebur128_true_peak (refLoudnessState, unsigned (c), &v) == EBUR128_SUCCESS && v > 0.0)
+                    tpDbLive = juce::jmax (tpDbLive, juce::Decibels::gainToDecibels (float (v), -120.0f));
+            }
+            if (tpDbLive > -119.0f)
+                refTruePeakLiveDb.store (tpDbLive, std::memory_order_relaxed);
+        }
     }
 
     // v0.21 Match %: ancho y crest de la referencia para el editor.
@@ -2397,6 +2414,11 @@ float SpectrumProcessor::referenceIntegratedLufsLive() const
 {
     const float live = refLufsIntegratedLive.load (std::memory_order_relaxed);
     return live > -119.0f ? live : refIntegratedLufsDb.load();
+}
+
+float SpectrumProcessor::referenceTruePeakLive() const
+{
+    return refTruePeakLiveDb.load (std::memory_order_relaxed);
 }
 
 void SpectrumProcessor::setMonitorMode (int mode) { monitorModeValue.store (juce::jlimit (0, 3, mode), std::memory_order_relaxed); }
