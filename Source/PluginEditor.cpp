@@ -14274,6 +14274,8 @@ void SpectrumEditor::applyLayoutPreset (const juce::ValueTree& preset)
 void SpectrumEditor::promptSaveLayoutPreset (bool overwrite, const juce::String& initialName)
 {
     auto* dialog = new LayoutPresetSaveDialog (overwrite, initialName);
+    addAndMakeVisible (dialog); // sin esto el modal no se muestra (no tiene peer ni padre)
+    dialog->toFront (true);
     const int w = 460, hh = 300;
     dialog->setBounds (juce::jlimit (4, juce::jmax (4, getWidth() - w - 4), (getWidth() - w) / 2),
                        juce::jlimit (4, juce::jmax (4, getHeight() - hh - 4), (getHeight() - hh) / 2), w, hh);
@@ -14335,6 +14337,13 @@ void SpectrumEditor::promptSaveLayoutPreset (bool overwrite, const juce::String&
             doSave();
         }
     }), true);
+
+    if (safeDialog != nullptr)
+    {
+        safeDialog->nameEditor.grabKeyboardFocus();
+        if (initialName.isNotEmpty())
+            safeDialog->nameEditor.selectAll();
+    }
 }
 
 
