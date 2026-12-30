@@ -306,7 +306,7 @@ public:
                     {
                         g.setColour (VizUi::dim());
                         g.setFont (9.0f);
-                        g.drawText (refBMode ? "TRUE PEAK \u00b7 TECHO B " + juce::String (ceiling, 1) : "TRUE PEAK", tpRect.withHeight (11.0f), juce::Justification::left, false);
+                        g.drawText (refBMode ? juce::String ("TRUE PEAK ") + "\u00b7 TECHO B " + juce::String (ceiling, 1) : "TRUE PEAK", tpRect.withHeight (11.0f), juce::Justification::left, false); // (String + const char*: decodifica UTF-8)
                         g.setColour (tpDb > ceiling ? mRed : VizUi::text());
                         g.setFont (juce::Font (juce::jlimit (12.0f, 20.0f, valFs * 0.62f)).boldened());
                         g.drawText (VizUi::fmt (tpDb) + " dBTP", tpRect.withTrimmedTop (11.0f),
@@ -423,7 +423,7 @@ public:
         g.drawText ("R", juce::Rectangle<float> (barX[1], bot + 4.0f, 22.0f, 14.0f), juce::Justification::centred, false);
 
         // Cajas de medicion (2 columnas x 3 filas).
-        struct Box { const char* label; juce::String value; juce::String sub; bool warn; };
+        struct Box { juce::String label; juce::String value; juce::String sub; bool warn; };
         const Box boxes[6] = {
             { "LUFS INTEGRADO", fmtLUFS (lufsI),
               (lra > 0.01f ? juce::String ("LRA ") + VizUi::fmt (lra) + " LU" : juce::String ("LRA --"))
@@ -435,7 +435,7 @@ public:
             { "TRUE PEAK MAX", VizUi::fmt (tpDb) + " dBTP",
               refBMode ? "techo Ref B " + juce::String (ceiling, 1) + " \u00b7 sobre: " + juce::String (proc.measTruePeakOverCeiling.load())
                        : "sobre techo (" + juce::String (ceiling, 1) + "): " + juce::String (proc.measTruePeakOverCeiling.load()), tpDb > ceiling },
-            { refBMode ? "TARGET · REF B" : "TARGET", juce::String (target, 1) + " LUFS",
+            { refBMode ? juce::String ("TARGET ") + "\u00b7 REF B" : juce::String ("TARGET"), juce::String (target, 1) + " LUFS",
               haveI ? juce::String ("ganancia ") + (gainToTarget >= 0 ? "+" : "") + juce::String (gainToTarget, 1) + " dB" : juce::String ("sin medicion"), false },
             { "TP AL NORMALIZAR", predTp <= -119.0f ? juce::String ("--") : juce::String (predTp, 1) + " dBTP",
               refBMode ? juce::String ("techo Ref B ") + juce::String (ceiling, 1) + " dBTP"

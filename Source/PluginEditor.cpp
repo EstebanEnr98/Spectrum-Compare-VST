@@ -14579,7 +14579,7 @@ void SpectrumEditor::layoutSubBarButtons (int modIdx, juce::Rectangle<float> bar
     {
         put (meterPreset, 6, 215);
         put (meterHistBtn, 227, 104);
-        put (meterDeltaLabel, 337, 200); // v0.84: delta a target (el boton Reset LUFS se elimino: doble-click en el Meter reinicia)
+        put (meterDeltaLabel, 337, 340); // v0.84: "Delta" + Mix + Ref B (el boton Reset LUFS se elimino: doble-click en el Meter reinicia)
     }
     else if (modIdx == 1)
     {
@@ -14694,20 +14694,25 @@ void SpectrumEditor::syncSubBarLabels()
                                     juce::dontSendNotification);
         }
     }
-    // v0.84: distancia al target LUFS en la sub-bar del Meter
+    // v0.84: "Delta" al target LUFS + LUFS integrado de la mezcla y de la
+    // referencia B, todo junto en la sub-barra del Meter.
     {
         const float lufsI = processor.meterLufsIntegrated.load();
-        const int dKey = lufsI <= -70.0f ? -999999
-                                         : int (std::lround ((processor.uiFloat (ParamIDs::loudnessTargetLufs) - lufsI) * 10.0f));
-        if (dKey != lastMeterDeltaKey)
+        const float refLufs = processor.referenceIntegratedLufsLive();
+        const bool haveMix = lufsI > -70.0f;
+        const bool haveRef = refLufs > -70.0f && refLufs < 10.0f;
+        juce::String t = "Delta: ";
+        if (haveMix)
         {
-            lastMeterDeltaKey = dKey;
-            meterDeltaLabel.setText (dKey == -999999
-                                         ? juce::String ("Delta a target: --")
-                                         : "Delta a target: " + juce::String (dKey >= 0 ? "+" : "")
-                                               + juce::String (float (dKey) / 10.0f, 1) + " dB",
-                                     juce::dontSendNotification);
+            const float d = processor.uiFloat (ParamIDs::loudnessTargetLufs) - lufsI;
+            t += juce::String (d >= 0.0f ? "+" : "") + juce::String (d, 1) + " dB";
         }
+        else
+            t += "--";
+        t += haveMix ? "  \u00b7  Mix " + juce::String (lufsI, 1) : "  \u00b7  Mix --";
+        t += haveRef ? "  \u00b7  Ref B " + juce::String (refLufs, 1) + " LUFS" : "  \u00b7  Ref B --";
+        if (meterDeltaLabel.getText() != t)
+            meterDeltaLabel.setText (t, juce::dontSendNotification);
     }
 }
 
