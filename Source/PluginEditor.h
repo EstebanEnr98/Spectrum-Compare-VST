@@ -509,9 +509,9 @@ private:
     Kind kind;
 };
 
-// Brush icon used by the freehand annotation tool. It is a normal toggle
-// button painted by hand so it reads like the reference brush glyph (grey
-// handle, pale chisel tip) and turns amber while drawing mode is active.
+// Brush icon used by the freehand annotation tool: outline paintbrush from
+// the reference sheet (second from the top), adapted to flat style C. Grey
+// while off; white with the gear accent underline while active.
 class BrushIconButton : public juce::TextButton
 {
 public:
@@ -522,6 +522,7 @@ public:
                             "Clic derecho: modo, color, deshacer y borrar"));
     }
 
+    juce::Colour accentColourValue = juce::Colour (0xff00e8ff); // acento del engranaje (default cian actual)
     std::function<void (const juce::MouseEvent&)> onRightClick;
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -542,56 +543,72 @@ public:
 
     void paintButton (juce::Graphics& g, bool hover, bool down) override
     {
-        const auto r = getLocalBounds().toFloat().reduced (2.0f);
-        if (getToggleState() || hover || down)
+        const bool on = getToggleState();
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
+        g.setColour (juce::Colour (0xff232323)); // estilo C: plano
+        g.fillRoundedRectangle (r, 2.0f);
+        if (hover || down)
         {
-            g.setColour (getToggleState() ? juce::Colour (0xff57431d)
-                                          : juce::Colour (0xff474747));
-            g.fillRoundedRectangle (r, 5.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.07f));
+            g.fillRoundedRectangle (r, 2.0f);
         }
-        if (getToggleState())
+        g.setColour (juce::Colour (0xff333333)); // borde C
+        g.drawRoundedRectangle (r, 2.0f, 1.0f);
+
+        if (on)
         {
-            g.setColour (juce::Colour (0xffeea63a).withAlpha (0.9f));
-            g.drawRoundedRectangle (r, 5.0f, 1.2f);
+            const float uy = r.getBottom() - 3.5f;
+            g.setColour (accentColourValue.withAlpha (0.30f));
+            g.fillRect (r.getX() + 3.5f, uy - 1.0f, r.getWidth() - 7.0f, 4.0f);
+            g.setColour (accentColourValue.withAlpha (0.95f));
+            g.fillRect (r.getX() + 3.5f, uy, r.getWidth() - 7.0f, 2.0f);
         }
 
-        const float cx = getWidth() * 0.5f, cy = getHeight() * 0.5f + 1.0f;
-        const auto handleCol = getToggleState() ? juce::Colour (0xffffe2a6)
-                                                : juce::Colour (0xffb9c6d1);
+        const float u = juce::jmin (float (getWidth()), float (getHeight())) * 0.44f;
+        const float cx = getWidth() * 0.5f;
+        const float cy = getHeight() * 0.5f + (on ? -1.0f : 0.0f);
+        const auto pt = [&] (float a, float p)
+        {
+            return juce::Point<float> (cx + (0.7071f * a + 0.7071f * p) * u,
+                                       cy + (-0.7071f * a + 0.7071f * p) * u);
+        };
 
-        // Wooden handle running from the ferrule (lower-left) to the upper right.
-        juce::Path handle;
-        handle.startNewSubPath (cx - 2.4f, cy + 2.6f);
-        handle.lineTo (cx + 0.2f, cy - 0.2f);
-        handle.lineTo (cx + 7.6f, cy - 8.2f);
-        handle.lineTo (cx + 9.4f, cy - 6.4f);
-        handle.lineTo (cx + 2.2f, cy + 2.4f);
-        handle.lineTo (cx + 1.0f, cy + 3.6f);
-        handle.closeSubPath();
-        g.setColour (handleCol);
-        g.fillPath (handle);
+        const float pts[][2] = {
+            { -1.02f, 0.08f }, { -0.95f, -0.05f }, { -0.78f, -0.20f }, { -0.55f, -0.29f },
+            { -0.35f, -0.31f }, { -0.20f, -0.28f }, { -0.18f, -0.25f }, { 0.06f, -0.22f },
+            { 0.25f, -0.23f }, { 0.55f, -0.25f }, { 0.85f, -0.22f }, { 0.97f, -0.15f },
+            { 1.03f, -0.06f }, { 1.04f, 0.03f }, { 0.98f, 0.14f }, { 0.85f, 0.21f },
+            { 0.55f, 0.24f }, { 0.25f, 0.22f }, { 0.06f, 0.21f }, { -0.18f, 0.25f },
+            { -0.35f, 0.30f }, { -0.55f, 0.29f }, { -0.75f, 0.22f }, { -0.90f, 0.12f }
+        };
 
-        // Metal ferrule band between the handle and the bristles.
-        g.setColour (juce::Colour (0xff8d99a5));
-        g.drawLine (cx - 3.4f, cy + 1.2f, cx + 1.6f, cy + 4.4f, 2.4f);
+        juce::Path outline;
+        outline.startNewSubPath (pt (pts[0][0], pts[0][1]));
+        for (int i = 1; i < 24; ++i)
+            outline.lineTo (pt (pts[i][0], pts[i][1]));
+        outline.closeSubPath();
 
-        // Full bristle head: a rounded fan pointing down-left so the
-        // silhouette reads unmistakably as a paint brush.
-        juce::Path bristles;
-        bristles.startNewSubPath (cx - 2.0f, cy + 2.8f);
-        bristles.lineTo (cx - 7.6f, cy + 5.2f);
-        bristles.quadraticTo (cx - 10.6f, cy + 9.4f, cx - 7.0f, cy + 10.6f);
-        bristles.quadraticTo (cx - 4.6f, cy + 11.2f, cx - 2.6f, cy + 9.4f);
-        bristles.lineTo (cx + 0.4f, cy + 5.4f);
-        bristles.closeSubPath();
-        g.setColour (getToggleState() ? juce::Colour (0xffffd9a0)
-                                       : juce::Colour (0xffd3dde6));
-        g.fillPath (bristles);
+        const float outlineW = juce::jmax (1.25f, u * 0.11f);
+        const float innerW = juce::jmax (0.9f, u * 0.07f);
+        g.setColour (on ? juce::Colours::white : juce::Colour (0xff969696)); // estilo C: tenue / blanco
+        g.strokePath (outline, juce::PathStrokeType (outlineW, juce::PathStrokeType::curved,
+                                                     juce::PathStrokeType::rounded));
 
-        // Two strand notches inside the head keep it from reading as a blob.
-        g.setColour (juce::Colour (0xff93a0ac));
-        g.drawLine (cx - 6.6f, cy + 7.0f, cx - 3.4f, cy + 5.6f, 1.0f);
-        g.drawLine (cx - 6.0f, cy + 9.2f, cx - 3.2f, cy + 8.0f, 1.0f);
+        const auto seg = [&] (juce::Point<float> a, juce::Point<float> b)
+        {
+            g.drawLine (a.x, a.y, b.x, b.y, innerW);
+        };
+        seg (pt (0.06f, -0.22f), pt (0.06f, 0.21f));    // virola / mango
+        seg (pt (-0.24f, -0.29f), pt (-0.16f, 0.28f));  // virola / cerda
+
+        juce::Path strand;
+        const auto s0 = pt (-0.94f, 0.03f);
+        const auto s1 = pt (-0.66f, -0.16f);
+        const auto s2 = pt (-0.38f, -0.18f);
+        strand.startNewSubPath (s0);
+        strand.quadraticTo (s1.x, s1.y, s2.x, s2.y);
+        g.strokePath (strand, juce::PathStrokeType (innerW, juce::PathStrokeType::curved,
+                                                    juce::PathStrokeType::rounded));
     }
 };
 

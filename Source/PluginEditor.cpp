@@ -2497,6 +2497,7 @@ void SpectrumEditor::applyAccentColour()
         if (auto* jb = dynamic_cast<JoinedButton*> (c)) jb->accentColourValue = acc;
         else if (auto* sb = dynamic_cast<ChannelSegmentButton*> (c)) sb->accentColourValue = acc;
         else if (auto* ib = dynamic_cast<ChannelIconButton*> (c)) ib->accentColourValue = acc;
+        else if (auto* bb = dynamic_cast<BrushIconButton*> (c)) bb->accentColourValue = acc;
         for (auto* child : c->getChildren())
             walk (child);
         c->repaint();
