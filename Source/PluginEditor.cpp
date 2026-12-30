@@ -1071,7 +1071,6 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
  
     deltaCurveEnabled = bool (processor.getUiSetting ("deltaCurveEnabled", false));
     referenceAverageEnabled = bool (processor.getUiSetting ("referenceAverageEnabled", false));
-    lufsHistoryEnabled = false; // v0.84: historial LUFS eliminado de la UI (no se restaura desde sesiones viejas)
     deltaViewMode = int (processor.getUiSetting ("deltaViewMode", 0));
     deltaViewMode = juce::jlimit (0, 2, deltaViewMode);
     deltaSpanDb = int (processor.getUiSetting ("deltaSpan", 5));
@@ -2143,7 +2142,6 @@ juce::String menuHelpTextForTitle (const juce::String& title)
         { scUtf8 ("Vista por bandas (mezcla / ref / delta)"), "Activa la vista por bandas: resumen por banda de la mezcla, la referencia y la delta A-B." },
         { "Curva Delta (A-B)", "Dibuja la curva de diferencia entre mezcla y referencia (A menos B) en el carril delta." },
         { "Promedio de slots cargados", "La referencia mostrada es el promedio de todas las ranuras cargadas." },
-        { "Historial LUFS", "Muestra el historial grafico de LUFS a lo largo del tiempo." },
         { scUtf8 ("Osciloscopio (mezcla / ref)"), "Muestra el osciloscopio de la mezcla y de la referencia activa." },
         { scUtf8 ("Estado de medición"), "Abre el diagnostico con el estado de la medicion: niveles, rangos y ajustes activos." },
         { "Diagnostico de mezcla", "Abre el diagnostico de la mezcla: niveles, correlacion y ajustes aplicados." },
@@ -9028,72 +9026,6 @@ void SpectrumEditor::paint (juce::Graphics& g)
     drawMonitorFilterResponses (g); // v0.81: curvas HP/LP arrastrables
 
     // Inspect tooltip
-    // Short-term LUFS history (10 min ring, one sample per second) in the
-    // bottom-right corner, clear of the brush and the band-view table.
-    if (lufsHistoryEnabled && lufsHistory.size() > 1)
-    {
-        g.saveState();
-        const int w = 250, h = 104;
-        const juce::Rectangle<int> panel (int (graph.getRight()) - w - 8,
-                                          int (graph.getBottom()) - h - 8, w, h);
-        g.setColour (Colors::panelBg.withAlpha (0.92f));
-        g.fillRoundedRectangle (panel.toFloat(), 6.0f);
-
-        // v0.78: escala FIJA (-36..0 LUFS) con linea de target, como los
-        // medidores de entrega (antes autoescalaba y la linea era incomparable).
-        const float lo = -36.0f, hi = 0.0f;
-        const float lufsTarget = juce::jlimit (lo, hi, processor.uiFloat (ParamIDs::loudnessTargetLufs));
-
-        const float cur = lufsHistory.back();
-        g.setColour (Colors::textMain);
-        g.setFont (11.0f);
-        g.drawText ("LUFS corto plazo - historial 10 min", panel.getX() + 8, panel.getY() + 4,
-                    w - 74, 14, juce::Justification::centredLeft);
-        g.setColour (juce::Colour (0xffe8a52e));
-        g.drawText (juce::String (cur, 1), panel.getRight() - 62, panel.getY() + 4,
-                    54, 14, juce::Justification::centredRight);
-
-        const float gx0 = float (panel.getX() + 8);
-        const float gx1 = float (panel.getRight() - 8);
-        const float gy0 = float (panel.getY() + 24);
-        const float gy1 = float (panel.getBottom() - 16);
-        auto yFor = [&] (float v)
-        {
-            return gy1 - (v - lo) / std::max (0.1f, hi - lo) * (gy1 - gy0);
-        };
-
-        g.setColour (juce::Colours::white.withAlpha (0.18f));
-        g.drawHorizontalLine (int (yFor (lo)), int (gx0), int (gx1));
-        g.drawHorizontalLine (int (yFor (hi)), int (gx0), int (gx1));
-
-        // Linea de target (preset de entrega).
-        g.setColour (juce::Colours::white.withAlpha (0.75f));
-        g.drawHorizontalLine (int (yFor (lufsTarget)), int (gx0), int (gx1));
-        g.setFont (9.0f);
-        g.drawText (juce::String ("target ") + juce::String (lufsTarget, 1),
-                    int (gx1) - 74, int (yFor (lufsTarget)) - 11, 72, 11, juce::Justification::right);
-
-        const int n = int (lufsHistory.size());
-        juce::Path path;
-        for (int i = 0; i < n; ++i)
-        {
-            const float x = gx0 + float (i) / float (n - 1) * (gx1 - gx0);
-            const float y = yFor (lufsHistory[size_t (i)]);
-            if (i == 0) path.startNewSubPath (x, y);
-            else path.lineTo (x, y);
-        }
-        g.setColour (juce::Colour (0xffe8a52e));
-        g.strokePath (path, juce::PathStrokeType (1.6f));
-
-        g.setColour (Colors::textDim);
-        g.setFont (10.0f);
-        g.drawText (juce::String (hi, 1), int (gx0), int (gy0 - 2), 44, 12,
-                    juce::Justification::centredLeft);
-        g.drawText (juce::String (lo, 1), int (gx0), int (gy1 - 10), 44, 12,
-                    juce::Justification::centredLeft);
-        g.restoreState();
-    }
-
     // v0.22 Osciloscopio (opcional): ultimos samples mono de mezcla y
     // referencia encima del grafico. Off por defecto: sin cambio visual
     // hasta que se activa desde el menu del engranaje.
@@ -10080,23 +10012,6 @@ void SpectrumEditor::timerCallback()
 
     // Preset folder scans run only when a preset menu opens (showPresetMenu
     // and buildPresetFolderMenu) and right after mutations — not on a timer.
-
-    // Sample short-term LUFS once per second for the history overlay.
-    if (lufsHistoryEnabled)
-    {
-        const juce::int64 nowMs = juce::Time::getMillisecondCounter();
-        if (nowMs - lufsHistLastMs >= 1000)
-        {
-            lufsHistLastMs = nowMs;
-            const float v = processor.meterLufsShort.load();
-            if (v > -90.0f)
-            {
-                lufsHistory.push_back (v);
-                if (lufsHistory.size() > 600)
-                    lufsHistory.erase (lufsHistory.begin());
-            }
-        }
-    }
 
     // v0.78: preset de entrega elegido -> target LUFS + techo true-peak.
     {

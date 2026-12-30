@@ -1322,7 +1322,6 @@ private:
     bool deltaCurveEnabled = false;
     bool referenceAverageEnabled = false;
     int avgRefRevision = -1;
-    bool lufsHistoryEnabled = false;
     int deltaViewMode = 0;  // 0 = franja, 1 = solo delta, 2 = barras por zona
     int deltaSpanDb = 5;    // persisted scale: +/-2, +/-5, +/-10 or +/-20 dB
     juce::Rectangle<float> deltaLane, spanUpBtn, spanDnBtn;
@@ -1330,8 +1329,6 @@ private:
     bool zoneValid = false;
     bool deltaStripActive() const;
     bool soloDeltaActive() const;
-    std::vector<float> lufsHistory;
-    juce::int64 lufsHistLastMs = 0;
     // v0.78: mapa tonal (percentiles p10/p50/p90 de los ultimos ~5 min).
     bool tonalEnabled = false;
     bool tonalOnly = false; // v0.81: ocultar trazas vivas; solo mapa tonal
