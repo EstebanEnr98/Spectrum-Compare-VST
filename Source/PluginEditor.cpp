@@ -425,7 +425,6 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     {
         if (k == "deltaCurve") return deltaCurveEnabled;
         if (k == "deltaAvg")   return referenceAverageEnabled;
-        if (k == "lufs")       return lufsHistoryEnabled;
         if (k == "tonal")      return tonalEnabled;
         if (k == "tonalOnly")  return tonalOnly; // v0.81
         if (k == "eqSuggest")  return eqSuggestEnabled;
@@ -438,7 +437,6 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     {
         if      (k == "deltaCurve") setDeltaCurveEnabled (v);
         else if (k == "deltaAvg")   setReferenceAverageEnabled (v);
-        else if (k == "lufs")       setLufsHistoryEnabled (v);
         else if (k == "refNormLufs") { processor.setUiSetting ("refNormLufs", v); repaint(); }
         else if (k == "tonal")       setTonalEnabled (v);
         else if (k == "tonalOnly")   setTonalOnly (v); // v0.81
@@ -500,7 +498,6 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     addAndMakeVisible (phaseSubBar);
     addAndMakeVisible (spectroSubBar);
     meterSubBar.addAndMakeVisible (meterPreset);
-    meterSubBar.addAndMakeVisible (meterHistBtn);
     phaseSubBar.addAndMakeVisible (phaseModeBtn);
     phaseSubBar.addAndMakeVisible (phaseResetBtn);
     spectroSubBar.addAndMakeVisible (spectroFftBtn);
@@ -538,10 +535,6 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     {
         processor.getApvts().getParameterAsValue (ParamIDs::loudnessTargetPreset) = meterPreset.getSelectedId() - 1;
     };
-    meterHistBtn.setClickingTogglesState (true);
-    meterHistBtn.setToggleState (lufsHistoryEnabled, juce::dontSendNotification);
-    meterHistBtn.setTooltip (scUtf8 ("Mostrar el historial LUFS de corto plazo sobre el grafico"));
-    meterHistBtn.onClick = [this] { setLufsHistoryEnabled (meterHistBtn.getToggleState()); };
     auto cycleChoiceParam = [this] (const char* id, int count)
     {
         auto* par = dynamic_cast<juce::AudioParameterChoice*> (processor.getApvts().getParameter (id));
@@ -648,7 +641,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                                &undoButton, &redoButton, &editButton, &graphMenuToggle,
                                &peakHoldButton,
                                &stereoButton, &monoButton, &sideButton, &hpFilterBtn, &bpFilterBtn, &lpFilterBtn, &filterBoxBtn, &tonalButton, &tonalOnlyButton,
-                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &meterHistBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &spectroHoldBtn, &spectroClearBtn, &freezeButton, &overlayButton, &deltaButton,
+                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &spectroHoldBtn, &spectroClearBtn, &freezeButton, &overlayButton, &deltaButton,
                                &refEditor};
     for (auto* b : buttons)
     {
@@ -1078,7 +1071,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
  
     deltaCurveEnabled = bool (processor.getUiSetting ("deltaCurveEnabled", false));
     referenceAverageEnabled = bool (processor.getUiSetting ("referenceAverageEnabled", false));
-    lufsHistoryEnabled = bool (processor.getUiSetting ("lufsHistoryEnabled", false));
+    lufsHistoryEnabled = false; // v0.84: historial LUFS eliminado de la UI (no se restaura desde sesiones viejas)
     deltaViewMode = int (processor.getUiSetting ("deltaViewMode", 0));
     deltaViewMode = juce::jlimit (0, 2, deltaViewMode);
     deltaSpanDb = int (processor.getUiSetting ("deltaSpan", 5));
@@ -2447,7 +2440,6 @@ void SpectrumEditor::showSettingsMenu()
                   true, bandViewEnabled);
     menu.addItem (15004, scUtf8 ("Curva Delta (A-B)"), true, deltaCurveEnabled);
     menu.addItem (15005, scUtf8 ("Promedio de slots cargados"), true, referenceAverageEnabled);
-    menu.addItem (15007, scUtf8 ("Historial LUFS"), true, lufsHistoryEnabled);
     {
         juce::PopupMenu bandMenu;
         bandMenu.addItem (18001, scUtf8 ("Normalizar bandas por ancho (ruido igual en 31, 63 y 127)"), true,
@@ -2620,12 +2612,6 @@ void SpectrumEditor::showSettingsMenu()
             safe->showFingerprintTable();
             return;
         }
-        if (choice == 15007)
-        {
-            safe->setLufsHistoryEnabled (! safe->lufsHistoryEnabled);
-            return;
-        }
-
         if (choice >= 17001 && choice <= 17003)
         {
             safe->setMeterStyle (choice - 17001);
@@ -3031,17 +3017,6 @@ void SpectrumEditor::setReferenceAverageEnabled (bool shouldShow)
                                ? "Promedio de slots: curva B = media de las referencias cargadas"
                                : "Promedio de slots: carga al menos dos referencias")
                         : "Promedio de slots desactivado",
-                    juce::dontSendNotification);
-    settingsPanel.refreshCustom();
-    repaint();
-}
-
-void SpectrumEditor::setLufsHistoryEnabled (bool shouldShow)
-{
-    lufsHistoryEnabled = shouldShow;
-    processor.setUiSetting ("lufsHistoryEnabled", lufsHistoryEnabled);
-    status.setText (lufsHistoryEnabled ? "Historial LUFS activado (10 min)"
-                                       : "Historial LUFS desactivado",
                     juce::dontSendNotification);
     settingsPanel.refreshCustom();
     repaint();
@@ -10160,8 +10135,6 @@ void SpectrumEditor::timerCallback()
 
     // v0.80: sync de las sub-barras por modulo (etiquetas, historial, preset).
     syncSubBarLabels();
-    if (meterHistBtn.getToggleState() != lufsHistoryEnabled)
-        meterHistBtn.setToggleState (lufsHistoryEnabled, juce::dontSendNotification);
     {
         const int presetIdx = processor.uiChoice (ParamIDs::loudnessTargetPreset);
         if (meterPreset.getSelectedId() != presetIdx + 1)
@@ -14578,8 +14551,7 @@ void SpectrumEditor::layoutSubBarButtons (int modIdx, juce::Rectangle<float> bar
     if (modIdx == 0)
     {
         put (meterPreset, 6, 215);
-        put (meterHistBtn, 227, 104);
-        put (meterDeltaLabel, 337, 200); // v0.84: "Delta" al target (Mix y Ref B van grandes en el micro-tier del Meter)
+        put (meterDeltaLabel, 227, 200); // v0.84: "Delta" al target (Hist. LUFS eliminado de la sub-barra)
     }
     else if (modIdx == 1)
     {

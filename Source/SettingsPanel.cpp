@@ -262,7 +262,6 @@ namespace
             { "png", "Guarda una captura PNG del grafico actual." },
             { "csv", "Exporta los datos del grafico a un archivo CSV." },
             { "fingerprints", "Abre la tabla de fingerprints de las referencias." },
-            { "lufs", "Muestra el historial grafico de LUFS." },
             { "state", "Abre el diagnostico con el estado de la medicion." },
             { "coach", "Coach de referencia: tono por zonas, loudness, dinamica, ancho, fase/mono y true-peak, con sugerencias accionables contra la referencia." },
             { "qcHtml", "Genera el informe QC/delivery en HTML (una pagina, listo para imprimir a PDF): LUFS/LRA/TP, timeline alineado peak/RMS/LUFS/VU y detectores DC/silencio/clicks." },
@@ -514,7 +513,6 @@ void MeteringSettingsPanel::build()
         addActionRow ("Exportar PNG",          "png",          gGen);
         addActionRow ("Exportar CSV",          "csv",          gGen);
         addActionRow ("Tabla de fingerprints", "fingerprints", gGen);
-        addToggleRow ("Historial LUFS",        "lufs",         gGen);
         addActionRow ("Estado de medici\u00f3n", "state", gGen);
         addActionRow ("Coach de referencia", "coach", gGen);
         addActionRow ("Informe QC (HTML)...", "qcHtml", gGen);
