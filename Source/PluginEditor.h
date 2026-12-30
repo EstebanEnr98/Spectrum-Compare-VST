@@ -682,6 +682,148 @@ public:
     }
 };
 
+
+
+//==============================================================================
+// Joined segmented-strip painting for the CANAL row: internal segments are
+// square-edged, only the outer ends of the strip are rounded, top/bottom
+// borders run continuously and the 1 px layout gap between segments reads
+// as the dark separator from the reference UI. Returns the fill colour.
+inline juce::Path channelSegmentPath (juce::Rectangle<float> r, bool leftRounded, bool rightRounded)
+{
+    const float rad = 4.0f;
+    const float x = r.getX(), y = r.getY(), w = r.getWidth(), hh = r.getHeight();
+    const float tl = leftRounded ? rad : 0.0f, tr = rightRounded ? rad : 0.0f;
+    const float br = rightRounded ? rad : 0.0f, bl = leftRounded ? rad : 0.0f;
+    juce::Path path;
+    path.startNewSubPath (x + tl, y);
+    path.lineTo (x + w - tr, y);
+    if (rightRounded) path.quadraticTo (x + w, y, x + w, y + rad);
+    path.lineTo (x + w, y + hh - br);
+    if (rightRounded) path.quadraticTo (x + w, y + hh, x + w - rad, y + hh);
+    path.lineTo (x + bl, y + hh);
+    if (leftRounded) path.quadraticTo (x, y + hh, x, y + hh - rad);
+    path.lineTo (x, y + tl);
+    if (leftRounded) path.quadraticTo (x, y, x + rad, y);
+    path.closeSubPath();
+    return path;
+}
+
+inline juce::Colour paintChannelSegmentBackground (juce::Graphics& g, juce::Rectangle<float> r,
+                                                   bool leftRounded, bool rightRounded,
+                                                   bool toggled, bool hover, bool down)
+{
+    const float rad = 4.0f;
+    const juce::Colour fill = toggled ? juce::Colour (0xff4d5c6e)
+                                      : juce::Colour (0xff333d49);
+    const auto path = channelSegmentPath (r, leftRounded, rightRounded);
+    g.setColour (fill);
+    g.fillPath (path);
+    if (hover || down)
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.07f));
+        g.fillPath (path);
+    }
+
+    const float x = r.getX(), y = r.getY(), w = r.getWidth(), hh = r.getHeight();
+    const float x0 = x + (leftRounded ? rad : 0.0f);
+    const float x1 = x + w - (rightRounded ? rad : 0.0f);
+    g.setColour (juce::Colour (0xff67727f));
+    g.drawHorizontalLine (juce::roundToInt (y + 0.5f), x0, x1);
+    g.drawHorizontalLine (juce::roundToInt (y + hh - 0.5f), x0, x1);
+    const juce::PathStrokeType stroke (1.0f);
+    if (leftRounded)
+    {
+        g.drawVerticalLine (juce::roundToInt (x + 0.5f), y + rad, y + hh - rad);
+        juce::Path corners;
+        corners.startNewSubPath (x, y + rad);
+        corners.quadraticTo (x, y, x + rad, y);
+        corners.startNewSubPath (x, y + hh - rad);
+        corners.quadraticTo (x, y + hh, x + rad, y + hh);
+        g.strokePath (corners, stroke);
+    }
+    if (rightRounded)
+    {
+        g.drawVerticalLine (juce::roundToInt (x + w - 0.5f), y + rad, y + hh - rad);
+        juce::Path corners;
+        corners.startNewSubPath (x + w, y + rad);
+        corners.quadraticTo (x + w, y, x + w - rad, y);
+        corners.startNewSubPath (x + w, y + hh - rad);
+        corners.quadraticTo (x + w, y + hh, x + w - rad, y + hh);
+        g.strokePath (corners, stroke);
+    }
+    return fill;
+}
+
+// Text segment of the CANAL strip (Mono / L / S / R / Sides): square internal
+// edges so the row reads as one joined bar, like the reference UI.
+class ChannelSegmentButton : public juce::TextButton
+{
+public:
+    explicit ChannelSegmentButton (const juce::String& text = juce::String())
+        : juce::TextButton (text) {}
+
+    void paintButton (juce::Graphics& g, bool hover, bool down) override
+    {
+        const bool on = getToggleState();
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
+        paintChannelSegmentBackground (g, r, false, false, on, hover, down);
+        g.setColour (on ? juce::Colours::white : juce::Colour (0xffb7c5d3));
+        g.setFont (juce::Font (13.0f).boldened());
+        g.drawFittedText (getButtonText(), getLocalBounds(), juce::Justification::centred, 1);
+    }
+};
+
+//==============================================================================
+// Channel segment icon buttons (graph panel CANAL section, reference UI):
+// left = single-speaker glyph (Mono/Mid), right = twin speakers with "="
+// (Stereo). Painted like the neighbouring text segments when toggled on.
+class ChannelIconButton : public juce::TextButton
+{
+public:
+    enum Kind { monoSpeaker, stereoSpeakers };
+    explicit ChannelIconButton (Kind k) : kind (k) {}
+
+    void paintButton (juce::Graphics& g, bool hover, bool down) override
+    {
+        const bool on = getToggleState();
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
+        // v0.84: extremo de la tira unida (solo el lado exterior redondeado)
+        const juce::Colour fill = paintChannelSegmentBackground (g, r, kind == monoSpeaker,
+                                                                 kind == stereoSpeakers, on, hover, down);
+
+        const juce::Colour glyph = on ? juce::Colour (0xffeea63a)
+                                      : juce::Colour (0xffaebfd0);
+        const float cx = r.getCentreX(), cy = r.getCentreY();
+
+        auto cabinet = [&] (float ccx, float w, float hh)
+        {
+            const juce::Rectangle<float> body (ccx - w * 0.5f, cy - hh * 0.5f, w, hh);
+            g.setColour (glyph);
+            g.fillRoundedRectangle (body, 2.0f);
+            g.setColour (fill);
+            g.fillEllipse (ccx - 1.6f, body.getY() + 2.0f, 3.2f, 3.2f);
+            g.fillEllipse (ccx - w * 0.32f, body.getBottom() - w * 0.64f - 2.0f, w * 0.64f, w * 0.64f);
+        };
+
+        if (kind == monoSpeaker)
+        {
+            cabinet (cx, 11.0f, 17.0f);
+        }
+        else
+        {
+            cabinet (cx - 11.0f, 8.0f, 15.0f);
+            cabinet (cx + 11.0f, 8.0f, 15.0f);
+            g.setColour (glyph);
+            g.fillRect (cx - 3.0f, cy - 2.6f, 6.0f, 1.8f);
+            g.fillRect (cx - 3.0f, cy + 0.9f, 6.0f, 1.8f);
+        }
+    }
+
+private:
+    Kind kind;
+};
+
 //==============================================================================
 // Drop-down skin shared by the instrument and preset selectors: dark rounded
 // panels, amber selection accents and folder rows, so both menus read like the
@@ -1717,8 +1859,11 @@ public:
                      peakHoldButton{"Hold"},
                      stereoButton{scUtf8 ("Estéreo")}, monoButton{"Mono"}, sideButton{"Side"},
                      tonalButton{"Tonal"}, tonalOnlyButton{scUtf8 ("Solo tonal")}, // v0.81
-                     eqButton{scUtf8 ("EQ sug.")}, snapButton{"Snap"},
-                     midQuickButton{"M (Mid)"}, sideQuickButton{"Side mono"}, stereoQuickButton{"Stereo"}; // v0.84 fix: texto inicial = definitivo // v0.78/v0.79, v0.82 stereo rapido
+                     eqButton{scUtf8 ("EQ sug.")}, snapButton{"Snap"};
+    ChannelSegmentButton midQuickButton{"Mono"}, sideQuickButton{"S"}, stereoQuickButton{"Sides"},
+                         leftQuickButton{"L"}, rightQuickButton{"R"}; // v0.84: fila CANAL segmentada estilo referencia [icono][Mono][L][S][R][Sides][icono]
+    ChannelIconButton channelMonoIconBtn { ChannelIconButton::monoSpeaker },
+                      channelStereoIconBtn { ChannelIconButton::stereoSpeakers };
     SaveIconButton saveButton;
     ABButton ab;
     GraphViewButton graphOnly;

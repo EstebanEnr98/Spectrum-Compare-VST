@@ -641,7 +641,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                                &undoButton, &redoButton, &editButton, &graphMenuToggle,
                                &peakHoldButton,
                                &stereoButton, &monoButton, &sideButton, &hpFilterBtn, &bpFilterBtn, &lpFilterBtn, &filterBoxBtn, &tonalButton, &tonalOnlyButton,
-                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &spectroHoldBtn, &spectroClearBtn, &freezeButton, &overlayButton, &deltaButton,
+                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &leftQuickButton, &rightQuickButton, &channelMonoIconBtn, &channelStereoIconBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &spectroHoldBtn, &spectroClearBtn, &freezeButton, &overlayButton, &deltaButton,
                                &refEditor};
     for (auto* b : buttons)
     {
@@ -904,7 +904,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // (1 = Mid (L+R)/2, 6 = Side mono (L-R)/2) para mezcla y referencia.
     midQuickButton.setClickingTogglesState (true);
     midQuickButton.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
-    midQuickButton.setTooltip (scUtf8 ("Canal Mid (L+R)/2 de mezcla y referencia: se ve y se escucha en mono. Volver a tocarlo vuelve a Stereo"));
+    midQuickButton.setTooltip (scUtf8 ("Canal Mono/Mid (L+R)/2 de mezcla y referencia: se ve y se escucha en mono. Volver a tocarlo vuelve a Stereo"));
     midQuickButton.onClick = [this]
     {
         // v0.84 fix: tocar Mid ya seleccionado = deseleccion -> Stereo (id 4);
@@ -921,11 +921,46 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     };
     stereoQuickButton.setClickingTogglesState (true); // v0.82: vuelta a Stereo (potencia L/R, id 4)
     stereoQuickButton.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
-    stereoQuickButton.setTooltip (scUtf8 ("Stereo (potencia L/R): vista y audio en mezcla normal sin modificar"));
+    stereoQuickButton.setTooltip (scUtf8 ("Sides: Stereo (L+R), vista y audio en mezcla normal sin modificar"));
     stereoQuickButton.onClick = [this]
     {
         this->channel.setSelectedId (4, juce::sendNotificationSync);
         processor.setMonitorMode (0); // v0.84: Stereo = mezcla normal sin modificar
+    };
+
+    // v0.84: segmentos L/R de la fila CANAL (mismo patron toggle -> Stereo id 4)
+    leftQuickButton.setClickingTogglesState (true);
+    leftQuickButton.setToggleState (channel.getSelectedId() == 2, juce::dontSendNotification);
+    leftQuickButton.setTooltip (scUtf8 ("Canal izquierdo: se analiza solo L; el audio no se modifica. Volver a tocarlo vuelve a Stereo"));
+    leftQuickButton.onClick = [this]
+    {
+        this->channel.setSelectedId (channel.getSelectedId() == 2 ? 4 : 2, juce::sendNotificationSync);
+    };
+
+    rightQuickButton.setClickingTogglesState (true);
+    rightQuickButton.setToggleState (channel.getSelectedId() == 3, juce::dontSendNotification);
+    rightQuickButton.setTooltip (scUtf8 ("Canal derecho: se analiza solo R; el audio no se modifica. Volver a tocarlo vuelve a Stereo"));
+    rightQuickButton.onClick = [this]
+    {
+        this->channel.setSelectedId (channel.getSelectedId() == 3 ? 4 : 3, juce::sendNotificationSync);
+    };
+
+    // Iconos de los extremos de la fila CANAL (duplican Mono y Stereo)
+    channelMonoIconBtn.setClickingTogglesState (true);
+    channelMonoIconBtn.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
+    channelMonoIconBtn.setTooltip (scUtf8 ("Mid (L+R)/2: se ve y se escucha en mono. Volver a tocarlo vuelve a Stereo"));
+    channelMonoIconBtn.onClick = [this]
+    {
+        this->channel.setSelectedId (channel.getSelectedId() == 1 ? 4 : 1, juce::sendNotificationSync);
+    };
+
+    channelStereoIconBtn.setClickingTogglesState (true);
+    channelStereoIconBtn.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
+    channelStereoIconBtn.setTooltip (scUtf8 ("Stereo (L/R): vista y audio en mezcla normal sin modificar"));
+    channelStereoIconBtn.onClick = [this]
+    {
+        this->channel.setSelectedId (4, juce::sendNotificationSync);
+        processor.setMonitorMode (0);
     };
 
     lastTargetPreset = processor.uiChoice (ParamIDs::loudnessTargetPreset);
@@ -2884,6 +2919,10 @@ void SpectrumEditor::updateVisibility()
     midQuickButton.setVisible (graphView && showGraphPanel);  // v0.79 (vista normal: botones M/S existentes)
     sideQuickButton.setVisible (graphView && showGraphPanel); // v0.79
     stereoQuickButton.setVisible (graphView && showGraphPanel); // v0.82
+    leftQuickButton.setVisible (graphView && showGraphPanel); // v0.84: segmento L
+    rightQuickButton.setVisible (graphView && showGraphPanel); // v0.84: segmento R
+    channelMonoIconBtn.setVisible (graphView && showGraphPanel); // v0.84: icono Mono
+    channelStereoIconBtn.setVisible (graphView && showGraphPanel); // v0.84: icono Stereo
     for (auto* s : { &menuGainA, &menuGainB, &menuGainTrack })
         s->setVisible (showGraphPanel);
 
@@ -3571,9 +3610,9 @@ void SpectrumEditor::layoutSpectrumSectionControls()
             // piso) para que NUNCA se derramen sobre la seccion vecina ni
             // invadan el grafico, a cualquier ancho de ventana.
             auto placeInSection = [] (juce::Rectangle<int> sec,
-                                      std::initializer_list<std::pair<juce::Component*, int>> items)
+                                      std::initializer_list<std::pair<juce::Component*, int>> items,
+                                      int gap = 6)
             {
-                const int gap = 6;
                 const int n = int (items.size());
                 std::vector<std::pair<juce::Component*, int>> list (items);
                 const int avail = juce::jmax (48, sec.getWidth() - 8);
@@ -3626,7 +3665,10 @@ void SpectrumEditor::layoutSpectrumSectionControls()
             {
                 auto canalMid = secRect (0, 2);
                 canalMid.setY (canalMid.getY() + 18);
-                placeInSection (canalMid, { { &midQuickButton, 76 }, { &sideQuickButton, 104 }, { &stereoQuickButton, 92 } }); // v0.84: 104 para "Side mono"
+                // v0.84: fila CANAL segmentada [icono][Mono][L][S][R][Sides][icono]
+                placeInSection (canalMid, { { &channelMonoIconBtn, 46 }, { &midQuickButton, 92 }, { &leftQuickButton, 44 },
+                                             { &sideQuickButton, 44 }, { &rightQuickButton, 44 }, { &stereoQuickButton, 92 },
+                                             { &channelStereoIconBtn, 46 } }, 0); // v0.84: gap 0 = tira unida estilo referencia
             }
             placeInSection (secRect (1, 0), { { &hpFilterBtn, 52 }, { &bpFilterBtn, 52 }, { &lpFilterBtn, 52 }, { &filterBoxBtn, 76 } }); // v0.83: +BP +panel
             placeInSection (secRect (1, 1), { { &tonalButton, 62 }, { &tonalOnlyButton, 88 }, { &eqButton, 84 }, { &snapButton, 72 } }); // v0.81: + Solo tonal
@@ -10095,12 +10137,20 @@ void SpectrumEditor::timerCallback()
     if (sideQuickButton.getToggleState() != (channel.getSelectedId() == 6))
         sideQuickButton.setToggleState (channel.getSelectedId() == 6, juce::dontSendNotification);
     {
-        const juce::String wantSideText = "Side mono"; // v0.84 fix: unico texto posible (sin variante matriz)
+        const juce::String wantSideText = "S"; // v0.84: segmento Side de la fila CANAL
         if (sideQuickButton.getButtonText() != wantSideText)
             sideQuickButton.setButtonText (wantSideText);
     }
     if (stereoQuickButton.getToggleState() != (channel.getSelectedId() == 4)) // v0.82
         stereoQuickButton.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
+    if (leftQuickButton.getToggleState() != (channel.getSelectedId() == 2))
+        leftQuickButton.setToggleState (channel.getSelectedId() == 2, juce::dontSendNotification);
+    if (rightQuickButton.getToggleState() != (channel.getSelectedId() == 3))
+        rightQuickButton.setToggleState (channel.getSelectedId() == 3, juce::dontSendNotification);
+    if (channelMonoIconBtn.getToggleState() != (channel.getSelectedId() == 1))
+        channelMonoIconBtn.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
+    if (channelStereoIconBtn.getToggleState() != (channel.getSelectedId() == 4))
+        channelStereoIconBtn.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
         refreshMonitorFilterButtons(); // v0.83: toggles HP/BP/LP sincronizados con Ajustes/panel
 
     // v0.78: timeline QC alineado (1 muestra/s).
