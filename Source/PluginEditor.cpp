@@ -14472,7 +14472,7 @@ void SpectrumEditor::layoutSubBarButtons (int modIdx, juce::Rectangle<float> bar
     {
         put (phaseModeBtn, 6, 118);
         put (phaseResetBtn, 130, 76);
-        put (phaseCorrLabel, 212, 220); // v0.84: correlacion numerica (botones mas justos: sin "Modo:"/"fase")
+        put (phaseCorrLabel, 212, 184); // v0.84: correlacion numerica (botones mas justos: sin "Modo:"/"fase"); ancho ~texto real 12pt
     }
     else if (modIdx == 4)
     {
@@ -15390,7 +15390,11 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
             if (i == 0 || i == 1)
             {
                 auto& bar = i == 0 ? meterSubBar : phaseSubBar;
-                const juce::Rectangle<float> barR (r.getX(), r.getY(), r.getWidth(), subH);
+                auto barR = juce::Rectangle<float> (r.getX(), r.getY(), r.getWidth(), subH);
+                // Fase: la caja termina tras Corr/min (contenido hasta x=396);
+                // sin franja vacia a la derecha hasta el borde del modulo.
+                if (i == 1)
+                    barR.setWidth (juce::jmin (barR.getWidth(), 404.0f));
                 bar.setBounds (barR.toType<int>());
                 bar.setVisible (true);
                 layoutSubBarButtons (i, barR);
@@ -15517,9 +15521,11 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
             }
             else if (i == 1)
             {
-                phaseSubBar.setBounds (barR.toType<int>());
+                // Fase: caja recortada tras Corr/min (ver layout libre).
+                const auto phaseBarR = barR.withWidth (juce::jmin (barR.getWidth(), 404.0f));
+                phaseSubBar.setBounds (phaseBarR.toType<int>());
                 phaseSubBar.setVisible (true);
-                layoutSubBarButtons (1, barR);
+                layoutSubBarButtons (1, phaseBarR);
             }
             else if (i == 4)
             {
