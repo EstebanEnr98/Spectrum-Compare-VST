@@ -725,8 +725,8 @@ public:
         const float rad = juce::jlimit (3.0f, 7.0f, r.getHeight() * 0.14f);
         juce::Path path;
         path.addRoundedRectangle (r, rad);
-        g.setGradientFill (juce::ColourGradient::horizontal (juce::Colour (0xff575d65), r.getX(),
-                                                              juce::Colour (0xff3a3d43), r.getRight()));
+        g.setGradientFill (juce::ColourGradient::horizontal (juce::Colour (0xff303842), r.getX(),
+                                                              juce::Colour (0xff232930), r.getRight())); // paleta del plugin (slate oscuro, no el gris claro de la captura)
         g.fillPath (path);
 
         static const float relW[7] = { 48.0f, 80.0f, 33.0f, 35.0f, 34.0f, 79.0f, 47.0f }; // segment proportions measured from the reference capture
@@ -739,9 +739,9 @@ public:
             g.fillRect (bx - 1.0f, r.getY() + 1.0f, 2.0f, r.getHeight() - 2.0f);
         }
 
-        g.setColour (juce::Colour (0xff78828e));
+        g.setColour (juce::Colour (0xff475a6c)); // borde = outline de combos del plugin
         g.strokePath (path, juce::PathStrokeType (1.0f));
-        g.setColour (juce::Colours::white.withAlpha (0.16f));
+        g.setColour (juce::Colours::white.withAlpha (0.05f));
         g.drawHorizontalLine (juce::roundToInt (r.getY() + 1.5f), r.getX() + rad, r.getRight() - rad);
     }
 };
@@ -763,7 +763,7 @@ public:
             g.setColour (juce::Colours::white.withAlpha (on ? 0.14f : 0.07f));
             g.fillPath (channelSegmentPath (r, false, false));
         }
-        g.setColour (on ? juce::Colours::white : juce::Colour (0xffc9d4df));
+        g.setColour (on ? juce::Colours::white : juce::Colour (0xffd7e7df)); // textMain del plugin
         g.setFont (juce::Font (juce::jlimit (11.0f, 17.0f, float (getHeight()) * 0.40f)).boldened());
         g.drawFittedText (getButtonText(), getLocalBounds(), juce::Justification::centred, 1);
     }
@@ -778,6 +778,9 @@ class ChannelIconButton : public juce::TextButton
 public:
     enum Kind { monoSpeaker, stereoSpeakers };
     explicit ChannelIconButton (Kind k) : kind (k) {}
+    std::function<void()> onRightClick; // v0.84: clic derecho abre el menu Match (como en la referencia)
+    void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isRightButtonDown()) { if (onRightClick) onRightClick(); } else juce::TextButton::mouseDown (e); }
+    void mouseUp (const juce::MouseEvent& e) override { if (! e.mods.isRightButtonDown()) juce::TextButton::mouseUp (e); }
 
     void paintButton (juce::Graphics& g, bool hover, bool down) override
     {
@@ -791,7 +794,7 @@ public:
         }
 
         const juce::Colour glyph = on ? juce::Colour (0xffeea63a)
-                                      : juce::Colour (0xffd3dde6);
+                                      : juce::Colour (0xffc7d6e1); // glifo estandar de los iconos del plugin
         const float cx = r.getCentreX(), cy = r.getCentreY();
         const float hhgt = r.getHeight();
 
@@ -1594,6 +1597,8 @@ public:
     // distribucion de modulos, ajustes del analizador, ajustes de los demas
     // modulos (APVTS) y vista/tamano de ventana.
     void showLayoutPresetMenu();
+    void applyLoudnessMatch (bool allReferences); // v0.84: botones Match de la tira CANAL
+    void showLoudnessMatchMenu (juce::Button& target);
     void promptSaveLayoutPreset (bool overwrite, const juce::String& initialName);
     juce::File layoutPresetsFile() const;
     juce::ValueTree loadLayoutPresets() const;

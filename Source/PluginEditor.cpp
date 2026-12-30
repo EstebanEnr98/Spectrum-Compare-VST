@@ -950,23 +950,17 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         this->channel.setSelectedId (channel.getSelectedId() == 3 ? 4 : 3, juce::sendNotificationSync);
     };
 
-    // Iconos de los extremos de la fila CANAL (duplican Mono y Stereo)
-    channelMonoIconBtn.setClickingTogglesState (true);
-    channelMonoIconBtn.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
-    channelMonoIconBtn.setTooltip (scUtf8 ("Mid (L+R)/2: se ve y se escucha en mono. Volver a tocarlo vuelve a Stereo"));
-    channelMonoIconBtn.onClick = [this]
-    {
-        this->channel.setSelectedId (channel.getSelectedId() == 1 ? 4 : 1, juce::sendNotificationSync);
-    };
+    // Iconos de los extremos de la tira CANAL: NO son de canal — son los
+    // botones de Loudness Match de la captura original (izquierdo =
+    // referencia activa al A; derecho = todas las referencias al A), con el
+    // mismo menu Match del panel de referencia al clic derecho.
+    channelMonoIconBtn.setTooltip (scUtf8 ("Match: iguala el loudness de la referencia activa a la mezcla A. Con volumenes similares se compara mejor la referencia contra la mezcla del DAW. Clic derecho (Control+clic): menu Match para elegir otro modo."));
+    channelMonoIconBtn.onClick = [this] { applyLoudnessMatch (false); };
+    channelMonoIconBtn.onRightClick = [this] { showLoudnessMatchMenu (channelMonoIconBtn); };
 
-    channelStereoIconBtn.setClickingTogglesState (true);
-    channelStereoIconBtn.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
-    channelStereoIconBtn.setTooltip (scUtf8 ("Stereo (L/R): vista y audio en mezcla normal sin modificar"));
-    channelStereoIconBtn.onClick = [this]
-    {
-        this->channel.setSelectedId (4, juce::sendNotificationSync);
-        processor.setMonitorMode (0);
-    };
+    channelStereoIconBtn.setTooltip (scUtf8 ("Match: iguala el loudness de TODAS las referencias a la mezcla A, con compensacion aproximada para las demas referencias. Con volumenes similares se compara mejor contra la mezcla del DAW. Clic derecho (Control+clic): menu Match para elegir otro modo."));
+    channelStereoIconBtn.onClick = [this] { applyLoudnessMatch (true); };
+    channelStereoIconBtn.onRightClick = [this] { showLoudnessMatchMenu (channelStereoIconBtn); };
 
     lastTargetPreset = processor.uiChoice (ParamIDs::loudnessTargetPreset);
 
@@ -10175,10 +10169,8 @@ void SpectrumEditor::timerCallback()
         leftQuickButton.setToggleState (channel.getSelectedId() == 2, juce::dontSendNotification);
     if (rightQuickButton.getToggleState() != (channel.getSelectedId() == 3))
         rightQuickButton.setToggleState (channel.getSelectedId() == 3, juce::dontSendNotification);
-    if (channelMonoIconBtn.getToggleState() != (channel.getSelectedId() == 1))
-        channelMonoIconBtn.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
-    if (channelStereoIconBtn.getToggleState() != (channel.getSelectedId() == 4))
-        channelStereoIconBtn.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
+    // v0.84: los iconos de los extremos ya no son toggles de canal (son
+    // botones de accion de Loudness Match); nada que sincronizar por timer.
         refreshMonitorFilterButtons(); // v0.83: toggles HP/BP/LP sincronizados con Ajustes/panel
 
     // v0.78: timeline QC alineado (1 muestra/s).
@@ -14205,6 +14197,77 @@ void SpectrumEditor::promptSaveLayoutPreset (bool overwrite, const juce::String&
             doSave();
         }
     }), true);
+}
+
+
+//==============================================================================
+// Loudness Match from the CANAL strip end icons (same behaviour as the
+// Reference panel Match button): left icon matches the active reference,
+// right icon matches all references, both with the current Match mode.
+// Right-click on either icon opens the same Match menu as the panel.
+void SpectrumEditor::applyLoudnessMatch (bool allReferences)
+{
+    const auto mode = processor.loudnessMatchMode();
+    const bool ok = allReferences ? processor.matchAllReferences (mode)
+                                  : processor.matchReferenceLevel (mode);
+
+    // Persist the resulting gains exactly like the Reference panel does.
+    processor.setUiSetting ("refMixGain", processor.mixGainDb());
+    processor.setUiSetting ("refStreamGain", processor.referenceStreamGainDb());
+    menuGainA.setValue (processor.mixGainDb(), juce::dontSendNotification);
+    menuGainB.setValue (processor.referenceStreamGainDb(), juce::dontSendNotification);
+
+    status.setText (ok ? (allReferences ? scUtf8 ("Loudness match aplicado a todas las referencias")
+                                       : scUtf8 ("Loudness match aplicado a la referencia activa"))
+                      : scUtf8 ("Match no aplicado: falta referencia o medicion de la mezcla"),
+                    juce::dontSendNotification);
+    repaint();
+}
+
+void SpectrumEditor::showLoudnessMatchMenu (juce::Button& target)
+{
+    const int modeId = int (processor.loudnessMatchMode());
+    juce::PopupMenu menu;
+    menu.addSectionHeader (scUtf8 ("Loudness Match"));
+    menu.addItem (1, scUtf8 ("Match referencia B -> A (mezcla)"), true, modeId == 0);
+    menu.addItem (2, scUtf8 ("Match mezcla A -> B (referencia)"), true, modeId == 1);
+    menu.addItem (3, scUtf8 ("Match ambos al mas bajo"), true, modeId == 2);
+    menu.addItem (4, scUtf8 ("Match referencia a -14 LUFS"), true, modeId == 3);
+    menu.addSeparator();
+    menu.addItem (5, scUtf8 ("Match todas las pistas -> A"));
+    menu.addItem (6, scUtf8 ("Match todas las pistas -> B"));
+    menu.addItem (7, scUtf8 ("Match todas las pistas -> mas bajo"));
+    menu.addSeparator();
+    menu.addItem (8, scUtf8 ("Medir con RMS (en vez de LUFS)"), true,
+                  bool (processor.getUiSetting ("matchRms", false)));
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&target),
+                        [safe] (int result)
+    {
+        if (! safe || result == 0)
+            return;
+
+        if (result == 8)
+        {
+            const bool on = ! bool (safe->processor.getUiSetting ("matchRms", false));
+            safe->processor.setUiSetting ("matchRms", on);
+            safe->status.setText (on ? scUtf8 ("Match: medicion RMS activada")
+                                     : scUtf8 ("Match: medicion LUFS activada"),
+                                  juce::dontSendNotification);
+            return;
+        }
+
+        using Mode = SpectrumProcessor::LoudnessMatchMode;
+        Mode mode = Mode::ToA;
+        if (result == 2 || result == 6) mode = Mode::ToB;
+        else if (result == 3 || result == 7) mode = Mode::ToLowest;
+        else if (result == 4) mode = Mode::ToLufs;
+
+        safe->processor.setLoudnessMatchMode (mode);
+        safe->processor.setUiSetting ("refMatchMode", int (mode));
+        safe->applyLoudnessMatch (result > 4);
+    });
 }
 
 void SpectrumEditor::showLayoutPresetMenu()
