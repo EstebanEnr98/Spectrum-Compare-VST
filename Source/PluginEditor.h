@@ -1593,11 +1593,12 @@ public:
     juce::TextButton meterResetBtn{ "Reset LUFS" }, meterHistBtn{ "Hist. LUFS" };
     juce::TextButton phaseModeBtn{ "Modo" }, phaseResetBtn{ "Reset fase" };
     juce::TextButton spectroFftBtn{ "FFT" }, spectroWinBtn{ "Ventana" }, spectroChanBtn{ "Canal" };
-    juce::TextButton spectroHoldBtn{ "Congelar" }, spectroOverlapBtn{ "Solape: 4x" }; // v0.84: hold + overlap a mano
+    juce::TextButton spectroHoldBtn{ "Congelar" }, spectroClearBtn{ "Limpiar" }; // v0.84: hold a mano + limpiar (solape quedo en Ajustes)
+    juce::Label spectroDrLabel, spectroLufsLabel; // v0.84 opcion C: DR14 / LUFS-M en dos lineas
     juce::Label phaseCorrLabel, meterDeltaLabel; // v0.84: lecturas numericas en las sub-barras
     juce::Rectangle<float> spectrumBarRect; // rect del sub-menu del Espectro (set por layoutModules)
-    int subPhaseModeIdx = -1, subSpectroFftIdx = -1, subSpectroWinIdx = -1, subSpectroChanIdx = -1, subSpectroOverlapIdx = -1; // v0.84
-    int lastCorrKey = 999999, lastCorrMinKey = 999999, lastMeterDeltaKey = 999999; // v0.84: caches de labels
+    int subPhaseModeIdx = -1, subSpectroFftIdx = -1, subSpectroWinIdx = -1, subSpectroChanIdx = -1;
+    int lastCorrKey = 999999, lastCorrMinKey = 999999, lastMeterDeltaKey = 999999, lastDrKey = 999999, lastSpectroLufsKey = 999999; // v0.84: caches de labels
     std::array<ModuleSplitter, 4> modSplitters;
     // v0.84: layout libre 2D: rects normalizados al area de visualizacion,
     // resize por esquinas/bordes invisibles (sin lock).

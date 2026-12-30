@@ -508,7 +508,9 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     spectroSubBar.addAndMakeVisible (spectroWinBtn);
     spectroSubBar.addAndMakeVisible (spectroChanBtn);
     spectroSubBar.addAndMakeVisible (spectroHoldBtn); // v0.84
-    spectroSubBar.addAndMakeVisible (spectroOverlapBtn); // v0.84
+    spectroSubBar.addAndMakeVisible (spectroClearBtn); // v0.84 opcion C
+    spectroSubBar.addAndMakeVisible (spectroDrLabel); // v0.84 opcion C
+    spectroSubBar.addAndMakeVisible (spectroLufsLabel); // v0.84 opcion C
     phaseSubBar.addAndMakeVisible (phaseCorrLabel); // v0.84
     meterSubBar.addAndMakeVisible (meterDeltaLabel); // v0.84
     phaseCorrLabel.setFont (juce::Font (juce::FontOptions (12.0f)));
@@ -517,6 +519,15 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     meterDeltaLabel.setFont (juce::Font (juce::FontOptions (12.0f)));
     meterDeltaLabel.setColour (juce::Label::textColourId, juce::Colour (0xff8fa5b5));
     meterDeltaLabel.setInterceptsMouseClicks (false, false);
+    // v0.84 opcion C: lecturas del espectrograma en celeste (como el eje)
+    spectroDrLabel.setFont (juce::Font (juce::FontOptions (12.0f)));
+    spectroDrLabel.setColour (juce::Label::textColourId, juce::Colour (0xff9fd8ff));
+    spectroDrLabel.setInterceptsMouseClicks (false, false);
+    spectroDrLabel.setText ("DR14: --", juce::dontSendNotification);
+    spectroLufsLabel.setFont (juce::Font (juce::FontOptions (12.0f)));
+    spectroLufsLabel.setColour (juce::Label::textColourId, juce::Colour (0xff9fd8ff));
+    spectroLufsLabel.setInterceptsMouseClicks (false, false);
+    spectroLufsLabel.setText ("LUFS-M: --", juce::dontSendNotification);
 
     meterPreset.addItemList (juce::StringArray ("Personalizado", "EBU R128 (-23 LUFS)",
                                                 "ATSC A/85 (-24 LUFS)", "Streaming (-14 LUFS)",
@@ -568,8 +579,10 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     {
         processor.getApvts().getParameterAsValue (ParamIDs::spectrogramHold) = spectroHoldBtn.getToggleState() ? 5 : 0;
     };
-    spectroOverlapBtn.setTooltip (scUtf8 ("Solape FFT del espectrograma: mas solape = columnas mas finas en tiempo, a costa de mas CPU"));
-    spectroOverlapBtn.onClick = [this, cycleChoiceParam] { cycleChoiceParam (ParamIDs::spectrogramFFTOverlap, 4); };
+    // v0.84 opcion C: Limpiar borra la historia (mismo mecanismo que al
+    // cambiar la configuracion: specClearPending lo aplica el hilo spec).
+    spectroClearBtn.setTooltip (scUtf8 ("Borra toda la historia del espectrograma"));
+    spectroClearBtn.onClick = [this] { processor.specClearPending.store (true, std::memory_order_relaxed); };
     syncSubBarLabels();
     for (auto& sp : modSplitters)
         addAndMakeVisible (sp); // v0.69: divisores entre modulos, arriba de los paneles
@@ -643,7 +656,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                                &undoButton, &redoButton, &editButton, &graphMenuToggle,
                                &peakHoldButton,
                                &stereoButton, &monoButton, &sideButton, &hpFilterBtn, &bpFilterBtn, &lpFilterBtn, &filterBoxBtn, &tonalButton, &tonalOnlyButton,
-                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &meterResetBtn, &meterHistBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &spectroHoldBtn, &spectroOverlapBtn, &freezeButton, &overlayButton, &deltaButton,
+                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &meterResetBtn, &meterHistBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &spectroHoldBtn, &spectroClearBtn, &freezeButton, &overlayButton, &deltaButton,
                                &refEditor};
     for (auto* b : buttons)
     {
@@ -14531,8 +14544,10 @@ void SpectrumEditor::layoutSubBarButtons (int modIdx, juce::Rectangle<float> bar
         put (spectroFftBtn, 6, 150);
         put (spectroWinBtn, 162, 185);
         put (spectroChanBtn, 353, 140);
-        put (spectroHoldBtn, 499, 104); // v0.84
-        put (spectroOverlapBtn, 609, 130); // v0.84
+        // v0.84 opcion C: entre Canal y los botones finales va el bloque
+        // de lecturas DR14/LUFS-M (se coloca despues de la escala, abajo).
+        put (spectroHoldBtn, 675, 104);
+        put (spectroClearBtn, 785, 96);
     }
 
     int lastRight = 0;
@@ -14544,6 +14559,15 @@ void SpectrumEditor::layoutSubBarButtons (int modIdx, juce::Rectangle<float> bar
         const int lx = juce::jlimit (0, w, int (float (it.x) * scale));
         const int iw = juce::jmax (0, juce::jmin (int (float (it.width) * scale), w - lx));
         it.c->setBounds (lx, 2, iw, 22);
+    }
+
+    if (modIdx == 4)
+    {
+        // v0.84 opcion C: lecturas en dos lineas de 13 px (sub-barra de 26)
+        const int rx = juce::jlimit (0, w, int (499.0f * scale));
+        const int rw = juce::jmax (0, juce::jmin (int (170.0f * scale), w - rx));
+        spectroDrLabel.setBounds (rx, 0, rw, 13);
+        spectroLufsLabel.setBounds (rx, 13, rw, 13);
     }
 }
 
@@ -14578,19 +14602,36 @@ void SpectrumEditor::syncSubBarLabels()
         subSpectroChanIdx = chn;
         spectroChanBtn.setButtonText ("Canal: " + juce::String (chanNames[juce::jlimit (0, 2, chn)]));
     }
-    // v0.84: solape + congelado del espectrograma
-    const int ov = processor.uiChoice (ParamIDs::spectrogramFFTOverlap);
-    if (ov != subSpectroOverlapIdx)
-    {
-        subSpectroOverlapIdx = ov;
-        static const char* ovNames[] = { "2x", "4x", "8x", "16x" };
-        spectroOverlapBtn.setButtonText ("Solape: " + juce::String (ovNames[juce::jlimit (0, 3, ov)]));
-    }
+    // v0.84 opcion C: congelado del espectrograma (el solape quedo en
+    // Ajustes; en su lugar van las lecturas DR14/LUFS-M).
     const bool holdOn = processor.uiChoice (ParamIDs::spectrogramHold) != 0;
     if (spectroHoldBtn.getToggleState() != holdOn)
     {
         spectroHoldBtn.setToggleState (holdOn, juce::dontSendNotification);
         spectroHoldBtn.setButtonText (holdOn ? scUtf8 ("Congelado") : scUtf8 ("Congelar"));
+    }
+    // v0.84 opcion C: DR14 + LUFS momentaneo en la sub-barra del espectrograma
+    {
+        const float drDb = processor.vizDrDb.load (std::memory_order_relaxed);
+        const int drKey = drDb <= -99.0f ? -999999 : int (std::lround (drDb * 10.0f));
+        if (drKey != lastDrKey)
+        {
+            lastDrKey = drKey;
+            spectroDrLabel.setText (drKey == -999999
+                                        ? juce::String ("DR14: --")
+                                        : "DR14: " + juce::String (float (drKey) / 10.0f, 1) + " dB",
+                                    juce::dontSendNotification);
+        }
+        const float lufsM = processor.meterLufs.load (std::memory_order_relaxed);
+        const int lk = lufsM <= -70.0f ? -999999 : int (std::lround (lufsM * 10.0f));
+        if (lk != lastSpectroLufsKey)
+        {
+            lastSpectroLufsKey = lk;
+            spectroLufsLabel.setText (lk == -999999
+                                          ? juce::String ("LUFS-M: --")
+                                          : "LUFS-M: " + juce::String (float (lk) / 10.0f, 1),
+                                      juce::dontSendNotification);
+        }
     }
     // v0.84: correlacion numerica en la sub-bar de Fase
     {
