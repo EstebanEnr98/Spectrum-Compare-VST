@@ -14713,14 +14713,23 @@ void SpectrumEditor::resolveModuleOverlaps (int protagonist)
     if (lastVizArea.isEmpty())
         return;
     const auto& a = lastVizArea;
-    auto minWOf = [&] (int i) { return juce::jmin (i == 3 ? 190.0f : 110.0f, a.getWidth()); };
-    auto minHOf = [&] (int i) { return juce::jmin (i == 3 ? 140.0f : 70.0f, a.getHeight()); };
+    auto rawMinW = [] (int i) { return i == 3 ? 190.0f : 110.0f; };
+    auto rawMinH = [] (int i) { return i == 3 ? 140.0f : 70.0f; };
+    auto minWOf = [&] (int i) { return juce::jmin (rawMinW (i), a.getWidth()); };
+    auto minHOf = [&] (int i) { return juce::jmin (rawMinH (i), a.getHeight()); };
 
     std::array<juce::Rectangle<float>, 5> rects, orig;
     for (int i = 0; i < 5; ++i)
     {
-        rects[size_t (i)] = moduleRectPx (i);
-        orig[size_t (i)] = rects[size_t (i)];
+        orig[size_t (i)] = moduleRectPx (i);
+        auto r = orig[size_t (i)];
+        // Mismo clamp que la visualizacion en layoutModules (minimos +
+        // dentro del area): lo resuelto coincide con lo que se dibuja.
+        r.setWidth (juce::jmax (r.getWidth(), rawMinW (i)));
+        r.setHeight (juce::jmax (r.getHeight(), rawMinH (i)));
+        r.setX (juce::jlimit (a.getX(), juce::jmax (a.getX(), a.getRight() - r.getWidth()), r.getX()));
+        r.setY (juce::jlimit (a.getY(), juce::jmax (a.getY(), a.getBottom() - r.getHeight()), r.getY()));
+        rects[size_t (i)] = r;
     }
 
     auto overlaps = [] (const juce::Rectangle<float>& p, const juce::Rectangle<float>& q)
@@ -14729,50 +14738,49 @@ void SpectrumEditor::resolveModuleOverlaps (int protagonist)
         return in.getWidth() > 1.0f && in.getHeight() > 1.0f;
     };
 
-    // Achica a la victima moviendo su borde cercano hasta el borde lejano
-    // del otro, por el eje dado (0 = X, 1 = Y). True si aplico el ajuste.
-    auto tryShrink = [&] (int victim, int other, int axis) -> bool
+    // v0.84: coloca a la victima entera de un lado del otro (eje 0=X, 1=Y;
+    // ladoBajo = queda antes del otro en ese eje). Si al apoyar el borde
+    // cercano el tamano cae bajo el minimo, extiende el borde lejano sin
+    // salir del area. True si logro separarlos en ese eje.
+    auto tryPlace = [&] (int victim, int other, int axis, bool ladoBajo) -> bool
     {
         auto& v = rects[size_t (victim)];
         const auto& o = rects[size_t (other)];
-        if (axis == 0)
+        const bool esX = axis == 0;
+        const float vLo = esX ? v.getX() : v.getY();
+        const float vHi = esX ? v.getRight() : v.getBottom();
+        const float oLo = esX ? o.getX() : o.getY();
+        const float oHi = esX ? o.getRight() : o.getBottom();
+        const float minS = esX ? minWOf (victim) : minHOf (victim);
+        const float areaLo = esX ? a.getX() : a.getY();
+        const float areaHi = esX ? a.getRight() : a.getBottom();
+
+        float nLo, nHi;
+        if (ladoBajo)
         {
-            if (v.getCentreX() <= o.getCentreX())
-            {
-                const float nw = o.getX() - v.getX();
-                if (nw < minWOf (victim) || nw >= v.getWidth())
-                    return false;
-                v.setWidth (nw);
-            }
-            else
-            {
-                const float nx = o.getRight();
-                if (v.getRight() - nx < minWOf (victim) || nx <= v.getX())
-                    return false;
-                v.setX (nx);
-            }
+            nHi = oLo;
+            nLo = juce::jmin (vLo, nHi - minS);
+            if (nLo < areaLo)
+                nLo = areaLo;
         }
         else
         {
-            if (v.getCentreY() <= o.getCentreY())
-            {
-                const float nh = o.getY() - v.getY();
-                if (nh < minHOf (victim) || nh >= v.getHeight())
-                    return false;
-                v.setHeight (nh);
-            }
-            else
-            {
-                const float ny = o.getBottom();
-                if (v.getBottom() - ny < minHOf (victim) || ny <= v.getY())
-                    return false;
-                v.setY (ny);
-            }
+            nLo = oHi;
+            nHi = juce::jmax (vHi, nLo + minS);
+            if (nHi > areaHi)
+                nHi = areaHi;
         }
+        if (nHi - nLo < minS)
+            return false;
+        if (std::abs (nLo - vLo) < 0.01f && std::abs (nHi - vHi) < 0.01f)
+            return false; // no se movio nada
+
+        if (esX) { v.setX (nLo); v.setWidth (nHi - nLo); }
+        else     { v.setY (nLo); v.setHeight (nHi - nLo); }
         return true;
     };
 
-    for (int pass = 0; pass < 12; ++pass)
+    for (int pass = 0; pass < 16; ++pass)
     {
         bool changed = false;
         for (int p = 0; p < 5; ++p)
@@ -14795,16 +14803,38 @@ void SpectrumEditor::resolveModuleOverlaps (int protagonist)
                     first = q; second = p;
                     if (rq.getY() > rp.getY() && rq.getY() < rp.getBottom())
                         { first = q; second = p; }
-                    else if (rp.getY() > rq.getY() && rp.getY() < rq.getY())
+                    else if (rp.getY() > rq.getY() && rp.getY() < rq.getBottom())
                         { first = p; second = q; }
                     else if (rq.getX() > rp.getX() && rq.getX() < rp.getRight())
                         { first = q; second = p; }
                     else if (rp.getX() > rq.getX() && rp.getX() < rq.getRight())
                         { first = p; second = q; }
                 }
-                const int otherOf = first == p ? q : p;
-                if (tryShrink (first, otherOf, axisSmall) || tryShrink (first, otherOf, 1 - axisSmall)
-                    || tryShrink (second, first, axisSmall) || tryShrink (second, first, 1 - axisSmall))
+
+                auto ladoNatural = [&] (int victim, int other, int axis)
+                {
+                    const auto& v = rects[size_t (victim)];
+                    const auto& o = rects[size_t (other)];
+                    return axis == 0 ? (v.getCentreX() <= o.getCentreX())
+                                     : (v.getCentreY() <= o.getCentreY());
+                };
+
+                const int victims[2] = { first, second };
+                bool done = false;
+                for (int vi = 0; vi < 2 && ! done; ++vi)
+                {
+                    const int victim = victims[vi];
+                    const int other = victim == p ? q : p;
+                    const int axes[2] = { axisSmall, 1 - axisSmall };
+                    for (int ai = 0; ai < 2 && ! done; ++ai)
+                    {
+                        const int axis = axes[ai];
+                        const bool lado = ladoNatural (victim, other, axis);
+                        done = tryPlace (victim, other, axis, lado)
+                            || tryPlace (victim, other, axis, ! lado);
+                    }
+                }
+                if (done)
                     changed = true;
             }
         }
@@ -15044,7 +15074,7 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
             // v0.84: zonas de resize invisibles en esquinas y bordes (como
             // las ventanas de Windows: sin solapa ni indicador visible).
             {
-                const int cz = 14, ez = 6; // esquina / borde
+                const int cz = 18, ez = 9; // esquina / borde (v0.84: mas sensibles)
                 const int x0 = int (r.getX()), y0 = int (r.getY());
                 const int x1 = int (r.getRight()), y1 = int (r.getBottom());
                 const int w = x1 - x0, h = y1 - y0;
