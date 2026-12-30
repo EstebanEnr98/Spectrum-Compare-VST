@@ -1592,6 +1592,16 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         {
             outL = 0.0f; // v0.84: solo R in-place (S + R): solo el auricular derecho
         }
+        else if (monMode == 6)
+        {
+            const float onlyL = outL; // L sin S: solo el canal izquierdo, plegado a mono
+            outL = outR = onlyL;
+        }
+        else if (monMode == 7)
+        {
+            const float onlyR = outR; // R sin S: solo el canal derecho, plegado a mono
+            outL = outR = onlyR;
+        }
 
         if (monHpOn)
         {
@@ -2429,7 +2439,7 @@ float SpectrumProcessor::referenceTruePeakLive() const
     return refTruePeakLiveDb.load (std::memory_order_relaxed);
 }
 
-void SpectrumProcessor::setMonitorMode (int mode) { monitorModeValue.store (juce::jlimit (0, 5, mode), std::memory_order_relaxed); }
+void SpectrumProcessor::setMonitorMode (int mode) { monitorModeValue.store (juce::jlimit (0, 7, mode), std::memory_order_relaxed); }
 int SpectrumProcessor::getMonitorMode() const      { return monitorModeValue.load (std::memory_order_relaxed); }
 
 void SpectrumProcessor::resetLoudnessMeasurement()

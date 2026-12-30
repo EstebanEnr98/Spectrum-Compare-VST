@@ -919,14 +919,14 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     soloInPlace = bool (processor.getUiSetting ("canalSoloInPlace", false));
     sideQuickButton.setClickingTogglesState (true);
     sideQuickButton.setToggleState (soloInPlace, juce::dontSendNotification);
-    sideQuickButton.setTooltip (scUtf8 ("S - Solo in-place monitor: con S activo, al elegir L o R solo se escucha ese canal en su auricular. Con Mono o Sides no afecta. No es Stereo ni Side."));
+    sideQuickButton.setTooltip (scUtf8 ("S - Solo in-place monitor: L o R siempre traen solo ese canal; con S activo suena solo en su auricular, sin S se pliega a mono en ambos. Con Mono o Sides no afecta. No es Stereo ni Side."));
     sideQuickButton.onClick = [this]
     {
         soloInPlace = sideQuickButton.getToggleState();
         processor.setUiSetting ("canalSoloInPlace", soloInPlace);
         const int chanSelId = channel.getSelectedId();
-        if (chanSelId == 2)      processor.setMonitorMode (soloInPlace ? 4 : 0);
-        else if (chanSelId == 3) processor.setMonitorMode (soloInPlace ? 5 : 0);
+        if (chanSelId == 2)      processor.setMonitorMode (soloInPlace ? 4 : 6);
+        else if (chanSelId == 3) processor.setMonitorMode (soloInPlace ? 5 : 7);
         status.setText (soloInPlace ? scUtf8 ("Solo in-place activado: L/R se escuchan solo en su auricular")
                                     : scUtf8 ("Solo in-place desactivado"),
                         juce::dontSendNotification);
@@ -950,7 +950,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // v0.84: segmentos L/R de la fila CANAL (mismo patron toggle -> Stereo id 4)
     leftQuickButton.setClickingTogglesState (true);
     leftQuickButton.setToggleState (channel.getSelectedId() == 2, juce::dontSendNotification);
-    leftQuickButton.setTooltip (scUtf8 ("Canal izquierdo: se analiza solo L. Con S (Solo in-place) activo se escucha solo en el auricular izquierdo; sin S el audio no se modifica. Volver a tocarlo vuelve a Stereo"));
+    leftQuickButton.setTooltip (scUtf8 ("Canal izquierdo: se analiza y se escucha solo L. Con S (Solo in-place) activo suena solo en el auricular izquierdo; sin S se pliega a mono en ambos. Volver a tocarlo vuelve a Stereo"));
     leftQuickButton.onClick = [this]
     {
         this->channel.setSelectedId (channel.getSelectedId() == 2 ? 4 : 2, juce::sendNotificationSync);
@@ -958,7 +958,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
 
     rightQuickButton.setClickingTogglesState (true);
     rightQuickButton.setToggleState (channel.getSelectedId() == 3, juce::dontSendNotification);
-    rightQuickButton.setTooltip (scUtf8 ("Canal derecho: se analiza solo R. Con S (Solo in-place) activo se escucha solo en el auricular derecho; sin S el audio no se modifica. Volver a tocarlo vuelve a Stereo"));
+    rightQuickButton.setTooltip (scUtf8 ("Canal derecho: se analiza y se escucha solo R. Con S (Solo in-place) activo suena solo en el auricular derecho; sin S se pliega a mono en ambos. Volver a tocarlo vuelve a Stereo"));
     rightQuickButton.onClick = [this]
     {
         this->channel.setSelectedId (channel.getSelectedId() == 3 ? 4 : 3, juce::sendNotificationSync);
@@ -1212,8 +1212,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         int monMode = 0;
         if (chanSelId == 1) monMode = 1;
         else if (chanSelId == 6) monMode = 3;
-        else if (chanSelId == 2 && soloInPlace) monMode = 4; // S + L: solo auricular izquierdo
-        else if (chanSelId == 3 && soloInPlace) monMode = 5; // S + R: solo auricular derecho
+        else if (chanSelId == 2) monMode = soloInPlace ? 4 : 6; // L: solo ese canal; S = in-place, sin S plegado a mono
+        else if (chanSelId == 3) monMode = soloInPlace ? 5 : 7; // R: solo ese canal; S = in-place, sin S plegado a mono
         processor.setMonitorMode (monMode);
         history.fill (0);
         historyRight.fill (0);
@@ -1229,6 +1229,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         else if (chanSelId == 6)  chanStatus = scUtf8 ("Canal Side mono (estilo Metric AB): se ve y se escucha (L-R)/2 plegado a mono");
         else if (chanSelId == 2 && soloInPlace) chanStatus = scUtf8 ("Solo in-place L: solo se escucha el canal izquierdo, en su auricular");
         else if (chanSelId == 3 && soloInPlace) chanStatus = scUtf8 ("Solo in-place R: solo se escucha el canal derecho, en su auricular");
+        else if (chanSelId == 2) chanStatus = scUtf8 ("Canal L: se ve y se escucha solo el canal izquierdo, plegado a mono");
+        else if (chanSelId == 3) chanStatus = scUtf8 ("Canal R: se ve y se escucha solo el canal derecho, plegado a mono");
         else                      chanStatus = scUtf8 ("Canal de análisis cambiado; el audio no se modifica");
         status.setText (chanStatus, juce::dontSendNotification);
     };
@@ -9409,7 +9411,7 @@ void SpectrumEditor::syncEditorFromParams()
             // The legacy FFT path reads analysisChannel; keep it aligned with
             // the panel even though the combo change was silent.
             processor.analysisChannel.store (chan);
-            processor.setMonitorMode (chan == 0 ? 1 : 0); // v0.84: L+R (Mid) tambien suena en mono
+            processor.setMonitorMode (chan == 0 ? 1 : chan == 1 ? (soloInPlace ? 4 : 6) : (soloInPlace ? 5 : 7)); // L/R mandan en el audio; S = in-place
         }
     }
 
