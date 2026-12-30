@@ -1457,29 +1457,16 @@ private:
             const float hv = juce::jlimit (arcLoDb, arcHiDb, holdDb <= -99.0f ? arcLoDb : holdDb);
             const float ha = ang (hv);
             g.setColour (holdCol);
-            g.drawLine (px, py, px + R * 1.02f * std::sin (ha), py - R * 1.02f * std::cos (ha), 1.6f);
+            // v0.84: tick corto junto al arco (sin aguja: nada cruza el
+            // nombre ni el GAIN del centro del dial)
+            g.drawLine (px + R * 0.84f * std::sin (ha), py - R * 0.84f * std::cos (ha),
+                        px + R * 1.04f * std::sin (ha), py - R * 1.04f * std::cos (ha), 1.6f);
         }
 
-        // Aguja principal: conica (base ancha -> punta que pasa el arco) + contrapeso
-        const float v = juce::jlimit (arcLoDb, arcHiDb, db <= -99.0f ? arcLoDb : db);
-        const float a = ang (v);
-        const float dx = std::sin (a), dy = -std::cos (a);  // direccion de la aguja
-        const float qx = std::cos (a), qy = std::sin (a);   // perpendicular
-        juce::Path needle;
-        needle.startNewSubPath (px + qx * 3.4f, py + qy * 3.4f);
-        needle.lineTo (px + dx * R * 0.82f + qx * 1.7f, py + dy * R * 0.82f + qy * 1.7f);
-        needle.lineTo (px + dx * R * 1.04f + qx * 0.7f, py + dy * R * 1.04f + qy * 0.7f);
-        needle.lineTo (px + dx * R * 1.04f - qx * 0.7f, py + dy * R * 1.04f - qy * 0.7f);
-        needle.lineTo (px + dx * R * 0.82f - qx * 1.7f, py + dy * R * 0.82f - qy * 1.7f);
-        needle.lineTo (px - qx * 3.4f, py - qy * 3.4f);
-        needle.lineTo (px - dx * R * 0.17f - qx * 1.6f, py - dy * R * 0.17f - qy * 1.6f);
-        needle.lineTo (px - dx * R * 0.17f + qx * 1.6f, py - dy * R * 0.17f + qy * 1.6f);
-        needle.closeSubPath();
+        // v0.84: SIN aguja (tapaba el nombre y el GAIN). Queda solo el
+        // pivote central; el nivel se lee en el arco + numeros digitales.
+        const float bs = 0.65f + 0.35f * fs; // v0.70: escala de pivote
         g.setColour (ink);
-        g.fillPath (needle);
-        // Bolita sobre la aguja a la altura del arco (como en VUMT)
-        const float bs = 0.65f + 0.35f * fs; // v0.70: escala de bolita/pivote
-        g.fillEllipse (px + dx * R - 4.4f * bs, py + dy * R - 4.4f * bs, 8.8f * bs, 8.8f * bs);
         g.fillEllipse (px - 4.5f * bs, py - 4.5f * bs, 9.0f * bs, 9.0f * bs);
         g.setColour (face);
         g.fillEllipse (px - 2.0f * bs, py - 2.0f * bs, 4.0f * bs, 4.0f * bs);

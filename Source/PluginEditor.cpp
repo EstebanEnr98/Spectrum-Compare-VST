@@ -1107,10 +1107,11 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     graphMenuToggle.setToggleState (graphMenuExpanded, juce::dontSendNotification);
     graphMenuToggle.setTooltip (scUtf8 ("Mostrar u ocultar Barras, Suavizado y referencias"));
     // v0.81: flecha apagada, casi del color del fondo (no debe resaltar).
-    graphMenuToggle.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff151a20));
-    graphMenuToggle.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff1c232c));
-    graphMenuToggle.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff4a5560));
-    graphMenuToggle.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff5d6874));
+    graphMenuToggle.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1a1712));
+    graphMenuToggle.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff221e18));
+    graphMenuToggle.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff5a5348));
+    graphMenuToggle.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff756a5a));
+    graphMenuToggle.setColour (juce::ComboBox::outlineColourId, juce::Colour (0xff453d33)); // v0.84: borde acorde al fondo calido
     graphMenuToggle.onClick = [this]
     {
         graphMenuExpanded = graphMenuToggle.getToggleState();
