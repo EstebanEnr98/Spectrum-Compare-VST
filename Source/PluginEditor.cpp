@@ -14453,6 +14453,13 @@ float SpectrumEditor::reservedSubmenuHeight() const
     return h;
 }
 
+int SpectrumEditor::phaseCorrTextWidth() const
+{
+    // Ancho del peor caso del label (signos + y digitos tabulares): la caja
+    // de la sub-barra de Fase termina poco despues de este texto.
+    return phaseCorrLabel.getFont().getStringWidth ("Corr +1.00  \u00b7  min +1.00");
+}
+
 void SpectrumEditor::layoutSubBarButtons (int modIdx, juce::Rectangle<float> bar)
 {
     const int w = int (bar.getWidth());
@@ -14472,7 +14479,7 @@ void SpectrumEditor::layoutSubBarButtons (int modIdx, juce::Rectangle<float> bar
     {
         put (phaseModeBtn, 6, 118);
         put (phaseResetBtn, 130, 76);
-        put (phaseCorrLabel, 212, 184); // v0.84: correlacion numerica (botones mas justos: sin "Modo:"/"fase"); ancho ~texto real 12pt
+        put (phaseCorrLabel, 212, phaseCorrTextWidth() + 8); // v0.84: ancho medido del texto real (+ slack)
     }
     else if (modIdx == 4)
     {
@@ -15391,10 +15398,10 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
             {
                 auto& bar = i == 0 ? meterSubBar : phaseSubBar;
                 auto barR = juce::Rectangle<float> (r.getX(), r.getY(), r.getWidth(), subH);
-                // Fase: la caja termina tras Corr/min (contenido hasta x=396);
+                // Fase: la caja termina tras Corr/min (212 + texto + 16);
                 // sin franja vacia a la derecha hasta el borde del modulo.
                 if (i == 1)
-                    barR.setWidth (juce::jmin (barR.getWidth(), 404.0f));
+                    barR.setWidth (juce::jmin (barR.getWidth(), float (228 + phaseCorrTextWidth())));
                 bar.setBounds (barR.toType<int>());
                 bar.setVisible (true);
                 layoutSubBarButtons (i, barR);
@@ -15522,7 +15529,7 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
             else if (i == 1)
             {
                 // Fase: caja recortada tras Corr/min (ver layout libre).
-                const auto phaseBarR = barR.withWidth (juce::jmin (barR.getWidth(), 404.0f));
+                const auto phaseBarR = barR.withWidth (juce::jmin (barR.getWidth(), float (228 + phaseCorrTextWidth())));
                 phaseSubBar.setBounds (phaseBarR.toType<int>());
                 phaseSubBar.setVisible (true);
                 layoutSubBarButtons (1, phaseBarR);
