@@ -1463,13 +1463,48 @@ private:
                         px + R * 1.04f * std::sin (ha), py - R * 1.04f * std::cos (ha), 1.6f);
         }
 
-        // v0.84: SIN aguja (tapaba el nombre y el GAIN). Queda solo el
-        // pivote central; el nivel se lee en el arco + numeros digitales.
-        const float bs = 0.65f + 0.35f * fs; // v0.70: escala de pivote
+        // v0.84: aguja con hueco sobre la banda nombre/GAIN (el tramo que
+        // la tapaba se omite; el resto actua como guia visual). Sin el
+        // circulo del pivote (en dials bajos tambien tapaba el GAIN).
+        const float v = juce::jlimit (arcLoDb, arcHiDb, db <= -99.0f ? arcLoDb : db);
+        const float a = ang (v);
+        const float dx = std::sin (a), dy = -std::cos (a);  // direccion de la aguja
+        const float qx = std::cos (a), qy = std::sin (a);   // perpendicular
+        auto widthAt = [&] (float t)
+        {
+            if (t < 0.0f) // contrapeso: 1.6 en la punta extrema -> 3.4 en el pivote
+                return juce::jlimit (1.6f, 3.4f, 1.6f + 1.8f * (1.0f + t / (0.17f * R)));
+            if (t <= 0.82f * R)
+                return 3.4f - 1.7f * (t / (0.82f * R));
+            return juce::jmax (0.7f, 1.7f - 1.0f * ((t - 0.82f * R) / (0.22f * R)));
+        };
+        juce::Path needle;
+        auto quad = [&] (float t0, float t1)
+        {
+            const float w0 = widthAt (t0), w1 = widthAt (t1);
+            needle.startNewSubPath (px + dx * t0 + qx * w0, py + dy * t0 + qy * w0);
+            needle.lineTo (px + dx * t1 + qx * w1, py + dy * t1 + qy * w1);
+            needle.lineTo (px + dx * t1 - qx * w1, py + dy * t1 - qy * w1);
+            needle.lineTo (px + dx * t0 - qx * w0, py + dy * t0 - qy * w0);
+            needle.closeSubPath();
+        };
+        const float cosA = std::cos (a);
+        float t1 = 0.0f, t2 = 1.04f * R; // hueco sobre nombre+GAIN (banda a 0.40R del pivote)
+        if (cosA > 0.2f)
+        {
+            t1 = juce::jmax (0.0f, (0.40f * R - 42.0f) / cosA);
+            t2 = juce::jmin (1.04f * R, (0.40f * R + 5.0f) / cosA);
+        }
+        if (t1 > 2.0f)
+            quad (0.0f, t1); // tramo bajo (desde el pivote hasta el hueco)
+        if (t2 < 1.04f * R - 2.0f)
+            quad (t2, 1.04f * R); // tramo alto (del hueco a la punta sobre el arco)
+        quad (-0.17f * R, 0.0f); // contrapeso
         g.setColour (ink);
-        g.fillEllipse (px - 4.5f * bs, py - 4.5f * bs, 9.0f * bs, 9.0f * bs);
-        g.setColour (face);
-        g.fillEllipse (px - 2.0f * bs, py - 2.0f * bs, 4.0f * bs, 4.0f * bs);
+        g.fillPath (needle);
+        // Bolita sobre la aguja a la altura del arco (como en VUMT)
+        const float bs = 0.65f + 0.35f * fs; // v0.70: escala de bolita
+        g.fillEllipse (px + dx * R - 4.4f * bs, py + dy * R - 4.4f * bs, 8.8f * bs, 8.8f * bs);
 
         // Numeros de escala ARRIBA de todo (las agujas nunca los tapan)
         g.setFont (juce::Font (juce::jmax (7.5f, 15.0f * fs)).boldened()); // v0.70
