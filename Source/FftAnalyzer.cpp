@@ -98,6 +98,11 @@ void FftAnalyzer::rebuild()
         default: winGain = 0.5f;         winEnbw = 1.5f;      break;   // Hann
     }
 
+    // v0.84 opt: constantes de runFrame que solo dependen de la
+    // configuracion (mismas expresiones, evaluadas una vez por rebuild).
+    barCorrectionDb = 10.0f * std::log10 (std::max (1.0f, winEnbw));
+    barEdge = std::pow (2.0, 1.0 / (2.0 * double (std::max (1, cfg.numBars))));
+
     hist.assign   ((size_t) fftSize, 0.0f);
     frame.assign  ((size_t) fftSize, 0.0f);
     scratch.assign((size_t) fftSize * 2, 0.0f);
@@ -189,8 +194,10 @@ void FftAnalyzer::runFrame()
 
     window->multiplyWithWindowingTable (frame.data(), (size_t) fftSize);
 
-    std::fill (scratch.begin(), scratch.end(), 0.0f);
+    // v0.84 opt: la mitad baja la sobrescribe la copia; solo se cera la
+    // mitad imaginaria (mismo buffer de entrada para la FFT).
     std::copy (frame.begin(), frame.end(), scratch.begin());
+    std::fill (scratch.begin() + fftSize, scratch.end(), 0.0f);
 
     fft->performFrequencyOnlyForwardTransform (scratch.data());
 
@@ -232,9 +239,8 @@ void FftAnalyzer::runFrame()
         binsDb[(size_t) k] = out;
     }
 
-    const float barCorrection = 10.0f * std::log10 (std::max (1.0f, winEnbw));
-    const int    N    = std::max (1, cfg.numBars);
-    const double edge = std::pow (2.0, 1.0 / (2.0 * N));
+    const float  barCorrection = barCorrectionDb; // v0.84 opt: precalculado en rebuild()
+    const double edge = barEdge;
     const double df   = sr / (double) fftSize;
 
     for (size_t b = 0; b < barsDb.size(); ++b)

@@ -62,6 +62,8 @@ private:
     float coefAttack = 0.0f, coefRelease = 0.0f, coefAverage = 0.0f;
     float winGain = 0.5f;      // window coherent gain (mean of w[n])
     float winEnbw = 1.5f;      // window equivalent noise bandwidth (bins)
+    float  barCorrectionDb = 0.0f; // v0.84 opt: constantes por frame precalculadas en rebuild()
+    double barEdge = 1.0;        // pow(2, 1/(2*numBars)) — misma expresion que en runFrame
     bool  newFrame = false;
     bool  dirty = true;
 };
