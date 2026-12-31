@@ -511,6 +511,14 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         if (key == "deltaRead")   return int (processor.getUiSetting ("deltaReadMode", 0));
         if (key == "deltaWindow") return int (processor.getUiSetting ("deltaWindow", 0));
         if (key == "accent")    return juce::jlimit (0, 5, int (processor.getUiSetting ("uiAccent", 0))); // v0.84: Ajustes > General
+        if (key == "refColour")
+        {
+            static const juce::uint32 palette[] = { 0xffeaa63a, 0xff6cc0e0, 0xff63d29a, 0xffe88fc4, 0xffe0b84f, 0xfff0f6fa };
+            const int custom = int (processor.getUiSetting ("refGraphColour", 0));
+            for (int i = 0; i < 6; ++i)
+                if (custom == int (palette[i])) return i + 1;
+            return 0;
+        }
         return 0;
     };
     settingsPanel.onCustomCombo = [this] (const juce::String& key, int v)
@@ -521,6 +529,12 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         else if (key == "deltaRead")   { processor.setUiSetting ("deltaReadMode", v); repaint(); }
         else if (key == "deltaWindow") { processor.setUiSetting ("deltaWindow", v);   repaint(); }
         else if (key == "accent")      setAccentColor (v); // v0.84: clampa 0..5, aplica y repinta
+        else if (key == "refColour")
+        {
+            static const juce::uint32 palette[] = { 0xffeaa63a, 0xff6cc0e0, 0xff63d29a, 0xffe88fc4, 0xffe0b84f, 0xfff0f6fa };
+            processor.setUiSetting ("refGraphColour", v >= 1 && v <= 6 ? int (palette[v - 1]) : 0);
+            repaint();
+        }
     };
 
     // Add all UI components
@@ -1558,7 +1572,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     chainChange (channel, [this] (int id)
     {
         const int idx = id == 1 ? 0 : id == 2 ? 1 : id == 3 ? 2 : -1;
-        if (idx >= 0) setChoiceParam (ParamIDs::rtaChannelMode, idx);
+        if (idx >= 0) { setChoiceParam (ParamIDs::rtaChannelMode, idx); lastChannelParam = idx; } // v0.84: sin esto, syncEditorFromParams creia que el parametro habia cambiado "solo" y pisaba el monitor (mono al abrir Ajustes)
     });
     chainChange (tilt, [this] (int id)
     {
@@ -1652,6 +1666,11 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     }
 
     processor.analysisChannel.store (channel.getSelectedId() == 6 ? 4 : channel.getSelectedId() - 1); // v0.84: id 6 = side mono (vista side)
+    {   // v0.84: modo de monitor inicial desde el combo restaurado (el panel
+        // de referencia ya no pisa con refMono al construirse).
+        const int cid = channel.getSelectedId();
+        processor.setMonitorMode (cid == 1 ? 1 : cid == 6 ? 3 : cid == 2 ? (soloInPlace ? 4 : 6) : cid == 3 ? (soloInPlace ? 5 : 7) : 0);
+    }
     stereoButton.setToggleState (channel.getSelectedId() == 4, juce::dontSendNotification);
     monoButton.setToggleState (channel.getSelectedId() == 1, juce::dontSendNotification);
     sideButton.setToggleState (channel.getSelectedId() == 6, juce::dontSendNotification);
@@ -4496,7 +4515,8 @@ void SpectrumEditor::tonalCaptureAndPercentiles()
     tonalRefOffsetDb = broadband (tonalRefP50);
 }
 
-// v0.78: dibujo del mapa tonal (ref azul / mix ambar, p10-p90 + mediana).
+// v0.78: dibujo del mapa tonal (p10-p90 + mediana). v0.84: cada curva con
+// el color de su grafico (mixGraphColour / referenceGraphColour).
 void SpectrumEditor::drawTonalBalance (juce::Graphics& g)
 {
     if (! shouldUseRta() || rtaLive.getBandCentersHz().empty() || tonalValidBands <= 0)
@@ -4554,14 +4574,16 @@ void SpectrumEditor::drawTonalBalance (juce::Graphics& g)
 
     if (tonalHaveRef)
     {
-        g.setColour (juce::Colour (0xff3d8fd1).withAlpha (0.20f));
+        const juce::Colour refC = referenceGraphColour(); // v0.84: el color elegido para la referencia
+        g.setColour (refC.withAlpha (0.20f));
         g.fillPath (bandPath (tonalRefP10, tonalRefP90, 0.0f));
-        g.setColour (juce::Colour (0xff6db9ec));
+        g.setColour (refC);
         g.strokePath (medianPath (tonalRefP50, 0.0f), juce::PathStrokeType (1.4f));
     }
-    g.setColour (juce::Colour (0xffe8a52e).withAlpha (0.22f));
+    const juce::Colour mixC = mixGraphColour(); // v0.84: el color elegido para las barras A
+    g.setColour (mixC.withAlpha (0.22f));
     g.fillPath (bandPath (tonalMixP10, tonalMixP90, shift));
-    g.setColour (juce::Colour (0xffeea63a));
+    g.setColour (mixC);
     g.strokePath (medianPath (tonalMixP50, shift), juce::PathStrokeType (1.6f));
 
     // v0.84: leyenda tonal eliminada (pedido: sin ese texto sobre el grafico).
@@ -9352,12 +9374,20 @@ void SpectrumEditor::syncEditorFromParams()
         static const int map[] = { 1, 2, 3 };   // L+R, L, R
         if (chan >= 0 && chan < 3)
         {
-            if (channel.getSelectedId() != map[chan])
-                channel.setSelectedId (map[chan], juce::dontSendNotification);
-            // The legacy FFT path reads analysisChannel; keep it aligned with
-            // the panel even though the combo change was silent.
-            processor.analysisChannel.store (chan);
-            processor.setMonitorMode (chan == 0 ? 1 : chan == 1 ? (soloInPlace ? 4 : 6) : (soloInPlace ? 5 : 7)); // L/R mandan en el audio; S = in-place
+            // v0.84: Stereo (4) y Sides (6) de la tira CANAL no existen en
+            // este parametro (solo L+R/L/R): si estan activos, el parametro
+            // no manda. Antes quedaba el valor viejo y al abrir Ajustes el
+            // sync volteaba combo+monitor a Mono ("a veces mono al engranaje").
+            const int comboId = channel.getSelectedId();
+            if (comboId != 4 && comboId != 6)
+            {
+                if (comboId != map[chan])
+                    channel.setSelectedId (map[chan], juce::dontSendNotification);
+                // The legacy FFT path reads analysisChannel; keep it aligned with
+                // the panel even though the combo change was silent.
+                processor.analysisChannel.store (chan);
+                processor.setMonitorMode (chan == 0 ? 1 : chan == 1 ? (soloInPlace ? 4 : 6) : (soloInPlace ? 5 : 7)); // L/R mandan en el audio; S = in-place
+            }
         }
     }
 
@@ -14540,6 +14570,7 @@ void SpectrumEditor::showSettings (bool shouldShow)
 
         if (settingsWindow != nullptr)
         {
+            settingsPanel.refreshCustom(); // v0.84: acento/color de referencia al dia al abrir
             settingsWindow->setVisible (true);
             settingsWindow->toFront (true);
         }

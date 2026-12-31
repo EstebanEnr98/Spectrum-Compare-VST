@@ -20,11 +20,25 @@ public:
             return;
         }
 
+        // v0.84: acumular hasta completar un detent (en JUCE/Windows un
+        // detent vale ~0,234 y las ruedas de alta resolucion lo parten en
+        // varios mensajes): un paso por mensaje saltaba de a dos o mas
+        // (1 -> 3 -> 5). Umbral 0,2 ≈ un detent estandar.
+        if ((wheelAccum > 0.0f && d < 0.0f) || (wheelAccum < 0.0f && d > 0.0f))
+            wheelAccum = 0.0f;
+        wheelAccum += d;
+        if (std::abs (wheelAccum) < 0.2f)
+            return;
+
+        const int step = wheelAccum < 0.0f ? 1 : -1;
+        wheelAccum = 0.0f;
         const int numItems = getNumItems();
         const int cur  = juce::jlimit (0, numItems - 1, getSelectedItemIndex());
-        const int step = d < 0.0f ? 1 : -1;
         const int next = (cur + step + numItems) % numItems;
         if (next != getSelectedItemIndex())
             setSelectedItemIndex (next, juce::sendNotificationSync);
     }
+
+private:
+    float wheelAccum = 0.0f; // v0.84: resto de detent a medio completar
 };

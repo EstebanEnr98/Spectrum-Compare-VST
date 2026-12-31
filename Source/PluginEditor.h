@@ -1023,11 +1023,24 @@ public:
     {
         if (wheel.deltaY != 0.0f)
         {
-            if (onWheel) onWheel ((wheel.isReversed ? -wheel.deltaY : wheel.deltaY) > 0.0f ? 1 : -1);
+            // v0.84: acumular por detent (igual que WheelComboBox): las
+            // ruedas de alta resolucion parten el detent en varios mensajes.
+            const float d = wheel.isReversed ? -wheel.deltaY : wheel.deltaY;
+            if ((wheelAccum > 0.0f && d < 0.0f) || (wheelAccum < 0.0f && d > 0.0f))
+                wheelAccum = 0.0f;
+            wheelAccum += d;
+            if (std::abs (wheelAccum) >= 0.2f)
+            {
+                if (onWheel) onWheel (wheelAccum > 0.0f ? 1 : -1);
+                wheelAccum = 0.0f;
+            }
             return;
         }
         juce::Component::mouseWheelMove (e, wheel);
     }
+
+private:
+    float wheelAccum = 0.0f; // v0.84
 };
 
 //==============================================================================
