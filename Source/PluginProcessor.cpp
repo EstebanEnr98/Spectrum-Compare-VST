@@ -3,6 +3,281 @@
 #include <cmath>
 #include <algorithm>
 #include <vector>
+#if JUCE_WINDOWS
+ #include <windows.h>
+ #include <mfapi.h>
+ #include <mfidl.h>
+ #include <mfreadwrite.h>
+ #include <mutex>
+ #pragma comment(lib, "mfplat.lib")
+ #pragma comment(lib, "mfreadwrite.lib")
+ #pragma comment(lib, "mfuuid.lib")
+#endif
+
+#if JUCE_WINDOWS
+//==============================================================================
+// v0.84: lector MP4/ALAC/AAC via Windows Media Foundation. Sin esto, las
+// referencias .m4a/.alac no se pueden abrir ni analizar (JUCE no trae
+// formato MP4). Solo Windows (target del plugin); en otro SO el formato
+// simplemente no se registra. Los tags de estos archivos quedan vacios:
+// BPM/Key/LUFS/RMS se calculan del audio igual que con cualquier formato.
+namespace
+{
+class MediaFoundationReader final : public juce::AudioFormatReader
+{
+public:
+    MediaFoundationReader (const juce::File& file, MediaFoundationAudioFormat& ownerFormat)
+        : juce::AudioFormatReader (nullptr, "MediaFoundation")
+    {
+        ownerFormat_ = &ownerFormat;
+        comInitialised_ = SUCCEEDED (CoInitializeEx (nullptr, COINIT_MULTITHREADED));
+        static std::once_flag mfOnce;
+        std::call_once (mfOnce, [] { MFStartup (MF_VERSION, MFSTARTUP_FULL); });
+
+        if (FAILED (MFCreateSourceReaderFromURL (file.getFullPathName().toWideCharPointer(), nullptr, &reader_))
+            || reader_ == nullptr)
+            return;
+
+        IMFMediaType* nativeType = nullptr;
+        if (FAILED (reader_->GetNativeMediaType (MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &nativeType))
+            || nativeType == nullptr)
+            return;
+
+        UINT32 ch = 0, sr = 0;
+        const bool gotCh = SUCCEEDED (nativeType->GetUINT32 (MF_MT_AUDIO_NUM_CHANNELS, &ch));
+        const bool gotSr = SUCCEEDED (nativeType->GetUINT32 (MF_MT_AUDIO_SAMPLES_PER_SEC, &sr));
+        nativeType->Release();
+        nativeType = nullptr;
+        if (! gotCh || ! gotSr || ch == 0 || sr == 0)
+            return;
+
+        IMFMediaType* outType = nullptr;
+        if (FAILED (MFCreateMediaType (&outType)) || outType == nullptr)
+            return;
+        outType->SetGUID (MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+        outType->SetGUID (MF_MT_SUBTYPE, MFAudioFormat_Float);
+        outType->SetUINT32 (MF_MT_AUDIO_NUM_CHANNELS, ch);
+        outType->SetUINT32 (MF_MT_AUDIO_SAMPLES_PER_SEC, sr);
+        outType->SetUINT32 (MF_MT_AUDIO_BITS_PER_SAMPLE, 32);
+        outType->SetUINT32 (MF_MT_ALL_SAMPLES_INDEPENDENT, TRUE);
+        const HRESULT hrType = reader_->SetCurrentMediaType (MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, outType);
+        outType->Release();
+        if (FAILED (hrType))
+            return;
+
+        numChannels = int (ch);
+        sampleRate = double (sr);
+        bitsPerSample = 32;
+
+        PROPVARIANT pv {};
+        if (SUCCEEDED (reader_->GetPresentationAttribute (MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_PD_DURATION, &pv))
+            && pv.vt == VT_UI8 && pv.uhVal.ullVal > 0)
+            lengthInSamples = juce::int64 (pv.uhVal.ullVal) * juce::int64 (sr) / 10000000;
+        PropVariantClear (&pv);
+
+        usable_ = true;
+    }
+
+    ~MediaFoundationReader() override
+    {
+        unlockBuffer();
+        if (currentBuffer_ != nullptr) { currentBuffer_->Release(); currentBuffer_ = nullptr; }
+        if (reader_ != nullptr)        { reader_->Release();        reader_ = nullptr; }
+        if (comInitialised_) CoUninitialize();
+    }
+
+    bool isUsable() const { return usable_; }
+
+    bool readSamples (const int* const* destChannels, int numDestChannels,
+                      juce::int64 startSample, int numSamples, int numDestSamples) override
+    {
+        (void) numSamples;
+        if (! usable_ || reader_ == nullptr)
+        {
+            for (int ch = 0; ch < numDestChannels; ++ch)
+                std::fill (destChannels[ch], destChannels[ch] + numDestSamples, 0.0f);
+            return false;
+        }
+        if (startSample != nextSample_)
+            seekTo (startSample);
+
+        int done = 0;
+        while (done < numDestSamples)
+        {
+            if (pendingGap_ > 0)
+            {
+                const int n = juce::jmin (pendingGap_, numDestSamples - done);
+                for (int ch = 0; ch < numDestChannels; ++ch)
+                    std::fill (destChannels[ch] + done, destChannels[ch] + done + n, 0.0f);
+                pendingGap_ -= n;
+                nextSample_ += n;
+                done += n;
+                continue;
+            }
+            if (bufferOffset_ >= bufferFrames_)
+            {
+                if (! fillBuffer())
+                    break;
+            }
+            const int frames = juce::jmin (bufferFrames_ - bufferOffset_, numDestSamples - done);
+            const int channels = juce::jmin (numDestChannels, numChannels);
+            for (int ch = 0; ch < channels; ++ch)
+            {
+                float* dst = destChannels[ch] + done;
+                const float* src = bufferData_ + size_t (bufferOffset_) * size_t (numChannels) + size_t (ch);
+                for (int i = 0; i < frames; ++i)
+                    dst[i] = src[size_t (i) * size_t (numChannels)];
+            }
+            for (int ch = channels; ch < numDestChannels; ++ch)
+                std::fill (destChannels[ch] + done, destChannels[ch] + done + frames, 0.0f);
+            bufferOffset_ += frames;
+            nextSample_ += frames;
+            done += frames;
+        }
+        for (int ch = 0; ch < numDestChannels; ++ch)
+            if (done < numDestSamples)
+                std::fill (destChannels[ch] + done, destChannels[ch] + numDestSamples, 0.0f);
+        return done > 0;
+    }
+
+private:
+    void unlockBuffer()
+    {
+        if (lockedBuffer_ != nullptr)
+        {
+            lockedBuffer_->Unlock();
+            lockedBuffer_ = nullptr;
+        }
+        bufferData_ = nullptr;
+        bufferFrames_ = 0;
+        bufferOffset_ = 0;
+    }
+
+    void seekTo (juce::int64 target)
+    {
+        unlockBuffer();
+        if (currentBuffer_ != nullptr) { currentBuffer_->Release(); currentBuffer_ = nullptr; }
+        pendingGap_ = 0;
+        nextSample_ = target;
+        reader_->Flush (MF_SOURCE_READER_FIRST_AUDIO_STREAM);
+    }
+
+    // Lee el proximo buffer de MF; recorta por timestamp y rellena huecos.
+    bool fillBuffer()
+    {
+        unlockBuffer();
+        if (currentBuffer_ != nullptr) { currentBuffer_->Release(); currentBuffer_ = nullptr; }
+        while (true)
+        {
+            IMFSample* sample = nullptr;
+            DWORD flags = 0;
+            LONGLONG ts100 = 0;
+            const HRESULT hr = reader_->ReadSample (MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, nullptr, &flags, &ts100, &sample);
+            if (FAILED (hr) || sample == nullptr)
+            {
+                if (sample != nullptr) sample->Release();
+                return false;
+            }
+            if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0)
+            {
+                sample->Release();
+                return false;
+            }
+            IMFMediaBuffer* contig = nullptr;
+            BYTE* data = nullptr;
+            DWORD maxLen = 0, curLen = 0;
+            const bool ok = SUCCEEDED (sample->ConvertToContiguousBuffer (&contig))
+                         && contig != nullptr
+                         && SUCCEEDED (contig->Lock (&data, &maxLen, &curLen));
+            if (! ok)
+            {
+                if (contig != nullptr) contig->Release();
+                sample->Release();
+                return false;
+            }
+            const juce::int64 bufStart = ts100 * juce::int64 (sampleRate) / 10000000;
+            const int frames = numChannels > 0 ? int (curLen) / (numChannels * int (sizeof (float))) : 0;
+            if (frames == 0)
+            {
+                contig->Unlock();
+                contig->Release();
+                sample->Release();
+                continue;
+            }
+            if (bufStart + frames <= nextSample_) // buffer ya pasado: descartar
+            {
+                contig->Unlock();
+                contig->Release();
+                sample->Release();
+                continue;
+            }
+            lockedBuffer_ = contig;
+            currentBuffer_ = sample;
+            bufferData_ = reinterpret_cast<const float*> (data);
+            bufferFrames_ = frames;
+            bufferOffset_ = bufStart < nextSample_ ? int (nextSample_ - bufStart) : 0;
+            if (bufStart > nextSample_)
+                pendingGap_ = int (bufStart - nextSample_);
+            return true;
+        }
+    }
+
+    IMFSourceReader* reader_ = nullptr;
+    IMFMediaBuffer* lockedBuffer_ = nullptr;
+    IMFSample* currentBuffer_ = nullptr;
+    const float* bufferData_ = nullptr;
+    int bufferFrames_ = 0;
+    int bufferOffset_ = 0;
+    int pendingGap_ = 0;
+    juce::int64 nextSample_ = 0;
+    bool usable_ = false;
+    bool comInitialised_ = false;
+    MediaFoundationAudioFormat* ownerFormat_ = nullptr;
+};
+} // namespace
+
+MediaFoundationAudioFormat::MediaFoundationAudioFormat()
+    : juce::AudioFormat ("Media Foundation (MP4/ALAC/AAC)", "mediafoundation")
+{
+    extensions.addTokens ("m4a mp4 alac aac m4b", " ", juce::String());
+}
+
+const juce::StringArray& MediaFoundationAudioFormat::getFileExtensions()
+{
+    return extensions;
+}
+
+bool MediaFoundationAudioFormat::canDoStereo()
+{
+    return true;
+}
+
+bool MediaFoundationAudioFormat::canDoMono()
+{
+    return true;
+}
+
+juce::AudioFormatReader* MediaFoundationAudioFormat::createReaderFor (juce::InputStream* input, bool)
+{
+    if (input == nullptr)
+        return nullptr;
+    auto* fis = dynamic_cast<juce::FileInputStream*> (input);
+    if (fis == nullptr)
+        return nullptr;
+    auto* reader = new MediaFoundationReader (fis->getFile(), *this);
+    if (! reader->isUsable())
+    {
+        delete reader;
+        return nullptr;
+    }
+    return reader;
+}
+
+juce::AudioFormatWriter* MediaFoundationAudioFormat::createWriterFor (juce::OutputStream*, double, int, const juce::StringPairArray&, const juce::String&)
+{
+    return nullptr;
+}
+#endif // JUCE_WINDOWS
 
 //==============================================================================
 namespace
@@ -2160,6 +2435,9 @@ SpectrumProcessor::createReferenceFromFile (const juce::File& file, juce::String
 {
     juce::AudioFormatManager fm;
     fm.registerBasicFormats();
+#if JUCE_WINDOWS
+    fm.registerFormat (new MediaFoundationAudioFormat()); // v0.84: MP4/ALAC/AAC via Media Foundation
+#endif
     std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
     if (!reader)
     {

@@ -5655,9 +5655,9 @@ juce::String SpectrumEditor::bankKeyName (int tonic, int mode)
 {
     if (tonic < 0 || tonic > 11)
         return juce::String ("--");
-    static const char* names[12] = { "Do", "Do#", "Re", "Re#", "Mi", "Fa",
-                                     "Fa#", "Sol", "Sol#", "La", "La#", "Si" };
-    return juce::String (names[tonic]) + (mode == 1 ? " menor" : " mayor");
+    static const char* names[12] = { "C", "C#", "D", "D#", "E", "F",
+                                     "F#", "G", "G#", "A", "A#", "B" }; // v0.84: formato internacional (F/Fm)
+    return juce::String (names[tonic]) + (mode == 1 ? "m" : "");
 }
 
 juce::String SpectrumEditor::bankFreqLabel (float freq)
@@ -6291,6 +6291,9 @@ bool SpectrumEditor::analyseBankFile (const juce::File& file, BankEntry& out)
 
     juce::AudioFormatManager fm;
     fm.registerBasicFormats();
+#if JUCE_WINDOWS
+    fm.registerFormat (new MediaFoundationAudioFormat()); // v0.84: MP4/ALAC/AAC via Media Foundation
+#endif
     std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
     if (! reader || reader->lengthInSamples < 2 || reader->numChannels == 0 || reader->sampleRate <= 0)
         return false;
@@ -6642,7 +6645,7 @@ bool SpectrumEditor::analyseBankFile (const juce::File& file, BankEntry& out)
                     double acc = 0.0;
                     for (int i = 0; i + lag < nEnv; ++i)
                         acc += double (env[size_t (i)]) * double (env[size_t (i + lag)]);
-                    ac[size_t (lag)] = acc / e0;
+                    ac[size_t (lag)] = acc * double (nEnv) / (e0 * double (nEnv - lag)); // v0.84: sin sesgo hacia lags chicos
                 }
 
                 int peakLag = lagMin;
@@ -6688,6 +6691,43 @@ bool SpectrumEditor::analyseBankFile (const juce::File& file, BankEntry& out)
                 }
                 if (bestBpm > 0.0 && out.bpm <= 0.0f) // v0.82: tag/archivo mandan
                 {
+                    // v0.84: refinamiento fino por rejilla de beats — la
+                    // autocorrelacion con salto de 512 muestras dejaba ±0.2 BPM
+                    // de error (129.2 en vez de 129.00). Se busca el periodo
+                    // (±3 %) cuya rejilla (fase optimizada) maximiza el flujo.
+                    {
+                        const double period0 = 60.0 * envRate / bestBpm;
+                        double bestComb = -1.0, bestPeriod = period0;
+                        for (double period = period0 * 0.97; period <= period0 * 1.03; period += period0 * 0.0005)
+                        {
+                            const int nBeats = int (double (nEnv) / period);
+                            if (nBeats < 8)
+                                continue;
+                            for (int ph = 0; ph < 16; ++ph)
+                            {
+                                const double phase = period * double (ph) / 16.0;
+                                double score = 0.0;
+                                for (int b = 0; b < nBeats; ++b)
+                                {
+                                    const double t = phase + double (b) * period;
+                                    const int ti = int (t);
+                                    if (ti < 0 || ti + 1 >= nEnv)
+                                        continue;
+                                    const double fr = t - double (ti);
+                                    score += double (env[size_t (ti)]) * (1.0 - fr)
+                                           + double (env[size_t (ti + 1)]) * fr;
+                                }
+                                score /= double (nBeats);
+                                if (score > bestComb)
+                                {
+                                    bestComb = score;
+                                    bestPeriod = period;
+                                }
+                            }
+                        }
+                        if (bestComb > 0.0)
+                            bestBpm = 60.0 * envRate / bestPeriod;
+                    }
                     out.bpm = float (bestBpm);
                     out.bpmConfidence = juce::jlimit (0.0f, 1.0f, float (bestAc) * 1.6f);
                     out.bpmSrc = BankEntry::srcEstimate;

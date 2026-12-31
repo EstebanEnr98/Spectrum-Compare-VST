@@ -42,6 +42,24 @@ private:
 #include "PeakMeter.h"
 #include "Biquad.h"
 
+#if JUCE_WINDOWS
+// v0.84: formato MP4/ALAC/AAC via Windows Media Foundation (JUCE no trae uno).
+class MediaFoundationAudioFormat final : public juce::AudioFormat
+{
+public:
+    MediaFoundationAudioFormat();
+    ~MediaFoundationAudioFormat() override = default;
+    const juce::StringArray& getFileExtensions() override;
+    bool canDoStereo() override;
+    bool canDoMono() override;
+    juce::AudioFormatReader* createReaderFor (juce::InputStream* input, bool ignoreError) override;
+    juce::AudioFormatWriter* createWriterFor (juce::OutputStream*, double, int, const juce::StringPairArray&, const juce::String&) override;
+private:
+    juce::StringArray extensions;
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MediaFoundationAudioFormat)
+};
+#endif
+
 class SpectrumProcessor : public juce::AudioProcessor
 {
 public:
