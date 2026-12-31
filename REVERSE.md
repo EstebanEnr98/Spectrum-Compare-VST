@@ -308,7 +308,7 @@ a stored constant that is not used by this math. (The tilt gain is separately re
 dropped and the display has 59 bars. The faithful implementation casts to `double` before
 `log2` and keeps a 1e-9 tolerance on the floor/ceil:
 `floor((double)log2(fHigh)*N − frac + 1e-9)`. Both `MeteringClone` and
-`SpectrumCompare/ImportedRta` now use the corrected form and produce 60 bands
+`UltimateReference/ImportedRta` now use the corrected form and produce 60 bands
 (21.92 Hz … 20 kHz) at 44.1/48 kHz.
 
 ### 7.3 Tilt — exact formula
@@ -436,9 +436,9 @@ bars are clipped to whole pixels so fill and separator stay exactly 1 px.
 **Summary of the RTA:** log-spaced band centres (fHigh-anchored) → per-band prewarped band-pass
 biquad cascade → per-band tilt gain → per-band attack/release envelope + peak hold → bar graph.
 
-### 7.4.2 Port in SpectrumCompare
+### 7.4.2 Port in UltimateReference
 
-SpectrumCompare now measures the fractional-octave bars with the **recovered RtaBank filter
+UltimateReference now measures the fractional-octave bars with the **recovered RtaBank filter
 bank** - the same engine MeteringClone uses - for detail modes 1/3, 1/6, 1/12 and 1 octave.
 `Source/RtaBank.{h,cpp}` is the MeteringClone implementation (identical prewarped Butterworth
 design, ballistics and fHigh-anchored grid) plus a `getBandPeaksDb()` accessor. The earlier
@@ -467,7 +467,7 @@ release detector adds the small HF bias on top of the bank's inherent +3 dB/oct 
 A stereo −20 dBFS RMS capture puts the top bar at **−19.34 dB**, matching MeteringClone's
 reference. The editor's live bank and a standalone `RtaBank` fed the same stereo noise agree
 within **0.04 dB**, which validates the raw L/R feed. The deterministic renders
-`SpectrumCompare/docs/spectrum-rta-white.png` and `spectrum-rta-white-20dbfs.png` match the
+`UltimateReference/docs/spectrum-rta-white.png` and `spectrum-rta-white-20dbfs.png` match the
 MeteringClone white-noise shape and level.
 
 A transient 3–4 dB discrepancy in an earlier capture was traced to the PNG destination being
@@ -797,7 +797,7 @@ Observed behaviour (strings, UI model and transport ordering; no code copied):
   (range) and the playhead inside that segment. Looping is confined to the
   segment; sync maps host time to reference time with a user offset.
 
-Reimplementation in Spectrum Compare 0.4.2:
+Reimplementation in Ultimate Reference 0.4.2:
 - `Source/ReferencePanel.h/.cpp`: waveform with min/max overview, click to
   seek, drag to set the range and enable loop, double-click to add a cue,
   right-click on a cue to remove it, play/pause, loop, sync, overlap and A/B.
@@ -814,7 +814,7 @@ Reimplementation in Spectrum Compare 0.4.2:
   per-block advance, analysis feed and A/B).
 
 Legal: only behaviour was reimplemented. No IK / ADPTR / Big Z names, logos,
-presets or extracted binary assets are shipped with Spectrum Compare.
+presets or extracted binary assets are shipped with Ultimate Reference.
 
 ---
 
@@ -839,7 +839,7 @@ Additional REA pass on `ADPTR MetricAB.vst3` (strings and UI model only):
 - Latch follows host play/stop but keeps its own playhead. Sync maps
   `reference = host - offset`. Manual and Cue use the local play/pause state.
 
-Spectrum Compare 0.4.3 reimplementation (behaviour only, no assets or names):
+Ultimate Reference 0.4.3 reimplementation (behaviour only, no assets or names):
 - `Source/PluginProcessor.h/.cpp`: `Cue` gains `loopEndSec` and `loop`;
   `RefPlaybackMode { Manual, Latch, Cue, Sync }`; max 5 cues with add, select,
   move, delete, prev/next, reset loop region, delete loop marker and transport.
@@ -887,7 +887,7 @@ REA pass on `BluPrint.vst3/Contents/x86_64-win/app.bin`
   stripped and only RTTI strings remain, so behaviour came from strings,
   state keys and the few named procedures above.
 
-Spectrum Compare 0.5.0 reimplementation (behaviour only, no assets or names):
+Ultimate Reference 0.5.0 reimplementation (behaviour only, no assets or names):
 - `Source/PluginProcessor.h/.cpp`: `maxReferenceSlots = 8`,
   `referenceLoopPoints = 4`; `Reference` gains `gainDb`, `loopPoints[4]` and
   `activeLoopPoint`. New API: `loadReferenceIntoSlot`, `selectNextReference`,
@@ -986,7 +986,7 @@ Observed model:
   `FilterController`, `StreamFader`, `CueEditor`, `CueOverview`,
   `PdcController`, `ParameterSpec`.
 
-Spectrum Compare 0.7.0 reimplementation (behaviour only):
+Ultimate Reference 0.7.0 reimplementation (behaviour only):
 - `PluginProcessor`: `Cue` gains `active`; `Reference::cues` is
   `std::array<Cue, 5>` and remembers `selectedCue` per track. New APIs:
   `setReferenceCue`, `referenceCueActive`, `referenceCueLoopSet`,
@@ -1142,7 +1142,7 @@ bubbles, meters, A/B and Match untouched:
   spectrum, and duration; cached at load and shown in a dialog.
 - **Reference sets**: `serializeReferences()`/`restoreReferences()` back both
   the project state and XML sets in
-  `%APPDATA%\SpectrumCompare\ReferenceSets`, including paths, region, cues,
+  `%APPDATA%\UltimateReference\ReferenceSets`, including paths, region, cues,
   loops, gain, playback mode, fingerprint and spectrum.
 - Ring buffers moved to heap vectors so `SpectrumProcessor` stays small and
   can be stack-allocated in tests.

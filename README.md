@@ -1,6 +1,6 @@
 # Ultimate-Reference-VST
 
-Este plugin debe llamarse **Ultimate Reference** (antes *Spectrum Compare*).
+Este plugin se llama **Ultimate Reference**.
 
 Plugin VST3 de análisis espectral y comparación A/B contra pistas de referencia
 (JUCE 8.0.6, C++17, Windows x64). Estilo ADPTR Metric AB / T-RackS Metering.
@@ -373,5 +373,5 @@ La primera ejecución descarga JUCE 8.0.6 por CMake (FetchContent).
   estado del display.
 - **V0.02 (2026-12-17)** — Renombrado completo a *Ultimate Reference*
   (PRODUCT_NAME, BUNDLE_ID, PLUGIN_CODE `UlRf`, textos de UI). Migración
-  automática de presets desde `%APPDATA%\SpectrumCompare` y compatibilidad con
-  sesiones antiguas. Detalle: `changelog/RENOMBRE_ULTIMATE_REFERENCE.txt`.
+  automática de presets desde la carpeta anterior en `%APPDATA%` y
+  compatibilidad con sesiones antiguas.

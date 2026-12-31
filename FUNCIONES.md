@@ -1,4 +1,4 @@
-# Spectrum Compare — Inventario funcional (SC 0.9.0)
+# Ultimate Reference — Inventario funcional (0.9.0)
 
 Documento pensado para entregar a una IA o a un colaborador nuevo. Describe **qué hace el plugin**, no la estética. Para el detalle de implementación, ver `REVERSE.md` y el código fuente.
 
@@ -114,7 +114,7 @@ Analyzer/referencing VST3 de análisis espectral y comparación A/B contra pista
 
 - Menú de referencias → **"Sets de referencias"**:
   - **Guardar set actual...**: guarda un XML con todas las referencias cargadas (rutas, región, cues, loops, ganancia y fingerprint).
-  - **Abrir carpeta de sets**: abre `%APPDATA%\SpectrumCompare\ReferenceSets`.
+  - **Abrir carpeta de sets**: abre `%APPDATA%\UltimateReference\ReferenceSets`.
   - Los sets guardados aparecen listados y se cargan con un clic; al cargar se reemplazan las referencias actuales y se restauran cues, loops, región, ganancia y fingerprint.
 - Formato: árbol `References` con nodos `Reference`; es el mismo que usa la persistencia del proyecto.
 
@@ -137,13 +137,13 @@ Analyzer/referencing VST3 de análisis espectral y comparación A/B contra pista
 ## 6. Presets
 
 - **Presets de canción/burbujas** incorporados (p. ej. “Relativo al más alto”, “Peak Level”) con marcas por género/elemento.
-- **Adaptación de referencias Reffrey → Spectrum Compare**: las capturas originales de reffrey.com usan un analizador de pendiente visual tipo SPAN (≈4,5 dB/oct; confirmado en el manual de SPAN como valor por defecto). Para que las referencias no se vean tan bajas en el RTA de Spectrum Compare sin tocar el analizador, las marcas se proyectan solo al dibujarlas: `delta(f) = slope · log2(f / 1 kHz)` usando el centro geométrico de la banda (`sqrt(low·high)`). En “Relativo al más alto” el conjunto se renormaliza después para que la marca más alta siga cayendo en el ancla relativa elegida (por defecto −10 dBFS), conservando las diferencias entre instrumentos a igual frecuencia; en “Peak Level” y rangos agregados se aplica solo la compensación frecuencial; en Stems (escala no especificada) se aplica la misma regla como aproximación reversible. Control **Refs Reffrey**: `Refs originales` (comportamiento histórico exacto), `Comp. 3 dB/oct`, `Comp. 4,5 dB/oct` (por defecto) y `Comp. 6 dB/oct`; accesible en el panel normal, en la fila de controles del panel desplegable de graph view, en el menú de ajustes y en el submenú “Refs Reffrey (adaptación)” del menú contextual del gráfico. Los valores originales transcritos se conservan intactos en `PresetData.h`, en los archivos `.scpreset` integrados (`referenceSource="Reffrey"`, `anchorHz="1000"`, `reffreySuggestedCompensationDbPerOct="4.5"`, `reffreyAdaptDefault`) y en la memoria; la adaptación no modifica la medición, el audio ni los valores de las burbujas. El porcentaje exacto de Reffrey no está verificado: es una compensación configurable y documentada, no una calibración.
+- **Adaptación de referencias Reffrey → Ultimate Reference**: las capturas originales de reffrey.com usan un analizador de pendiente visual tipo SPAN (≈4,5 dB/oct; confirmado en el manual de SPAN como valor por defecto). Para que las referencias no se vean tan bajas en el RTA de Ultimate Reference sin tocar el analizador, las marcas se proyectan solo al dibujarlas: `delta(f) = slope · log2(f / 1 kHz)` usando el centro geométrico de la banda (`sqrt(low·high)`). En “Relativo al más alto” el conjunto se renormaliza después para que la marca más alta siga cayendo en el ancla relativa elegida (por defecto −10 dBFS), conservando las diferencias entre instrumentos a igual frecuencia; en “Peak Level” y rangos agregados se aplica solo la compensación frecuencial; en Stems (escala no especificada) se aplica la misma regla como aproximación reversible. Control **Refs Reffrey**: `Refs originales` (comportamiento histórico exacto), `Comp. 3 dB/oct`, `Comp. 4,5 dB/oct` (por defecto) y `Comp. 6 dB/oct`; accesible en el panel normal, en la fila de controles del panel desplegable de graph view, en el menú de ajustes y en el submenú “Refs Reffrey (adaptación)” del menú contextual del gráfico. Los valores originales transcritos se conservan intactos en `PresetData.h`, en los archivos `.scpreset` integrados (`referenceSource="Reffrey"`, `anchorHz="1000"`, `reffreySuggestedCompensationDbPerOct="4.5"`, `reffreyAdaptDefault`) y en la memoria; la adaptación no modifica la medición, el audio ni los valores de las burbujas. El porcentaje exacto de Reffrey no está verificado: es una compensación configurable y documentada, no una calibración.
 - **Canciones integradas agrupadas por género**: el submenú `Canciones` muestra una carpeta por género y cada canción lleva su género entre corchetes. El género se puede editar manualmente desde el diálogo de la canción y queda guardado (`songGenre<N>`). Además, cada canción integrada se exporta automáticamente como archivo `.scpreset` en `Presets\Canciones integradas\<Género>\<Canción>.scpreset` (con sus marcas como burbujas) para poder verlas, copiarlas o moverlas desde el Explorador; mover una de esas canciones a otra carpeta de género actualiza su género en el plugin y el archivo se mueve también al editar el género desde el diálogo.
-- **Biblioteca de presets en carpeta local**: `%APPDATA%\SpectrumCompare\Presets\`:
+- **Biblioteca de presets en carpeta local**: `%APPDATA%\UltimateReference\Presets\`:
   - Un archivo `.scpreset` (XML) por preset dentro de una subcarpeta por género: `Presets\<Género>\<Preset>.scpreset` para los presets personales y `Presets\Canciones integradas\<Género>\<Canción>.scpreset` para las canciones integradas. El género se deduce de la carpeta que contiene el archivo; mover el archivo a otra carpeta de género con el Explorador recategoriza el preset automáticamente. El plugin vigila la carpeta (~1 s) y también la resincroniza al abrir el desplegable, el menú `...`, guardar, marcar favorito o navegar con `<`/`>`, conservando el preset seleccionado por nombre aunque cambien los índices.
   - El menú `...` incluye **Abrir carpeta de presets (todos)** (abre la raíz `Presets` con los personales y `Canciones integradas`) y **Abrir carpeta de canciones integradas** para abrir directamente esa subcarpeta desde el plugin.
   - Los archivos sin carpeta de género (directamente en `Presets\`) se catalogan como `Sin genero`. El flag de favorito, el artista y el contenido viajan dentro del archivo; renombrar o mover el archivo no los pierde. La carpeta reservada `Canciones integradas` no se mezcla con los presets personales.
-  - La biblioteca antigua `%APPDATA%\SpectrumCompare\UserPresets.xml` se migra una sola vez a la carpeta `Presets\` al arrancar (se conserva el XML antiguo intacto como respaldo y se escribe `.migrated_from_xml` para no reimportarlo).
+  - La biblioteca antigua `%APPDATA%\UltimateReference\UserPresets.xml` se migra una sola vez a la carpeta `Presets\` al arrancar (se conserva el XML antiguo intacto como respaldo y se escribe `.migrated_from_xml` para no reimportarlo).
   - Crear con **Song (nombre)**, **Artist** y **Genre**; el preset se archiva en la carpeta de su género.
   - Carpetas por género en el desplegable (`PresetComboBox`), con cabeceras de sección (**Mis presets**, **Canciones integradas**, **Espacio de trabajo**) y submenús **Favoritos** y **Canciones**, bajo el estilo oscuro/ámbar compartido (`ScMenuLookAndFeel`).
   - Editar Song/Artist/Genre (sirve para corregir un género mal asignado; mueve el archivo a la carpeta del nuevo género), sobrescribir y renombrar.
@@ -205,14 +205,14 @@ El estado del plugin (proyecto/DAW) guarda:
 - Ajuste de UI `presetReffreyAdapt` (id del combo Refs Reffrey; 1 original, 2 = 3 dB/oct, 3 = 4,5 dB/oct por defecto, 4 = 6 dB/oct). Se guarda también como `reffreyAdapt` dentro de `PresetContent` de los presets personales nuevos; los presets antiguos sin esa clave no pisan el ajuste global.
 
 > Los slots vacíos no se serializan; el hueco se conserva por índice al cargar.
-> Los sets de referencias reutilizan este mismo árbol `References` y viven en `%APPDATA%\SpectrumCompare\ReferenceSets`.
+> Los sets de referencias reutilizan este mismo árbol `References` y viven en `%APPDATA%\UltimateReference\ReferenceSets`.
 
 ---
 
 ## 10. Compatibilidad / build
 
 - VST3 (JUCE 8), Windows x64.
-- Versión actual: **SC 0.9.0**.
+- Versión actual: **0.9.0**.
 - Tests: `SpectrumPresetFeatures`, `SpectrumRtaResponse`, `SpectrumAnalyzerMeasure`, `SpectrumReferenceEdit`, `SpectrumReferenceLive` (ejecutar desde la raíz del proyecto, necesita `tests/reference_live.wav`), `ToneCalibrationTest`, `TiltConventionTest`, `SpectrumPeakHoldTest`, `TestFFTDirect`, `TestConfigDump`.
 
 ---

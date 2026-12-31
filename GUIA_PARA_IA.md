@@ -1,6 +1,6 @@
 GUIA PARA UNA IA QUE VA A MODIFICAR ESTE PROYECTO
 ==================================================
-Ultimate Reference 0.9.0 (renombrado desde Spectrum Compare) - plugin VST3
+Ultimate Reference 0.9.0 - plugin VST3
 de analisis espectral y comparacion A/B (Windows, JUCE 8.0.6, C++17). Este documento es un mapa rapido; la fuente de
 verdad son el codigo y los documentos que se citan.
 
@@ -20,9 +20,7 @@ canciones integradas, y una biblioteca de presets en carpeta local.
                             (medicion objetivo).
 - CLONE_SPEC.md .......... especificacion de build derivada de REVERSE.md
                             (confirmado / estandar / inferido).
-- changelog\ ............. historia de cambios por tanda.
-- docs\ .................. capturas del plugin y (en docs\referencia-ik\)
-                            capturas del Metering original.
+- docs\ .................. capturas del plugin.
 
 3. Mapa del codigo
 ------------------
@@ -35,8 +33,8 @@ canciones integradas, y una biblioteca de presets en carpeta local.
 - Source\SongPresets.h ........ copia usada por el editor.
 - Source\CustomPresets.h ...... biblioteca local %APPDATA%\UltimateReference\
                                 Presets\<Genero>\<Preset>.scpreset.
-                                (antes SpectrumCompare; DataDirs.h migra la
-                                carpeta vieja en el primer uso)
+                                (la carpeta vieja se migra sola en el primer uso;
+                                ver DataDirs.h)
 - tests\ ...................... pruebas de regresion (ver punto 6).
 
 RtaBank (opt. CPU, 2026-12-16)
@@ -112,11 +110,11 @@ tests/baseline/README.md). jwm se busca en $JWM_BIN, en el PATH o en
 
 7. Estado actual (2026-12-18)
 -----------------------------
-- Renombrado a Ultimate Reference (antes Spectrum Compare): PRODUCT_NAME,
+- Nombre actual del plugin: Ultimate Reference: PRODUCT_NAME,
   BUNDLE_ID com.independentaudio.ultimatereference, PLUGIN_CODE UlRf,
   target de CMake UltimateReference, getName(), textos de UI, comentarios.
   El ValueTree de sesiones escribe "UltimateReference" y aun lee el tipo
-  antiguo "SpectrumCompare"; la carpeta de datos se migra sola (Source\
+  anterior; la carpeta de datos se migra sola (Source\
   DataDirs.h). En cada push a main, GitHub Actions compila el VST3 de
   Windows y publica el artefacto Ultimate-Reference-VST3.zip.
 - Version de release visible en el menu del engranaje: 0.5
@@ -137,7 +135,7 @@ tests/baseline/README.md). jwm se busca en $JWM_BIN, en el PATH o en
 - Carpetas de compilacion intermedias (build, build-rta, build_release, obj):
   se regeneran con CMake.
 - El binario propietario Metering v6.vst3 y material de Ghidra: no hacen
-  falta para modificar Spectrum Compare; sus conclusiones estan en
+  falta para modificar Ultimate Reference; sus conclusiones estan en
   REVERSE.md y CLONE_SPEC.md.
 - Presets del usuario en %APPDATA%: son datos de la maquina, no del codigo.
 
