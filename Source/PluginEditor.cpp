@@ -690,6 +690,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     for (auto* s : { &menuGainA, &menuGainB, &menuGainTrack })
         addAndMakeVisible (s);
     addAndMakeVisible (status);
+    status.setJustificationType (juce::Justification::centredRight); // v0.84: estado a la derecha en la franja superior
     addAndMakeVisible (referenceSlots);
     addAndMakeVisible (displayGain);
     displayGain.setSliderStyle (juce::Slider::LinearHorizontal);
@@ -7559,7 +7560,7 @@ void SpectrumEditor::resized()
 
         // v0.69/v0.80: pila modular; el rect del Espectro y su sub-menu pegado
         // debajo vuelven de layoutModules (la reserva se descuenta del area).
-        auto areaFull = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (vizTabBar.isCollapsed() ? 48.0f : 76.0f).withTrimmedBottom (38); // v0.84 fix: 48 deja la linea divisoria (y=43) y la fila +Burbuja (hasta y=37) libres; 42 tapaba la linea;
+        auto areaFull = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (76.0f).withTrimmedBottom (38); // v0.84 fix: siempre 76 (con 48 el grafico se montaba sobre la barra superior: rotulo dB cortado y controles flotando sobre el grafico)
         const float reservedGraph = reservedSubmenuHeight();
         if (! modFreeLayout && reservedGraph > 0.0f) // v0.84: en libre las sub-barras van dentro de cada rect
             areaFull = areaFull.withHeight (juce::jmax (10.0f, areaFull.getHeight() - reservedGraph));
@@ -7622,9 +7623,11 @@ void SpectrumEditor::resized()
         {
             graphMenuToggle.setBounds (getWidth() / 2 - 11, getHeight() - 22, 22, 18);
         }
-        // v0.84: estado y ganancia de burbujas arriba a la derecha (sin franja inferior)
-        displayGain.setBounds (getWidth() - 555, 45, 215, 22);
-        status.setBounds (getWidth() - 335, 47, 320, 18);
+        // v0.84 fix: ganancia de burbujas a la izquierda y estado a la
+        // derecha en la franja sobre el gráfico (y44-76), nunca encima de
+        // las pestañas centrales ni del gráfico.
+        displayGain.setBounds (54, 47, 215, 22);
+        status.setBounds (getWidth() / 2 + 103, 49, juce::jmax (0, getWidth() / 2 - 213), 18);
         layoutVizArea();
         return;
     }
