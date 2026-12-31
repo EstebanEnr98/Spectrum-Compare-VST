@@ -1775,6 +1775,26 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     }
     const double regionSpanSec = regionEnd - regionStart;
     const unsigned scopeBase = scopePos.load (std::memory_order_relaxed);
+
+    // v0.84 opt (resultado identico): punteros de canal de la referencia,
+    // flags de re-muestreo/tabla, modo de audicion por banda y punteros de
+    // salida resueltos una vez por bloque. Antes: getNumChannels/getSample
+    // por tap del kernel, load+exchange atomicos por muestra (audicion) y
+    // setSample por muestra en la salida.
+    const float* refCh0 = nullptr;
+    const float* refCh1 = nullptr;
+    const bool refSrcResample = ref && std::abs (srRef - pluginSr) > 1.0e-6;
+    const bool refTableReady = ! resampleTable.empty();
+    if (ref)
+    {
+        refCh0 = ref->audio.getReadPointer (0);
+        refCh1 = ref->audio.getNumChannels() > 1 ? ref->audio.getReadPointer (1) : refCh0;
+    }
+    const int bandMode = bandAuditionModeValue.load();
+    if (bandMode != 0 && bandAuditionDirty.exchange (false))
+        rebuildBandAuditionFilters (pluginSr);
+    float* outCh0 = numCh > 0 ? buffer.getWritePointer (0) : nullptr;
+    float* outCh1 = numCh > 1 ? buffer.getWritePointer (1) : nullptr;
     for (int i = 0; i < numSamples; ++i)
     {
         float lv = l[i] * aStreamGain;
@@ -1846,50 +1866,72 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 fetchPos = regionFirst + (relative < 0 ? relative + regionSpan : relative);
             }
 
-            float frac = float (refPosition - std::floor (refPosition));
-            if (frac < 0.0f || frac >= 1.0f)
-                frac = 0.0f;
-            // v0.23 fix: con el mismo sample rate la posicion avanza muestras
-            // exactas y se lee la muestra literal (cero proceso). Con SR
-            // distinto se re-muestrea con sinc enventanado (Kaiser49 taps,
-            // tabla de1024 fases): +-0.004 dB hasta20k y espurios < -67 dB
-            // (44.1<->48), sin el filtro de agudos del Catmull-Rom.
-            const bool srcResample = std::abs (srRef - pluginSr) > 1.0e-6;
-            if (! srcResample)
-                frac = 0.0f;
+            // v0.23: mismo SR = lectura literal de la muestra. v0.84 opt:
+            // sin re-muestreo la fraccion es 0 por definicion (se saltea el
+            // floor por muestra) y la fila de pesos se hoisting por bloque
+            // de salida (una sola vez para L y R).
+            float frac = 0.0f;
+            const float* resW = nullptr;
+            if (refSrcResample)
+            {
+                frac = float (refPosition - std::floor (refPosition));
+                if (frac < 0.0f || frac >= 1.0f)
+                    frac = 0.0f;
+                if (refTableReady)
+                {
+                    int q = int (frac * float (kResPhases));
+                    if (q < 0) q = 0;
+                    if (q >= kResPhases) q = kResPhases - 1;
+                    resW = resampleTable.data() + size_t (q) * size_t (kResTaps);
+                }
+            }
 
             auto sample = [&] (int ch)
             {
-                int rc = std::min (ch, ref->audio.getNumChannels() - 1);
-                float a = ref->audio.getSample (rc, fetchPos);
-                if (! srcResample || resampleTable.empty())
-                    return a;
+                const float* chData = ch == 0 ? refCh0 : refCh1;
+                if (resW == nullptr)
+                    return chData[fetchPos];
                 // Sinc enventanado (Kaiser49 taps,1024 fases): kernel
                 // validado en +-0.004 dB hasta20k, espurios < -67 dB.
+                // v0.84 opt: fetchPos esta dentro de la region, asi que con
+                // span > 2*half cada tap cruza el borde como mucho una vez:
+                // un ajuste condicional da el MISMO indice que el modulo por
+                // tap (muestras identicas, sin division). Con span chico
+                // queda el camino modulo original. Orden de suma intacto.
                 const int span = regionLast - regionFirst;
                 const int half = kResTaps / 2;
-                int q = int (frac * float (kResPhases));
-                if (q < 0) q = 0;
-                if (q >= kResPhases) q = kResPhases - 1;
-                const float* w = resampleTable.data()
-                    + size_t (q) * size_t (kResTaps);
                 double acc = 0.0;
-                for (int j = 0; j < kResTaps; ++j)
+                if (span > 2 * half)
                 {
-                    int m = fetchPos + (j - half);
-                    if (span > 0)
+                    for (int j = 0; j < kResTaps; ++j)
                     {
+                        int m = fetchPos + (j - half);
+                        if (m < regionFirst)
+                            m += span;
+                        else if (m >= regionLast)
+                            m -= span;
+                        acc += double (resW[j]) * double (chData[m]);
+                    }
+                }
+                else if (span > 0)
+                {
+                    for (int j = 0; j < kResTaps; ++j)
+                    {
+                        int m = fetchPos + (j - half);
                         int rel = (m - regionFirst) % span;
                         if (rel < 0) rel += span;
                         m = regionFirst + rel;
+                        acc += double (resW[j]) * double (chData[m]);
                     }
-                    else
+                }
+                else
+                {
+                    const int hi = juce::jmax (regionFirst, regionLast - 1);
+                    for (int j = 0; j < kResTaps; ++j)
                     {
-                        m = juce::jlimit (regionFirst,
-                                          juce::jmax (regionFirst, regionLast - 1), m);
+                        const int m = juce::jlimit (regionFirst, hi, fetchPos + (j - half));
+                        acc += double (resW[j]) * double (chData[m]);
                     }
-                    acc += double (w[j])
-                         * double (ref->audio.getSample (rc, m));
                 }
                 return float (acc);
             };
@@ -1990,13 +2032,9 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         // Band audition: filter both streams with the same band-pass so the
         // analysis FIFO above stays untouched. Isolate keeps the normal A/B
         // routing; difference always renders filtered A minus filtered B.
-        const int bandMode = bandAuditionModeValue.load();
-        float mixL = lv, mixR = rv, refL = rl, refR = rr;
+        float mixL = lv, mixR = rv, refL = rl, refR = rr; // bandMode hoisted pre-loop (v0.84 opt)
         if (bandMode != 0)
         {
-            if (bandAuditionDirty.exchange (false))
-                rebuildBandAuditionFilters (pluginSr);
-
             mixL = bandAuditionFilters[1].process (bandAuditionFilters[0].process (lv));
             mixR = bandAuditionFilters[3].process (bandAuditionFilters[2].process (rv));
             refL = bandAuditionFilters[5].process (bandAuditionFilters[4].process (rl));
@@ -2098,8 +2136,8 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             }
         }
 
-        buffer.setSample (0, i, outL);
-        if (numCh > 1) buffer.setSample (1, i, outR);
+        if (outCh0 != nullptr) outCh0[i] = outL;
+        if (outCh1 != nullptr) outCh1[i] = outR;
     }
 
     if (monLinPhase) // v0.84: fase lineal de escucha (FIR por bloque; no toca mediciones ni la FIFO, solo la salida)

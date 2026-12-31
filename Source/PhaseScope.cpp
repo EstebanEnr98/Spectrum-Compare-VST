@@ -53,7 +53,7 @@ void PhaseScope::process (const float* left, const float* right, int numSamples)
         ringL2[(size_t) idx] = l2;
         ringR2[(size_t) idx] = r2;
         ringLR[(size_t) idx] = lr;
-        idx = (idx + 1) % len;
+        if (++idx >= len) idx = 0; // v0.84 opt: misma secuencia que (idx+1)%len, sin division por muestra
         if (filled < len) ++filled;
     }
 

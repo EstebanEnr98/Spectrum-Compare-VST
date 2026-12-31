@@ -30,6 +30,10 @@ juce_add_plugin(
 
 juce_generate_juce_header(UltimateReference)
 
+# v0.84 opt CPU: LTO en Release (inlining entre unidades de compilacion;
+# misma numerica /fp:precise, sin cambio de comportamiento)
+set_property (TARGET UltimateReference PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+
 if (MSVC)
     string(APPEND CMAKE_CXX_FLAGS " /utf-8")
 endif()
