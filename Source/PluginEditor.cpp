@@ -488,6 +488,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         else if (k == "qcPdf")        exportQcPdf();
         else if (k == "abx")          startAbxTrial();
         else if (k == "lufsReset")    { processor.resetLoudnessMeasurement(); status.setText ("Medicion LUFS reiniciada", juce::dontSendNotification); }
+        else if (k == "resetBands")   { resetBandState(); repaint(); status.setText ("Estado de bandas reiniciado", juce::dontSendNotification); } // v0.84: reemplaza el botón Reset de la franja normal
         else if (k == "snapCapture")  captureSnapshot();
         else if (k == "eqCopy")       copyEqSuggestToClipboard();
     };
@@ -699,6 +700,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     displayGain.setColour (juce::Slider::textBoxTextColourId, Colors::textMain);
     displayGain.setColour (juce::Slider::trackColourId, juce::Colour (0xff72add0));
     displayGain.onValueChange = [this] { repaint(); };
+    displayGain.setTooltip (scUtf8 ("Ganancia burbujas: desplaza las burbujas y marcas del preset en dB"));
 
     // Populate combo boxes
     // Explicit IDs keep saved sessions readable. The four RMS timings follow
@@ -2581,6 +2583,7 @@ void SpectrumEditor::showSettingsMenu()
     addOptions (scUtf8 ("Altura del gráfico"), graphHeight, 12);
     addOptions ("Ancla relativa", anchor, 14);
     addOptions ("Refs Reffrey (adaptacion)", presetAdapt, 11);
+    addOptions ("Perfil del analizador", analyzerProfile, 19); // v0.84: el combo ya no se muestra en la ventana
     addOptions ("Cantidad de barras (normal)", bands, 10);
 
     menu.addSeparator();
@@ -3025,55 +3028,56 @@ void SpectrumEditor::showSettingsMenu()
 //==============================================================================
 void SpectrumEditor::updateVisibility()
 {
-    const bool showGraphPanel = graphView && graphMenuExpanded && modVisible[3]; // v0.80: sub-menu junto a su modulo
+    const bool showGraphPanel = graphMenuExpanded && modVisible[3]; // v0.80: sub-menu junto a su modulo (v0.84: graphView siempre true)
 
     for (auto* c : {&analyzerProfile, &refs, &zoom})
-        c->setVisible (!graphView);
+        c->setVisible (false); // v0.84: perfil/zoom en Ajustes; refs reemplazado por la barra de ranuras
 
-    mode.setVisible (!graphView || showGraphPanel);
+    mode.setVisible (showGraphPanel);
 
     for (auto* c : {&top, &range, &rate, &tilt, &axis, &detail, &graphHeight, &anchor})
         c->setVisible (false);
 
     // v0.39: el menu del grafo lleva escucha (canal) y ganancias.
-    channel.setVisible (!graphView); // v0.84: el combo ya no vive en la seccion CANAL (quedan los botones rapidos); en graphView quedaba visible flotando con bounds de la vista normal
+    channel.setVisible (false); // v0.84: el combo ya no vive en la seccion CANAL (quedan los botones rapidos); en graphView quedaba visible flotando con bounds de la vista normal
     // v0.78: mono de audio + HP/LP + tonal (acceso rapido en ambas vistas).
-    hpFilterBtn.setVisible (!graphView || showGraphPanel); // v0.81
-    lpFilterBtn.setVisible (!graphView || showGraphPanel); // v0.81
+    hpFilterBtn.setVisible (showGraphPanel); // v0.81
+    lpFilterBtn.setVisible (showGraphPanel); // v0.81
     bpFilterBtn.setVisible (showGraphPanel);   // v0.84 fix: solo sección FILTROS del panel expandido (en vista normal no tiene bounds y quedaba flotando)
     filterBoxBtn.setVisible (showGraphPanel);  // v0.84 fix: idem BP
-    tonalButton.setVisible (!graphView || showGraphPanel);
-    tonalOnlyButton.setVisible (!graphView || showGraphPanel); // v0.81
-    eqButton.setVisible (!graphView || showGraphPanel);       // v0.79
-    snapButton.setVisible (!graphView || showGraphPanel);     // v0.79
-    midQuickButton.setVisible (graphView && showGraphPanel);  // v0.79 (vista normal: botones M/S existentes)
-    sideQuickButton.setVisible (graphView && showGraphPanel); // v0.79
-    stereoQuickButton.setVisible (graphView && showGraphPanel); // v0.82
-    leftQuickButton.setVisible (graphView && showGraphPanel); // v0.84: segmento L
-    rightQuickButton.setVisible (graphView && showGraphPanel); // v0.84: segmento R
-    channelMonoIconBtn.setVisible (graphView && showGraphPanel); // v0.84: icono Mono
-    channelStereoIconBtn.setVisible (graphView && showGraphPanel); // v0.84: icono Stereo
-    channelStripBackground.setVisible (graphView && showGraphPanel); // v0.84: fondo continuo de la tira
+    tonalButton.setVisible (showGraphPanel);
+    tonalOnlyButton.setVisible (showGraphPanel); // v0.81
+    eqButton.setVisible (showGraphPanel);       // v0.79
+    snapButton.setVisible (showGraphPanel);     // v0.79
+    midQuickButton.setVisible (showGraphPanel);  // v0.79 (vista normal: botones M/S existentes)
+    sideQuickButton.setVisible (showGraphPanel); // v0.79
+    stereoQuickButton.setVisible (showGraphPanel); // v0.82
+    leftQuickButton.setVisible (showGraphPanel); // v0.84: segmento L
+    rightQuickButton.setVisible (showGraphPanel); // v0.84: segmento R
+    channelMonoIconBtn.setVisible (showGraphPanel); // v0.84: icono Mono
+    channelStereoIconBtn.setVisible (showGraphPanel); // v0.84: icono Stereo
+    channelStripBackground.setVisible (showGraphPanel); // v0.84: fondo continuo de la tira
     for (auto* s : { &menuGainA, &menuGainB, &menuGainTrack })
         s->setVisible (showGraphPanel);
 
     for (juce::Component* c : { (juce::Component*) &load, (juce::Component*) &refEditor, (juce::Component*) &reset, (juce::Component*) &stereoButton, (juce::Component*) &monoButton, (juce::Component*) &sideButton })
-        c->setVisible (!graphView);
+        c->setVisible (false); // v0.84: cargar/abrir panel por la barra de ranuras; reset en Ajustes
 
-    status.setVisible (!graphView);
-    displayGain.setVisible (!graphView);
-    presetAdapt.setVisible (!graphView); // v0.39: fuera del menu del grafo
+    status.setVisible (true); // v0.84: siempre visible (arriba a la derecha)
+    displayGain.setVisible (true); // v0.84: siempre visible (arriba a la derecha)
+    presetAdapt.setVisible (false); // v0.84: solo menú de Ajustes // v0.39: fuera del menu del grafo
 
     // In graph view the bar/smoothing and reference controls live in a small
     // collapsible panel opened with the arrow at the bottom. The same panel
     // carries the plot style, detection mode and peak-hold quick controls.
-    bands.setVisible (!graphView || showGraphPanel);
-    smoothing.setVisible (!graphView || showGraphPanel);
-    plotStyle.setVisible (!graphView || showGraphPanel);
+    bands.setVisible (showGraphPanel);
+    smoothing.setVisible (showGraphPanel);
+    plotStyle.setVisible (showGraphPanel);
     hold.setVisible (false); // v0.50: estado interno oculto; manda el boton Hold con rueda
-    peakHoldButton.setVisible (!graphView || showGraphPanel);
-    referenceSlots.setVisible (!graphView || showGraphPanel);
-    graphMenuToggle.setVisible (graphView && modVisible[3]); // v0.80
+    peakHoldButton.setVisible (showGraphPanel);
+    referenceSlots.setVisible (showGraphPanel);
+    graphMenuToggle.setVisible (modVisible[3]); // v0.80
+    graphOnly.setVisible (false); // v0.84: sin botón de salir de pantalla completa
     updateGraphMenuToggle();
 }
 
@@ -3102,11 +3106,13 @@ void SpectrumEditor::updatePeakHoldButton()
         : scUtf8 ("Peak hold apagado: rueda del mouse para encenderlo con otro tiempo; clic para recuperar el ultimo"));
 }
 
-void SpectrumEditor::setGraphView (bool b)
+void SpectrumEditor::setGraphView (bool)
 {
-    graphView = b;
+    // v0.84: la pantalla completa es la ÚNICA vista del analyzer; el
+    // argumento se ignora (sesiones/presets viejos con graphView=false
+    // también quedan en gráfico).
+    graphView = true;
     updateVisibility();
-    graphOnly.setTooltip (b ? scUtf8 ("Salir de vista de gráfico") : scUtf8 ("Vista de gráfico"));
     resized();
     repaint();
 }
@@ -7517,15 +7523,13 @@ void SpectrumEditor::setSoloBand (int index, bool enable)
 void SpectrumEditor::resized()
 {
     auto all = getLocalBounds();
-    const int meterHeight = (graphView ? getHeight() : getHeight() - 255)
-                          - 105 - (graphView && graphMenuExpanded ? kGraphPanelHeight : 0);
+    const int meterHeight = getHeight() - 105 - (graphMenuExpanded ? kGraphPanelHeight : 0); // v0.84: sin vista normal ni su franja de 255
     signalMeter.setBounds (getWidth() - 82, 76, 72, meterHeight);
     // Flecha entre el gráfico y el medidor; si está oculto, queda pegada al borde.
     meterArrow.setCollapsed (meterCollapsed);
     meterArrow.setBounds (meterCollapsed ? getWidth() - 14 : getWidth() - 92,
                           76 + meterHeight / 2 - 14, 10, 28);
-    graphOnly.setBounds (getWidth() - 41, 5, 36, 34);
-    settings.setBounds (getWidth() - 81, 5, 36, 34);
+    settings.setBounds (getWidth() - 41, 5, 36, 34); // v0.84: el engranaje ocupa el borde (sin botón de pantalla completa)
     undoButton.setBounds (5, 7, 30, 30);
     redoButton.setBounds (35, 7, 30, 30); // v0.84: grupos unidos sin hueco
     add.setBounds (71, 7, 82, 30);
@@ -7618,104 +7622,13 @@ void SpectrumEditor::resized()
         {
             graphMenuToggle.setBounds (getWidth() / 2 - 11, getHeight() - 22, 22, 18);
         }
+        // v0.84: estado y ganancia de burbujas arriba a la derecha (sin franja inferior)
+        displayGain.setBounds (getWidth() - 555, 45, 215, 22);
+        status.setBounds (getWidth() - 335, 47, 320, 18);
         layoutVizArea();
         return;
     }
 
-    auto bottom = all.removeFromBottom (255);
-    referenceSlots.setBounds (all.removeFromBottom (32).reduced (25, 2));
-    // v0.69: pila modular (igual que en graphView)
-    auto areaFull = all.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (vizTabBar.isCollapsed() ? 48.0f : 76.0f).withTrimmedBottom (39); // v0.84 fix: idem vista normal;
-    const float reservedNormal = reservedSubmenuHeight(); // v0.80
-    if (! modFreeLayout && reservedNormal > 0.0f) // v0.84: en libre van dentro de cada rect
-        areaFull = areaFull.withHeight (juce::jmax (10.0f, areaFull.getHeight() - reservedNormal));
-    graph = layoutModules (areaFull);
-    if (modVisible[3])
-    {
-        if (! modFreeLayout && onlySpectrumModule())
-            graph = graph.withHeight (juce::jmin (graph.getHeight() + 30.0f, graph.getHeight() * static_cast<float> (pct)));
-        if (deltaCurveEnabled && (deltaViewMode == 0 || deltaViewMode == 2) && graph.getHeight() >= 200.0f) // v0.84 widgets: sin carril delta en el grafico chico
-        {
-            const float laneH = juce::jmax (56.0f, graph.getHeight() * 0.30f);
-            deltaLane = graph.withTrimmedTop (graph.getHeight() - laneH);
-            graph = graph.withHeight (graph.getHeight() - laneH);
-        }
-        else
-        {
-            deltaLane = {};
-        }
-    }
-    else
-    {
-        graph = juce::Rectangle<float> (areaFull.getX(), areaFull.getY(), areaFull.getWidth(), 1.0f);
-        deltaLane = {};
-    }
-    const int brushX = bandViewEnabled ? int (graph.getX()) + 6 : int (graph.getRight()) - 36;
-    brushButton.setBounds (brushX, int (graph.getY()) + 6, 30, 24);
-    brushButton.toFront (false); // v0.84: sobre las zonas de resize
-
-    auto row = bottom.reduced (25, 8);
-    auto r1 = row.removeFromTop (30);
-    load.setBounds (r1.removeFromLeft (135));
-    refs.setBounds (r1.removeFromLeft (155));
-    refEditor.setBounds (r1.removeFromLeft (62));
-    auto abArea = r1.removeFromLeft (172);
-    ab.setBounds (abArea.removeFromLeft (100));
-    overlayButton.setBounds (abArea.removeFromLeft (32));
-    deltaButton.setBounds (abArea.removeFromLeft (32));
-     analyzerProfile.setBounds (r1.removeFromLeft (125));
-    status.setBounds (r1.reduced (5, 0));
-
-    row.removeFromTop (19);
-    auto r2 = row.removeFromTop (32);
-    mode.setBounds (r2.removeFromLeft (125));
-    bands.setBounds (r2.removeFromLeft (100));
-    reset.setBounds (r2.removeFromLeft (80));
-    plotStyle.setBounds (r2.removeFromLeft (130));
-    smoothing.setBounds (r2.removeFromLeft (160));
-
-    row.removeFromTop (20);
-    auto r3 = row.removeFromTop (32);
-    stereoButton.setBounds (r3.removeFromLeft (83));
-    monoButton.setBounds (r3.removeFromLeft (68));
-    sideButton.setBounds (r3.removeFromLeft (68));
-    tonalButton.setBounds (r3.removeFromLeft (86));        // v0.78: mapa tonal
-    tonalOnlyButton.setBounds (r3.removeFromLeft (104)); // v0.81: solo tonal
-    zoom.setBounds (r3.removeFromLeft (160));
-    // v0.84: posiciones de segmento para esta vista (grupos unidos)
-    stereoButton.setSegmentPosition (JoinedButton::first);
-    monoButton.setSegmentPosition (JoinedButton::middle);
-    sideButton.setSegmentPosition (JoinedButton::middle);
-    tonalButton.setSegmentPosition (JoinedButton::middle);
-    tonalOnlyButton.setSegmentPosition (JoinedButton::last);
-
-    row.removeFromTop (20);
-    auto r4 = row.removeFromTop (32);
-    displayGain.setBounds (r4.removeFromLeft (215));
-    presetAdapt.setBounds (r4.removeFromLeft (195));
-    hpFilterBtn.setBounds (r4.removeFromLeft (140)); // v0.78/v0.81: monitor HP/LP
-    lpFilterBtn.setBounds (r4.removeFromLeft (140)); // v0.81
-    eqButton.setBounds (r4.removeFromLeft (104));   // v0.79: EQ sugerida
-    snapButton.setBounds (r4.removeFromLeft (92));  // v0.79: snapshot
-    hpFilterBtn.setSegmentPosition (JoinedButton::first);
-    lpFilterBtn.setSegmentPosition (JoinedButton::middle);
-    eqButton.setSegmentPosition (JoinedButton::middle);
-    snapButton.setSegmentPosition (JoinedButton::last);
-
-    row.removeFromTop (20);
-    auto r5 = row.removeFromTop (32);
-    channel.setBounds (r5.removeFromLeft (155));
-    peakHoldButton.setBounds (r5.removeFromLeft (100)); // v0.50: el boton Hold (rueda) reemplaza al desplegable
-    rate.setBounds (r5.removeFromLeft (110));
-    axis.setBounds (r5.removeFromLeft (100));
-    detail.setBounds (r5.removeFromLeft (125));
-
-    row.removeFromTop (20);
-    auto r6 = row.removeFromTop (32);
-    top.setBounds (r6.removeFromLeft (100).reduced (3));
-    range.setBounds (r6.removeFromLeft (100).reduced (3));
-    tilt.setBounds (r6.removeFromLeft (150).reduced (3));
-    layoutVizArea();
 }
 
 //==============================================================================
@@ -7918,12 +7831,7 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
 {
     g.fillAll (VizUi::darkBg());
 
-    // Top bar
-    auto panel = graphView ? juce::Rectangle<int>() : getLocalBounds().removeFromBottom (255);
-    juce::ColourGradient grad (juce::Colour (0xff262626), 0, float (panel.getY()),
-                               VizUi::darkBg(), 0, float (panel.getBottom()), false);
-    g.setGradientFill (grad);
-    g.fillRect (panel);
+    // Top bar (v0.84: sin vista normal, no hay panel inferior que pintar aquí)
 
     g.setColour (VizUi::darkTop());
     g.fillRect (0, 0, getWidth(), 44);
@@ -7933,28 +7841,7 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
     g.setColour (Colors::textMain);
     g.setFont (14.0f);
 
-    // Labels
-    auto label = [&] (juce::Component& c, juce::String text)
-    {
-        if (graphView || !c.isVisible()) return;
-        auto b = c.getBounds();
-        g.drawText (text, b.getX(), b.getY() - 17, b.getWidth(), 16, juce::Justification::centred);
-    };
-
-    label (mode, "Mode");
-    label (bands, "Analyzer Bands");
-    label (rate, "Return Rate");
-    label (hold, "Peak Hold");
-    label (top, "Top");
-    label (range, "Range");
-    label (tilt, "Tilt visual");
-    label (channel, "Canal");
-    label (axis, "Eje X");
-    label (anchor, "Ancla relativa");
-    label (zoom, "Rango frecuencias");
-    label (detail, "Filtro / detalle");
-    label (displayGain, "Ganancia burbujas");
-    label (presetAdapt, "Refs Reffrey");
+    // (v0.84: los rótulos de la franja inferior normal desaparecen con esa vista)
 
     if (modVisible[3]) // v0.75: sin modulo Espectro no se dibuja el mobiliario del grafico en la capa estatica (con el rect ficticio de alto 1 quedaban restos visibles en la franja superior)
     {
@@ -8081,8 +7968,6 @@ void SpectrumEditor::paint (juce::Graphics& g)
     {
         g.fillAll (VizUi::darkBg());
         g.drawImage (staticLayer, 0, 0, getWidth(), 76, 0, 0, getWidth(), 76);
-        if (! graphView)
-            g.drawImage (staticLayer, 0, getHeight() - 255, getWidth(), 255, 0, getHeight() - 255, getWidth(), 255);
         return;
     }
     g.drawImageAt (staticLayer, 0, 0);
@@ -11949,11 +11834,6 @@ bool SpectrumEditor::keyPressed (const juce::KeyPress& k)
         if (brushEnabled)
         {
             setBrushEnabled (false);
-            return true;
-        }
-        if (graphView)
-        {
-            setGraphView (false);
             return true;
         }
     }

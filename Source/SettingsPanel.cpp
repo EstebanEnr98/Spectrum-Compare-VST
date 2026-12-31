@@ -274,6 +274,7 @@ namespace
             { "tonal", "Mapa tonal estilo Tonal Balance Control sobre el grafico: contornos p10-p90 de mezcla (ambar) y referencia (azul) de los ultimos 5 minutos." },
             { "tonalOnly", "Solo tonal: oculta las barras/curvas en vivo de la mezcla y la referencia (y el snapshot); sobre el grafico queda solo el mapa tonal p10-p90 contra la grilla. Al activarlo se enciende el mapa tonal." }, // v0.81
             { "lufsReset", "Reinicia la medicion LUFS completa (integrado, maximos, LRA, por canal, TP y detectores QC)." },
+            { "resetBands", "Reinicia el estado de bandas del RTA (picos retenidos, RMS y promedios) y limpia las curvas en vivo." }, // v0.84
             { "eqSuggest", "Muestra barras de EQ sugerida por octavas (31 Hz a 16 kHz) abajo del grafico: ganancia que igualaria el tono de la mezcla a la referencia, nivelada en banda ancha. Verde: subir esa zona; naranja: bajarla. Valores en dB, sin tilt. El promedio temporal, la zona muerta y la comparacion por zona ancha se ajustan en las filas siguientes." },
             { "eqAvg", "Promedio temporal de la EQ sugerida: En vivo sigue las bandas RTA al instante (recalcula cada 0,5 s); 15 s (por defecto) estabiliza los valores promediando la energia en esa ventana; 60-120 s sirve para leer la seccion completa de la cancion." },
             { "eqDead", "Zona muerta de la EQ sugerida: diferencias menores al umbral (en dB) se muestran en 0 y por encima se descuenta el umbral. Evita sugerencias por diferencias inaudibles o por energia repartida entre frecuencias vecinas." },
@@ -523,6 +524,7 @@ void MeteringSettingsPanel::build()
         addActionRow ("Informe QC (PDF)...", "qcPdf", gGen);
         addActionRow ("ABX ciego (nuevo ensayo)", "abx", gGen);
         addActionRow (stUtf8 ("Reiniciar medici\u00f3n LUFS"), "lufsReset", gGen);
+        addActionRow ("Reiniciar estado de bandas", "resetBands", gGen); // v0.84
         addToggleRow ("Mapa tonal (Tonal Balance)", "tonal", gGen);
         addToggleRow ("Solo tonal (solo el mapa tonal)", "tonalOnly", gGen); // v0.81
         addToggleRow ("EQ sugerida por octavas", "eqSuggest", gGen); // v0.79
