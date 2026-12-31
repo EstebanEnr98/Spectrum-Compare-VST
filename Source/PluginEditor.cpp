@@ -3462,21 +3462,8 @@ void SpectrumEditor::updateFilterFromDrag (int kind, juce::Point<float> pt) // v
     repaint();
 }
 
-// v0.84: formato compacto de frecuencia para botones ("250", "4k", "22.05k")
-// y completo para etiquetas del grafico ("250 Hz", "22.05 kHz").
-static juce::String monFreqCompact (float f)
-{
-    if (f >= 1000.0f && (f >= 10000.0f || std::fmod (f, 1000.0f) != 0.0f))
-    {
-        auto s = juce::String (f / 1000.0f, 2);
-        while (s.endsWithChar ('0')) s = s.dropLastCharacters (1);
-        if (s.endsWithChar ('.')) s = s.dropLastCharacters (1);
-        return s + "k";
-    }
-    return f >= 1000.0f ? juce::String (int (f / 1000.0f)) + "k"
-                        : juce::String (int (f + 0.5f));
-}
-
+// v0.84: formato completo de frecuencia para las etiquetas sobre las manijas
+// del grafico ("250 Hz", "22.05 kHz"). Los botones HP/BP/LP van sin numeros.
 static juce::String monFreqText (float f)
 {
     if (f < 1000.0f)
@@ -3508,10 +3495,11 @@ static int activeListenPresetIndex (const SpectrumProcessor& proc)
 
 void SpectrumEditor::refreshMonitorFilterButtons() // v0.83
 {
-    // v0.84: frecuencia ocupada visible en el boton, sin abrir submenus
-    hpFilterBtn.setButtonText ("HP " + monFreqCompact (processor.uiFloat (ParamIDs::monitorHpFreq)));
-    bpFilterBtn.setButtonText ("BP " + monFreqCompact (processor.uiFloat (ParamIDs::monitorBpFreq)));
-    lpFilterBtn.setButtonText ("LP " + monFreqCompact (processor.uiFloat (ParamIDs::monitorLpFreq)));
+    // Botones HP/BP/LP con texto plano: la frecuencia ocupada se ve en las
+    // etiquetas sobre las manijas del grafico del analyzer (monFreqText).
+    hpFilterBtn.setButtonText ("HP");
+    bpFilterBtn.setButtonText ("BP");
+    lpFilterBtn.setButtonText ("LP");
     hpFilterBtn.setToggleState (processor.uiFlag (ParamIDs::monitorHpEnabled), juce::dontSendNotification);
     bpFilterBtn.setToggleState (processor.uiFlag (ParamIDs::monitorBpEnabled), juce::dontSendNotification);
     lpFilterBtn.setToggleState (processor.uiFlag (ParamIDs::monitorLpEnabled), juce::dontSendNotification);
