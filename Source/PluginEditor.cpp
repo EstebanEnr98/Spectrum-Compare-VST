@@ -535,16 +535,17 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     {
         processor.getApvts().getParameterAsValue (ParamIDs::loudnessTargetPreset) = meterPreset.getSelectedId() - 1;
     };
-    auto cycleChoiceParam = [this] (const char* id, int count)
+    auto cycleChoiceParam = [this] (const char* id, int count, int dir = 1)
     {
         auto* par = dynamic_cast<juce::AudioParameterChoice*> (processor.getApvts().getParameter (id));
         const int idx = par != nullptr ? par->getIndex() : 0;
-        const int next = count > 0 ? (idx + 1) % count : 0;
+        const int next = count > 0 ? ((idx + dir) % count + count) % count : 0;
         processor.getApvts().getParameterAsValue (id) = next;
         return next;
     };
-    phaseModeBtn.setTooltip (scUtf8 ("Modo del scope de fase (cicla: Lissajous / Polar / XY)"));
+    phaseModeBtn.setTooltip (scUtf8 ("Modo del scope de fase (clic o rueda: Lissajous / Polar / XY)"));
     phaseModeBtn.onClick = [this, cycleChoiceParam] { cycleChoiceParam (ParamIDs::phaseScopeDisplayMode, 3); };
+    phaseModeBtn.onWheel = [this, cycleChoiceParam] (int dir) { cycleChoiceParam (ParamIDs::phaseScopeDisplayMode, 3, dir); };
     phaseResetBtn.setTooltip (scUtf8 ("Reiniciar el chequeo de fase/mono (correlacion, caida a mono, energia de lado)"));
     phaseResetBtn.onClick = [this]
     {

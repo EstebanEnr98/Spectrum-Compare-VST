@@ -53,9 +53,9 @@ public:
     std::function<void (VizTab)> onSelect;
     std::function<void (bool)> onCollapseToggle; // v0.84: persistir estado minimizado
 
-    static juce::Rectangle<int> tabRect (int i)    { return { i * 34, 0, 32, 26 }; }
-    static juce::Rectangle<int> arrowRect()        { return { kCount * 34, 3, 16, 20 }; } // v0.84: minimizar junto al ultimo modulo
-    static int preferredWidth()                    { return kCount * 34 + 16; }
+    static juce::Rectangle<int> tabRect (int i)    { return { i * 32, 0, 32, 26 }; } // v0.84: sin huecos entre modulos
+    static juce::Rectangle<int> arrowRect()        { return { kCount * 32, 0, 26, 26 }; } // v0.84: minimizar junto al ultimo modulo, unido
+    static int preferredWidth()                    { return kCount * 32 + 26; }
 
     void setShownState (const std::array<bool, 5>& s) { shown = s; repaint(); } // v0.69: multi-modulo
 
@@ -67,18 +67,41 @@ public:
     void paint (juce::Graphics& g) override
     {
         const juce::Colour ink = juce::Colour (0xff9a9a9a);
+        const auto cellPath = [] (juce::Rectangle<float> r, float c)
+        {
+            juce::Path p;
+            p.startNewSubPath (r.getX() + c, r.getY());
+            p.lineTo (r.getRight() - c, r.getY());
+            p.lineTo (r.getRight(), r.getY() + c);
+            p.lineTo (r.getRight(), r.getBottom() - c);
+            p.lineTo (r.getRight() - c, r.getBottom());
+            p.lineTo (r.getX() + c, r.getBottom());
+            p.lineTo (r.getX(), r.getBottom() - c);
+            p.lineTo (r.getX(), r.getY() + c);
+            p.closeSubPath();
+            return p;
+        };
+
         if (! collapsed)
         {
             for (int i = 0; i < kCount; ++i)
             {
                 const auto r = tabRect (i).toFloat();
                 const bool on = shown[i]; // v0.69: multi-modulo
+                const auto path = cellPath (r, 6.0f); // bordes recortados, celdas pegadas sin huecos
                 if (on)
                 {
                     g.setColour (juce::Colour (0xff3a3020));
-                    g.fillRoundedRectangle (r, 5.0f);
+                    g.fillPath (path);
                     g.setColour (VizUi::accent());
-                    g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
+                    g.strokePath (path, juce::PathStrokeType (1.2f));
+                }
+                else
+                {
+                    g.setColour (juce::Colour (0xff232323));
+                    g.fillPath (path);
+                    g.setColour (juce::Colour (0xff3d3d3d));
+                    g.strokePath (path, juce::PathStrokeType (1.0f));
                 }
                 drawIcon (g, i, r.reduced (6.0f), on ? VizUi::accent() : ink);
             }
@@ -87,6 +110,12 @@ public:
         // v0.84: flecha de minimizar junto al ultimo modulo (misma fila,
         // sin agregar alto). Arriba = minimizar, abajo = restaurar.
         const auto ar = arrowRect().toFloat();
+        const auto apath = cellPath (ar, 6.0f);
+        g.setColour (juce::Colour (0xff232323));
+        g.fillPath (apath);
+        g.setColour (juce::Colour (0xff3d3d3d));
+        g.strokePath (apath, juce::PathStrokeType (1.0f));
+
         const float cx = ar.getCentreX(), cy = ar.getCentreY();
         juce::Path tri;
         if (collapsed) { tri.startNewSubPath (cx - 5.0f, cy - 3.0f); tri.lineTo (cx + 5.0f, cy - 3.0f); tri.lineTo (cx, cy + 4.0f); }

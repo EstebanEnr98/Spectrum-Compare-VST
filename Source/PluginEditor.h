@@ -449,12 +449,18 @@ public:
     void mouseUp (const juce::MouseEvent& e) override { if (!e.mods.isRightButtonDown()) juce::TextButton::mouseUp (e); }
     void paintButton (juce::Graphics& g, bool hover, bool down) override
     {
-        if (getToggleState() || hover || down)
+        const bool on = getToggleState();
+        const bool reveal = hover || down;
+        const bool ghost = kind != snowflake && ! reveal; // Link/Delta: casi traslucidos salvo hover
+
+        if (! ghost && (on || hover || down))
         {
-            g.setColour (getToggleState() ? juce::Colour (0xff585858) : juce::Colour (0xff474747));
+            g.setColour (on ? juce::Colour (0xff585858) : juce::Colour (0xff474747));
             g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2), 5.0f);
         }
-        g.setColour (juce::Colour (0xffc7d6e1));
+
+        const juce::Colour baseInk = juce::Colour (0xffc7d6e1);
+        g.setColour (kind == overlay && ghost ? baseInk.withAlpha (on ? 0.38f : 0.20f) : baseInk);
         float x = getWidth() * 0.5f, y = getHeight() * 0.5f;
         if (kind == snowflake)
         {
@@ -493,14 +499,15 @@ public:
             const juce::PathStrokeType stroke (2.6f,
                                                juce::PathStrokeType::curved,
                                                juce::PathStrokeType::rounded);
-            g.setColour (juce::Colour (0xffe8a52e));
+            const float a = ghost ? (on ? 0.55f : 0.30f) : 1.0f;
+            g.setColour (juce::Colour (0xffe8a52e).withAlpha (a));
             g.strokePath (tri, stroke);
             g.saveState();
             const int rx = int (std::round (x));
             g.reduceClipRegion (juce::Rectangle<int> (rx, 0,
                                                       juce::jmax (1, getWidth() - rx),
                                                       getHeight()));
-            g.setColour (juce::Colour (0xff5aa9e6));
+            g.setColour (juce::Colour (0xff5aa9e6).withAlpha (a));
             g.strokePath (tri, stroke);
             g.restoreState();
         }
@@ -637,16 +644,31 @@ public:
     std::function<juce::Colour()> refColour;  // B letter = reference graph colour
     void paintButton (juce::Graphics& g, bool hover, bool down) override
     {
-        // The whole switch takes the selected side's colour (mix for A,
-        // reference for B, custom colours included) and the letters flip
-        // between dark and light ink so they always read with high contrast:
-        // selected letter solid, the other one muted, with a thin separator
-        // like the reference meter style.
+        // Con hover se pinta como siempre: todo el switch toma el color del
+        // lado seleccionado (mezcla para A, referencia para B) con las letras
+        // en contraste alto. Sin hover queda casi traslucido sobre el grafico
+        // (sin relleno ni borde; solo se insinuan las letras A/B).
         auto r = getLocalBounds().toFloat().reduced (2);
         const bool bSide = getToggleState();
         const juce::Colour mixC = mixColour != nullptr ? mixColour() : juce::Colour (0xffd1deed);
         const juce::Colour refC = refColour != nullptr ? refColour() : juce::Colour (0xffd1deed);
         const juce::Colour fill = bSide ? refC : mixC;
+        const bool reveal = hover || down;
+
+        g.setFont (13.0f);
+        if (! reveal)
+        {
+            const juce::Colour sel = fill.withAlpha (0.50f);
+            const juce::Colour dim = juce::Colour (0xffc7d6e1).withAlpha (0.20f);
+            g.setColour (juce::Colours::white.withAlpha (0.16f));
+            g.drawVerticalLine (int (getWidth() * 0.5f), r.getY() + 6.0f, r.getBottom() - 6.0f);
+            g.setColour (bSide ? dim : sel);
+            g.drawText ("A", 0, 0, getWidth() / 2, getHeight(), juce::Justification::centred);
+            g.setColour (bSide ? sel : dim);
+            g.drawText ("B", getWidth() / 2, 0, getWidth() / 2, getHeight(), juce::Justification::centred);
+            return;
+        }
+
         g.setColour (fill);
         g.fillRoundedRectangle (r, 8);
         g.setColour (fill.darker (0.4f));
@@ -661,7 +683,6 @@ public:
         const bool lightFill = luma > 0.55f;
         const juce::Colour ink = lightFill ? juce::Colour (0xff1a1a1a)
                                           : juce::Colour (0xfff2f6fa);
-        g.setFont (13.0f);
         g.setColour (ink.withAlpha (0.35f));
         g.drawVerticalLine (int (getWidth() * 0.5f), r.getY() + 6.0f, r.getBottom() - 6.0f);
         g.setColour (bSide ? ink.withAlpha (0.45f) : ink);
@@ -946,6 +967,25 @@ public:
 
 private:
     bool undo = true;
+};
+
+// Boton de modo del scope de fase: clic cicla como siempre y la rueda del
+// raton cicla en ambos sentidos sin abrir menus.
+class PhaseModeButton : public JoinedButton
+{
+public:
+    explicit PhaseModeButton (const juce::String& text = juce::String()) : JoinedButton (text) {}
+    std::function<void (int)> onWheel;
+
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+    {
+        if (wheel.deltaY != 0.0f)
+        {
+            if (onWheel) onWheel ((wheel.isReversed ? -wheel.deltaY : wheel.deltaY) > 0.0f ? 1 : -1);
+            return;
+        }
+        juce::Component::mouseWheelMove (e, wheel);
+    }
 };
 
 //==============================================================================
@@ -1933,7 +1973,8 @@ public:
     // v0.80: sub-menus visuales por modulo (debajo de su modulo en la pila).
     ModuleSubBar meterSubBar, phaseSubBar, spectroSubBar;
     WheelComboBox meterPreset;
-    JoinedButton phaseModeBtn{ "Lissajous" }, phaseResetBtn{ "Reset" }; // v0.84: sin prefijo "Modo:" ni "fase"
+    PhaseModeButton phaseModeBtn{ "Lissajous" };
+    JoinedButton phaseResetBtn{ "Reset" }; // v0.84: sin prefijo "Modo:" ni "fase"
     JoinedButton spectroFftBtn{ "FFT" }, spectroWinBtn{ "Ventana" }, spectroChanBtn{ "Canal" };
     JoinedButton spectroHoldBtn{ "Congelar" }, spectroClearBtn{ "Limpiar" }; // v0.84: hold a mano + limpiar (solape quedo en Ajustes)
     juce::Label spectroDrLabel, spectroLufsLabel; // v0.84 opcion C: DR14 / LUFS-M en dos lineas
