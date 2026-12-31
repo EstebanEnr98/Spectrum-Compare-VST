@@ -503,7 +503,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         else if (k == "snapCapture")  captureSnapshot();
         else if (k == "eqCopy")       copyEqSuggestToClipboard();
     };
-    refOpacityMul = juce::jlimit (0.1f, 1.0f, float (int (processor.getUiSetting ("refOpacity", 100))) * 0.01f); // v0.84: Ajustes > Analyzer (defecto 100 %)
+    refOpacityMul = juce::jlimit (0.1f, 1.6f, float (int (processor.getUiSetting ("refOpacity", 100))) * 0.01f); // v0.84: Ajustes > Analyzer (defecto 100 %, maximo 160 %)
     { static const float menuSizes[] = { 15.0f, 17.0f, 20.0f }; menuLookAndFeel.itemFontSize = menuSizes[juce::jlimit (0, 2, int (processor.getUiSetting ("menuTextSizeIdx", 0)))]; } // v0.84: Ajustes > General
     settingsPanel.customComboState = [this] (const juce::String& key) -> int
     {
@@ -521,10 +521,13 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                 if (custom == int (palette[i])) return i + 1;
             return 0;
         }
-        if (key == "refOpacity") // v0.84: 100 % (defecto) .. 10 %
+        if (key == "refOpacity") // v0.84: 160 % (maximo) .. 10 %; defecto 100 %
         {
-            const int pct = juce::jlimit (10, 100, int (processor.getUiSetting ("refOpacity", 100)));
-            return juce::jlimit (0, 9, (100 - pct) / 10);
+            const int pct = juce::jlimit (10, 160, int (processor.getUiSetting ("refOpacity", 100)));
+            if (pct >= 160) return 0;
+            if (pct >= 140) return 1;
+            if (pct >= 120) return 2;
+            return juce::jlimit (3, 12, 3 + (100 - pct) / 10);
         }
         if (key == "menuText") return juce::jlimit (0, 2, int (processor.getUiSetting ("menuTextSizeIdx", 0))); // v0.84: Ajustes > General
         return 0;
@@ -543,9 +546,10 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
             processor.setUiSetting ("refGraphColour", v >= 1 && v <= 6 ? int (palette[v - 1]) : 0);
             repaint();
         }
-        else if (key == "refOpacity") // v0.84: Ajustes > Analyzer
+        else if (key == "refOpacity") // v0.84: Ajustes > Analyzer (160 % el mas opaco, 10 % el mas transparente)
         {
-            const int pct = 100 - 10 * juce::jlimit (0, 9, v);
+            static const int pcts[] = { 160, 140, 120, 100, 90, 80, 70, 60, 50, 40, 30, 20, 10 };
+            const int pct = pcts[juce::jlimit (0, 12, v)];
             processor.setUiSetting ("refOpacity", pct);
             refOpacityMul = float (pct) * 0.01f;
             repaint();
@@ -9556,10 +9560,11 @@ void SpectrumEditor::paint (juce::Graphics& g)
     if (showReference)
     {
         // v0.84: transparencia de la referencia desde Ajustes > Analyzer
-        // (refOpacity 10..100 %, por defecto 100 % = aspecto habitual).
+        // (refOpacity 160..10 %, por defecto 100 % = aspecto habitual; >100 %
+        // refuerza los alfas de fabrica que vienen suaves, con clamp en 1.0).
         // El multiplicador va en CADA alfa de abajo: withAlpha() es absoluto,
         // por eso el withAlpha inicial de v0.39 no tenia efecto real.
-        const float refMul = juce::jlimit (0.0f, 1.0f, refOpacityMul);
+        const float refMul = juce::jlimit (0.0f, 1.6f, refOpacityMul);
         const float floorDb = topDb() - rangeDb();
 
         if (shouldUseRta())

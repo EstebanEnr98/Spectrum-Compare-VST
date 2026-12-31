@@ -280,7 +280,7 @@ namespace
             { "menuText", "Tamano del texto de los menus (engranaje, presets y referencias): Normal, Grande o Muy grande. Por defecto: Normal." }, // v0.84
             { "accent", "Color de acento de la interfaz y del analizador: curva del espectro, subrayados de botones activos, Lissajous y fase. La aguja del VU y las barras LUFS no cambian. Por defecto: cian actual." }, // v0.84
             { "refColour", "Color de la curva y las barras de la referencia (B), y de su contorno en el mapa tonal. Por defecto: el del eje elegido (Logic/T-Racks)." }, // v0.84
-            { "refOpacity", "Opacidad del grafico de la referencia (B) en el analizador: barras y curvas. Por defecto 100 % (el aspecto habitual, con el color por defecto del eje Logic/T-Racks); bajala para hacer el versus contra la mezcla A sin que la referencia tape. El color se elige en la fila anterior." }, // v0.84
+            { "refOpacity", "Opacidad del grafico de la referencia (B) en el analizador: barras y curvas. Por defecto 100 % (el aspecto habitual, con el color por defecto del eje Logic/T-Racks); bajala para hacer el versus contra la mezcla A sin que la referencia tape, o subila a 120/140/160 % si la ves suave (los alfas de fabrica rondan 0,5-0,8). El color se elige en la fila anterior." }, // v0.84
             { "eqSuggest", "Muestra barras de EQ sugerida por octavas (31 Hz a 16 kHz) abajo del grafico: ganancia que igualaria el tono de la mezcla a la referencia, nivelada en banda ancha. Verde: subir esa zona; naranja: bajarla. Valores en dB, sin tilt. El promedio temporal, la zona muerta y la comparacion por zona ancha se ajustan en las filas siguientes." },
             { "eqAvg", "Promedio temporal de la EQ sugerida: En vivo sigue las bandas RTA al instante (recalcula cada 0,5 s); 15 s (por defecto) estabiliza los valores promediando la energia en esa ventana; 60-120 s sirve para leer la seccion completa de la cancion." },
             { "eqDead", "Zona muerta de la EQ sugerida: diferencias menores al umbral (en dB) se muestran en 0 y por encima se descuenta el umbral. Evita sugerencias por diferencias inaudibles o por energia repartida entre frecuencias vecinas." },
@@ -513,7 +513,7 @@ void MeteringSettingsPanel::build()
         const int gAnalyzer = groupNames.indexOf ("Analyzer"); // v0.84
 
         addComboRow ("Color de la referencia", "refColour", { "Por defecto", "Naranja", "Cian", "Verde", "Magenta", "Amarillo", "Blanco" }, gAnalyzer); // v0.84
-        addComboRow ("Opacidad de la referencia", "refOpacity", { "100 %", "90 %", "80 %", "70 %", "60 %", "50 %", "40 %", "30 %", "20 %", "10 %" }, gAnalyzer); // v0.84 (defecto 100 %)
+        addComboRow ("Opacidad de la referencia", "refOpacity", { "160 %", "140 %", "120 %", "100 %", "90 %", "80 %", "70 %", "60 %", "50 %", "40 %", "30 %", "20 %", "10 %" }, gAnalyzer); // v0.84 (defecto 100 %, maximo 160 %)
         addComboRow ("Vista Delta", "deltaView",
                      { "Franja aparte", "Solo delta", "Barras por zona" }, gDelta);
         addComboRow ("Lectura delta", "deltaRead",
