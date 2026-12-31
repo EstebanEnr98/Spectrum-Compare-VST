@@ -729,6 +729,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                                &undoButton, &redoButton, &editButton, &graphMenuToggle, &layoutButton,
                                &peakHoldButton,
                                &stereoButton, &monoButton, &sideButton, &hpFilterBtn, &bpFilterBtn, &lpFilterBtn, &filterBoxBtn, &tonalButton, &tonalOnlyButton,
+                               &listenPresetBtns[0], &listenPresetBtns[1], &listenPresetBtns[2], &listenPresetBtns[3], &listenPresetBtns[4], &listenPresetBtns[5], // v0.84: misma gama neutra que HP/BP/LP (sin el azulado default de JUCE)
                                &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &leftQuickButton, &rightQuickButton, &channelMonoIconBtn, &channelStereoIconBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &spectroHoldBtn, &spectroClearBtn, &freezeButton, &overlayButton, &deltaButton,
                                &refEditor};
     for (auto* b : buttons)
