@@ -3144,6 +3144,9 @@ void ReferencePanel::dumpPerfCounters()
         + " paint[calls=" + juce::String (wave.getPaintCount())
         + " totalMs=" + juce::String (wave.getPaintTotalMs(), 1)
         + " maxMs=" + juce::String (wave.getPaintMaxMs(), 2) + "]"
+        + " audio[maxBlockMs=" + juce::String (processor.audioBlockMaxMs.exchange (0.0), 2)
+        + " overBudget=" + juce::String (juce::int64 (processor.audioBlocksOverBudget.exchange (0)))
+        + " refLockMiss=" + juce::String (juce::int64 (processor.audioRefLockMisses.exchange (0))) + "]"
         + " mouseMove[moves=" + juce::String (wave.getMouseMoveCount())
         + " repaints=" + juce::String (wave.getMouseMoveRepaintCount()) + "]\n";
 

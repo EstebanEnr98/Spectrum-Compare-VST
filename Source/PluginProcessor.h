@@ -437,6 +437,11 @@ public:
     std::atomic<float> meterPeakMax{0}, meterTruePeakMax{0};
     std::atomic<float> meterRms{0};
     std::atomic<float> meterLufs{-120}, meterLufsShort{-120}, meterLufsIntegrated{-120};
+    // v0.84 (glitches): telemetria del hilo de audio (log de perf): peor
+    // bloque de processBlock y bloques que excedieron su presupuesto.
+    std::atomic<double> audioBlockMaxMs {0.0};
+    std::atomic<unsigned long long> audioBlocksOverBudget {0};
+    std::atomic<unsigned long long> audioRefLockMisses {0};
     // v0.78: LUFS completo (LRA, maximos simultaneos, por canal, TP/QC/fase).
     std::atomic<float> meterLra{-120.0f};
     std::atomic<float> lufsMomentaryMax{-120.0f}, lufsMomentaryMaxSec{0.0f};
@@ -748,6 +753,7 @@ private:
     void resetMeasurementStats (double sr);
     ebur128_state* refLoudnessState = nullptr;
     const Reference* refLoudnessOwner = nullptr;
+    std::shared_ptr<Reference> cachedActiveRef; // v0.84 (glitches): solo hilo de audio; ultima activa obtenida con lock, se reutiliza si el try_lock falla
     int refLoudnessChannels = 0;
     size_t refLoudnessSamples = 0;
     std::atomic<float> refLufsIntegratedLive{-120.0f};
