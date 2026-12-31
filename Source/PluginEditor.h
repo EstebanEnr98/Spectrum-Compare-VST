@@ -455,14 +455,6 @@ public:
     }
 };
 
-class RightClickableTextButton : public juce::TextButton // P1: TextButton con clic derecho (Gain Match)
-{
-public:
-    std::function<void()> onRightClick;
-    void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isRightButtonDown()) { if (onRightClick) onRightClick(); } else juce::TextButton::mouseDown (e); }
-    void mouseUp (const juce::MouseEvent& e) override { if (! e.mods.isRightButtonDown()) juce::TextButton::mouseUp (e); }
-};
-
 class GraphActionButton : public juce::TextButton
 {
 public:
@@ -1830,6 +1822,7 @@ private:
     juce::TextButton widthButton; // P1 ancho
     juce::dsp::FFT widthFft { SpectrumProcessor::order };
     juce::dsp::WindowingFunction<float> widthWindow { SpectrumProcessor::size, juce::dsp::WindowingFunction<float>::hann };
+    std::array<float, 2 * SpectrumProcessor::size> widthScratch {}; // P1: JUCE FFT exige buffer 2*getSize()
     std::array<float, SpectrumProcessor::size> widthHistMixMid {}, widthHistMixSide {}, widthHistRefMid {}, widthHistRefSide {};
     std::array<double, SpectrumProcessor::bins> widthPowMixMid {}, widthPowMixSide {}, widthPowRefMid {}, widthPowRefSide {};
     std::array<float, 512> widthMixBand {}, widthRefBand {};
@@ -2393,7 +2386,6 @@ public:
     GraphViewButton graphOnly;
     SettingsIconButton settings;
     GraphActionButton freezeButton{GraphActionButton::snowflake}, overlayButton{GraphActionButton::overlay}, deltaButton{GraphActionButton::delta};
-    RightClickableTextButton gainMatchButton; // P1 (REFFREY Gain Match): accesible sobre el grafico
     BrushIconButton brushButton;
     // Link toggle (chain icon): when on, mix A and reference B are drawn
     // together; when off, only the selected A/B curve is drawn.

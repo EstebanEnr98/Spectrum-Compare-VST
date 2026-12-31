@@ -730,7 +730,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                                &peakHoldButton,
                                &stereoButton, &monoButton, &sideButton, &hpFilterBtn, &bpFilterBtn, &lpFilterBtn, &filterBoxBtn, &tonalButton, &tonalOnlyButton,
                                &listenPresetBtns[0], &listenPresetBtns[1], &listenPresetBtns[2], &listenPresetBtns[3], &listenPresetBtns[4], &listenPresetBtns[5], // v0.84: misma gama neutra que HP/BP/LP (sin el azulado default de JUCE)
-                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &leftQuickButton, &rightQuickButton, &channelMonoIconBtn, &channelStereoIconBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &spectroHoldBtn, &spectroClearBtn, &freezeButton, &overlayButton, &deltaButton, &gainMatchButton, &widthButton, // P1
+                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &leftQuickButton, &rightQuickButton, &channelMonoIconBtn, &channelStereoIconBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &spectroHoldBtn, &spectroClearBtn, &freezeButton, &overlayButton, &deltaButton, &widthButton, // P1 ancho
                                &refEditor};
     for (auto* b : buttons)
     {
@@ -1255,13 +1255,6 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     deltaButton.setToggleState (deltaCurveEnabled, juce::dontSendNotification);
     deltaButton.onClick = [this] { setDeltaCurveEnabled (! deltaCurveEnabled); };
     deltaButton.onRightClick = [this] { showDeltaViewMenu(); };
-
-    // P1 (REFFREY Gain Match): click iguala contra la referencia activa;
-    // clic derecho abre el menu de modo (mismo que el panel de referencia).
-    gainMatchButton.setButtonText (scUtf8 ("Match"));
-    gainMatchButton.setTooltip (scUtf8 ("Gain Match: iguala la mezcla a la referencia activa segun LUFS integrado de sesion (o RMS si Match RMS esta activo). Clic derecho: modo y variantes (todas las pistas). Relanza cuando quieras para refrescar."));
-    gainMatchButton.onClick = [this] { applyLoudnessMatch (false); };
-    gainMatchButton.onRightClick = [this] { showLoudnessMatchMenu (gainMatchButton); };
 
     // P1 width-by-frequency: toggle del estimador Mid/Side por banda.
     widthCurveEnabled = bool (processor.getUiSetting ("widthCurveEnabled", false));
@@ -9548,9 +9541,8 @@ void SpectrumEditor::resized()
         ab.setBounds (int (graph.getX() + 7), int (graph.getBottom() - 38), 88, 30);
         overlayButton.setBounds (int (graph.getX() + 101), int (graph.getBottom() - 36), 26, 26);
         deltaButton.setBounds (int (graph.getX() + 133), int (graph.getBottom() - 36), 26, 26);
-        gainMatchButton.setBounds (int (graph.getX() + 165), int (graph.getBottom() - 36), 52, 26); // P1
-        widthButton.setBounds (int (graph.getX() + 223), int (graph.getBottom() - 36), 52, 26); // P1 ancho
-        brushButton.toFront (false); ab.toFront (false); overlayButton.toFront (false); deltaButton.toFront (false); gainMatchButton.toFront (false); widthButton.toFront (false); // v0.84: sobre las zonas de resize
+        widthButton.setBounds (int (graph.getX() + 165), int (graph.getBottom() - 36), 52, 26); // P1 ancho
+        brushButton.toFront (false); ab.toFront (false); overlayButton.toFront (false); deltaButton.toFront (false); widthButton.toFront (false); // v0.84: sobre las zonas de resize
 
         layoutSpectrumSectionControls(); // v0.84: secciones tambien en vista normal
  
@@ -12766,13 +12758,13 @@ void SpectrumEditor::timerCallback()
                 auto accumulate = [&] (const std::array<float, SpectrumProcessor::size>& hist,
                                        std::array<double, SpectrumProcessor::bins>& powSm)
                 {
-                    std::array<float, SpectrumProcessor::size> scratch = hist;
-                    widthWindow.multiplyWithWindowingTable (scratch.data(), fftN);
-                    widthFft.performFrequencyOnlyForwardTransform (scratch.data());
+                    std::copy (hist.begin(), hist.end(), widthScratch.begin());
+                    widthWindow.multiplyWithWindowingTable (widthScratch.data(), fftN);
+                    widthFft.performFrequencyOnlyForwardTransform (widthScratch.data()); // JUCE: buffer 2*getSize()
                     const double normW = 2.0 / (double (fftN) * 0.5);
                     for (int k = 0; k < SpectrumProcessor::bins; ++k)
                     {
-                        const double v = double (scratch[size_t (k)]) * normW;
+                        const double v = double (widthScratch[size_t (k)]) * normW;
                         const double p = v * v;
                         powSm[size_t (k)] = wCoef * powSm[size_t (k)] + (1.0 - wCoef) * p;
                     }
@@ -17563,7 +17555,6 @@ void SpectrumEditor::applyModVisibility()
     ab.setVisible (modVisible[3]);
     overlayButton.setVisible (modVisible[3]);
     deltaButton.setVisible (modVisible[3]);
-    gainMatchButton.setVisible (modVisible[3]); // P1
     widthButton.setVisible (modVisible[3]); // P1 ancho
      brushButton.setVisible (modVisible[3]);
     repaint();
