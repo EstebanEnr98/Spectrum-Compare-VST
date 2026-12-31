@@ -288,14 +288,14 @@ int ReferenceSlotBar::slotAt (juce::Point<int> p) const
 void ReferenceSlotBar::paint (juce::Graphics& g)
 {
     auto b = getLocalBounds().toFloat();
-    g.setColour (juce::Colour (0xff1f1f1f));
+    g.setColour (juce::Colour (0xff1a1a1a)); // v0.84: paleta C
     g.fillRoundedRectangle (b.reduced (1.0f), 5.0f);
-    g.setColour (juce::Colour (0xff3a3a3a));
+    g.setColour (juce::Colour (0xff333333));
     g.drawRoundedRectangle (b.reduced (1.0f), 5.0f, 1.0f);
 
     // Arrow handle: up when the pane is closed, down when it is open.
     auto a = arrowBounds().toFloat().reduced (6.0f, 7.0f);
-    g.setColour (hoverArrow ? juce::Colour (0xffeea63a) : juce::Colour (0xff9a9a9a));
+    g.setColour (hoverArrow ? juce::Colours::white : juce::Colour (0xff9a9a9a)); // v0.84: paleta C (sin naranja)
     juce::Path arrow;
     const float cx = a.getCentreX(), cy = a.getCentreY();
     if (paneOpen)
@@ -317,19 +317,30 @@ void ReferenceSlotBar::paint (juce::Graphics& g)
         const bool loaded = name.isNotEmpty();
         const bool isActive = loaded && i == activeIndex;
 
-        auto fill = loaded ? juce::Colour (0xff2b2b2b) : juce::Colour (0xff222222);
-        if (isActive) fill = juce::Colour (0xff3a3020);
+        // v0.84: misma paleta C que el resto de la interfaz (relleno plano
+        // 232323 / vacio 1a1a1a, borde 333333); la ranura activa se marca
+        // solo con texto blanco en negrita y la raya de acento inferior,
+        // como los JoinedButton (chau marron 3a3020 / naranja eea63a).
+        auto fill = loaded ? juce::Colour (0xff232323) : juce::Colour (0xff1a1a1a);
         if (hoverSlot == i) fill = fill.brighter (0.18f);
 
         g.setColour (fill);
         g.fillRoundedRectangle (r, 4.0f);
-        g.setColour (isActive ? juce::Colour (0xffeea63a)
-                              : (loaded ? juce::Colour (0xff4d4d4d) : juce::Colour (0xff3a3a3a)));
-        g.drawRoundedRectangle (r, 4.0f, isActive ? 1.6f : 1.0f);
+        g.setColour (loaded ? juce::Colour (0xff333333) : juce::Colour (0xff2b2b2b));
+        g.drawRoundedRectangle (r, 4.0f, 1.0f);
+
+        if (isActive)
+        {
+            const float uy = r.getBottom() - 3.5f;
+            g.setColour (accentColourValue.withAlpha (0.30f));
+            g.fillRect (r.getX() + 3.0f, uy - 1.0f, juce::jmax (0.0f, r.getWidth() - 6.0f), 4.0f);
+            g.setColour (accentColourValue.withAlpha (0.95f));
+            g.fillRect (r.getX() + 3.0f, uy, juce::jmax (0.0f, r.getWidth() - 6.0f), 2.0f);
+        }
 
         auto text = r.reduced (6.0f, 1.0f);
         g.setFont (juce::Font (juce::FontOptions (9.5f)));
-        g.setColour (isActive ? juce::Colour (0xffeea63a) : juce::Colour (0xff8a8a8a));
+        g.setColour (isActive ? juce::Colours::white : juce::Colour (0xff8a8a8a)); // v0.84: paleta C
         g.drawText (juce::String (i + 1),
                     text.removeFromLeft (11.0f).toNearestInt(),
                     juce::Justification::centredLeft, false);
@@ -345,7 +356,7 @@ void ReferenceSlotBar::paint (juce::Graphics& g)
             for (int lp = 0; lp < SpectrumProcessor::referenceLoopPoints; ++lp)
                 if (processor.referenceLoopPointSet (lp))
                 {
-                    g.setColour (juce::Colour (0xffeea63a).withAlpha (0.75f));
+                    g.setColour (accentColourValue.withAlpha (0.85f)); // v0.84: paleta C (acento del engranaje)
                     g.fillEllipse (r.getRight() - 9.0f, r.getCentreY() - 1.6f, 3.2f, 3.2f);
                     break;
                 }
@@ -689,10 +700,11 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
 
     for (auto* s : { &menuGainA, &menuGainB, &menuGainTrack })
         addAndMakeVisible (s);
-    addAndMakeVisible (status);
-    status.setJustificationType (juce::Justification::centredRight); // v0.84: estado a la derecha en la franja superior
+    // v0.84: status y displayGain ya no se muestran (sin fader ni leyenda
+    // sobre el grafico); quedan como estado interno no visible: el valor
+    // de displayGain (bubbleGain) se sigue guardando/cargando igual para
+    // que sesiones y presets se vean tal cual.
     addAndMakeVisible (referenceSlots);
-    addAndMakeVisible (displayGain);
     displayGain.setSliderStyle (juce::Slider::LinearHorizontal);
     displayGain.setTextBoxStyle (juce::Slider::TextBoxRight, false, 70, 24);
     displayGain.setRange (-36.0, 36.0, 0.5);
@@ -2542,6 +2554,7 @@ void SpectrumEditor::applyAccentColour()
         else if (auto* sb = dynamic_cast<ChannelSegmentButton*> (c)) sb->accentColourValue = acc;
         else if (auto* ib = dynamic_cast<ChannelIconButton*> (c)) ib->accentColourValue = acc;
         else if (auto* bb = dynamic_cast<BrushIconButton*> (c)) bb->accentColourValue = acc;
+        else if (auto* rs = dynamic_cast<ReferenceSlotBar*> (c)) rs->accentColourValue = acc; // v0.84: raya de la ranura activa
         for (auto* child : c->getChildren())
             walk (child);
         c->repaint();
@@ -3064,8 +3077,8 @@ void SpectrumEditor::updateVisibility()
     for (juce::Component* c : { (juce::Component*) &load, (juce::Component*) &refEditor, (juce::Component*) &reset, (juce::Component*) &stereoButton, (juce::Component*) &monoButton, (juce::Component*) &sideButton })
         c->setVisible (false); // v0.84: cargar/abrir panel por la barra de ranuras; reset en Ajustes
 
-    status.setVisible (true); // v0.84: siempre visible (arriba a la derecha)
-    displayGain.setVisible (true); // v0.84: siempre visible (arriba a la derecha)
+    status.setVisible (false); // v0.84: sin leyenda de estado visible
+    displayGain.setVisible (false); // v0.84: sin fader de ganancia visible
     presetAdapt.setVisible (false); // v0.84: solo menú de Ajustes // v0.39: fuera del menu del grafo
 
     // In graph view the bar/smoothing and reference controls live in a small
@@ -7560,7 +7573,7 @@ void SpectrumEditor::resized()
 
         // v0.69/v0.80: pila modular; el rect del Espectro y su sub-menu pegado
         // debajo vuelven de layoutModules (la reserva se descuenta del area).
-        auto areaFull = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (76.0f).withTrimmedBottom (38); // v0.84 fix: siempre 76 (con 48 el grafico se montaba sobre la barra superior: rotulo dB cortado y controles flotando sobre el grafico)
+        auto areaFull = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (vizTabBar.isCollapsed() ? 48.0f : 76.0f).withTrimmedBottom (38); // v0.84: sin fader/estado, con pestanas colapsadas el grafico aprovecha la franja 44-76; expandido, 76 deja la fila de pestanas libre
         const float reservedGraph = reservedSubmenuHeight();
         if (! modFreeLayout && reservedGraph > 0.0f) // v0.84: en libre las sub-barras van dentro de cada rect
             areaFull = areaFull.withHeight (juce::jmax (10.0f, areaFull.getHeight() - reservedGraph));
@@ -7623,11 +7636,8 @@ void SpectrumEditor::resized()
         {
             graphMenuToggle.setBounds (getWidth() / 2 - 11, getHeight() - 22, 22, 18);
         }
-        // v0.84 fix: ganancia de burbujas a la izquierda y estado a la
-        // derecha en la franja sobre el gráfico (y44-76), nunca encima de
-        // las pestañas centrales ni del gráfico.
-        displayGain.setBounds (54, 47, 215, 22);
-        status.setBounds (getWidth() / 2 + 103, 49, juce::jmax (0, getWidth() / 2 - 213), 18);
+        // v0.84: sin fader de ganancia ni leyenda de estado; ese espacio
+        // lo aprovecha el dibujo (trimTop 48 con pestanas colapsadas).
         layoutVizArea();
         return;
     }
@@ -7877,7 +7887,7 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
 
     g.setColour (juce::Colour (0xffa8b9c3));
     g.setFont (12.0f);
-    if (! smallGraph) g.drawText ("dB", 15, int (graph.getY() - 20), 28, 18, juce::Justification::left);
+    if (! smallGraph && graph.getY() >= 64.0f) g.drawText ("dB", 15, int (graph.getY() - 20), 28, 18, juce::Justification::left); // v0.84: con el grafico pegado a la barra superior (pestanas colapsadas) el rotulo no se dibuja cortado
 
     // Frequency ticks. When the graph is zoomed the fixed lists are too
     // sparse (and, filtered by lowHz/highHz, their out-of-view entries
@@ -12547,12 +12557,11 @@ bool SpectrumEditor::canEditSavedPreset() const
 
 void SpectrumEditor::updateEditButton()
 {
+    // v0.84: el texto nunca cambia ("Edit"); el estado activo lo marca
+    // unicamente la raya de acento que JoinedButton dibuja en todo
+    // boton activo (sin fondo verde ni texto "Edit ON").
     editButton.setToggleState (editMode, juce::dontSendNotification);
-    editButton.setColour (juce::TextButton::buttonOnColourId,
-                          editMode ? juce::Colour (0xff4f9d6d) : Colors::panelBg);
-    editButton.setColour (juce::TextButton::textColourOnId,
-                          editMode ? juce::Colours::white : Colors::textMain);
-    editButton.setButtonText (editMode ? "Edit ON" : "Edit");
+    editButton.setButtonText ("Edit");
     editButton.repaint();
 }
 

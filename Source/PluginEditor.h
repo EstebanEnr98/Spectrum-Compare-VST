@@ -385,6 +385,8 @@ class ReferenceSlotBar : public juce::Component,
 public:
     explicit ReferenceSlotBar (SpectrumProcessor& p) : processor (p) {}
 
+    juce::Colour accentColourValue = juce::Colour (0xff00e8ff); // acento del engranaje (default cian actual)
+
     std::function<void (int)> onSelectSlot;
     std::function<void (int)> onLoadSlot;
     std::function<void (int)> onRemoveSlot;
@@ -464,19 +466,59 @@ public:
         float x = getWidth() * 0.5f, y = getHeight() * 0.5f;
         if (kind == snowflake)
         {
-            for (int i = 0; i < 3; ++i)
+            // Copo redibujado (v0.84): 6 brazos con barbas en la punta y
+            // ramas medias, hexagono central, trazo unico de path con
+            // extremos redondeados (antes: 3 lineas rectas con V chicas).
+            g.setColour (on ? juce::Colours::white : baseInk);
+            const float R = 9.0f;
+            const juce::Point<float> c (x, y);
+            juce::Path flake;
+
+            juce::Path hex;
+            for (int k = 0; k < 6; ++k)
             {
-                float a = float (i) * juce::MathConstants<float>::pi / 3.0f;
-                float dx = 8.0f * std::cos (a), dy = 8.0f * std::sin (a);
-                g.drawLine (x - dx, y - dy, x + dx, y + dy, 1.5f);
+                const float a = -juce::MathConstants<float>::pi * 0.5f
+                              + float (k) * juce::MathConstants<float>::pi / 3.0f;
+                const juce::Point<float> hv (c.x + 2.1f * std::cos (a), c.y + 2.1f * std::sin (a));
+                if (k == 0) hex.startNewSubPath (hv.x, hv.y);
+                else        hex.lineTo (hv.x, hv.y);
+            }
+            hex.closeSubPath();
+            flake.addPath (hex);
+
+            for (int k = 0; k < 6; ++k)
+            {
+                const float a = -juce::MathConstants<float>::pi * 0.5f
+                              + float (k) * juce::MathConstants<float>::pi / 3.0f;
+                const juce::Point<float> dir (std::cos (a), std::sin (a));
+                const juce::Point<float> perp (-dir.y, dir.x);
+                const auto at = [&] (float along, float side)
+                {
+                    return c + dir * along + perp * side;
+                };
+
+                const auto tip = at (R, 0.0f);
+                const auto shaftStart = at (1.6f, 0.0f);
+                flake.startNewSubPath (shaftStart.x, shaftStart.y);
+                flake.lineTo (tip.x, tip.y);
+
                 for (int sign : {-1, 1})
                 {
-                    float ex = x + sign * dx, ey = y + sign * dy;
-                    float px = -dy / 8.0f, py = dx / 8.0f;
-                    g.drawLine (ex, ey, ex - sign * dx * 0.35f + px * 2.5f, ey - sign * dy * 0.35f + py * 2.5f, 1.2f);
-                    g.drawLine (ex, ey, ex - sign * dx * 0.35f - px * 2.5f, ey - sign * dy * 0.35f - py * 2.5f, 1.2f);
+                    // Barba de la punta: desde la punta hacia atras y afuera.
+                    const auto barbEnd = at (R - 3.1f, sign * 2.6f);
+                    flake.startNewSubPath (tip.x, tip.y);
+                    flake.lineTo (barbEnd.x, barbEnd.y);
+
+                    // Rama media: desde mitad del brazo hacia adelante y afuera.
+                    const auto midBase = at (R * 0.55f, 0.0f);
+                    const auto midEnd = at (R * 0.55f + 1.9f, sign * 2.3f);
+                    flake.startNewSubPath (midBase.x, midBase.y);
+                    flake.lineTo (midEnd.x, midEnd.y);
                 }
             }
+            g.strokePath (flake, juce::PathStrokeType (1.35f,
+                                                        juce::PathStrokeType::curved,
+                                                        juce::PathStrokeType::rounded));
         }
         else if (kind == overlay)
         {
