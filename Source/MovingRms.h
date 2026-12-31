@@ -72,6 +72,7 @@ public:
             return;
 
         const double oneMinusCoef = 1.0 - smoothCoef;
+        const bool deferSmooth = smoothCoef == 0.0; // tier A: coef 0 => smoothedPower = instantPower; solo se observa al fin del bloque
 
         for (int i = 0; i < numSamples; ++i)
         {
@@ -101,16 +102,19 @@ public:
                 sumSq[k] = s;
                 ring[base + size_t (head)] = x[k];
 
-                const double instantPower = s / double (denom);
+                if (! deferSmooth || i == numSamples - 1)
+                {
+                    const double instantPower = s / double (denom);
 
-                if (smoothedInit[k] == 0)
-                {
-                    smoothedPower[k] = instantPower;
-                    smoothedInit[k] = 1;
-                }
-                else
-                {
-                    smoothedPower[k] = smoothCoef * smoothedPower[k] + oneMinusCoef * instantPower;
+                    if (smoothedInit[k] == 0)
+                    {
+                        smoothedPower[k] = instantPower;
+                        smoothedInit[k] = 1;
+                    }
+                    else
+                    {
+                        smoothedPower[k] = smoothCoef * smoothedPower[k] + oneMinusCoef * instantPower;
+                    }
                 }
             }
 

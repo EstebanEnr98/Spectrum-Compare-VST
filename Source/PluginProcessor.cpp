@@ -924,6 +924,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const int numCh = buffer.getNumChannels();
     const float* l = numCh > 0 ? buffer.getReadPointer (0) : nullptr;
     const float* r = numCh > 1 ? buffer.getReadPointer (1) : l;
+    const double blockSr = sampleRate.load(); // tier A: un load por bloque (prepare no corre durante processBlock)
 
     // v0.84 opt CPU: visibilidad de la UI para este bloque. Lo que no esta
     // a la vista no se calcula (medidores por pestana, pushes a phase/
@@ -971,7 +972,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             // arrancan frescos (sin el hueco cerrado); el estereo sigue
             // continuo siempre.
             const unsigned long srCh =
-                (unsigned long) std::llround (juce::jmax (1.0, sampleRate.load()));
+                (unsigned long) std::llround (juce::jmax (1.0, blockSr));
             if (loudnessStateL != nullptr)
             {
                 ebur128_destroy (&loudnessStateL);
@@ -1114,12 +1115,14 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             if (testMode > 0 && numSamples <= (int) vuTestL.size()
                 && numSamples <= (int) vuTestR.size())
             {
-                const double srT = juce::jmax (1.0, sampleRate.load());
+                const double srT = juce::jmax (1.0, blockSr);
                 const double freq = testMode == 3 ? 50.0 : 1000.0;
                 const double inc = 2.0 * juce::MathConstants<double>::pi * freq / srT;
                 const float amp = 0.17783f; // -18 dBFS RMS
                 const unsigned long long burstLen = (unsigned long long) std::llround (srT * 0.1);
                 const unsigned long long burstPeriod = (unsigned long long) std::llround (srT);
+                if (burstPeriod > 0 && vuTestBurstPos >= burstPeriod)
+                    vuTestBurstPos %= burstPeriod; // tier A: invariante < burstPeriod (prepare resetea al cambiar el SR)
                 for (int i = 0; i < numSamples; ++i)
                 {
                     vuTestPhase += inc;
@@ -1132,6 +1135,8 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                     vuTestL[size_t (i)] = v;
                     vuTestR[size_t (i)] = v;
                     ++vuTestBurstPos;
+                    if (burstPeriod > 0 && vuTestBurstPos >= burstPeriod)
+                        vuTestBurstPos = 0;
                 }
                 vuInL = vuTestL.data();
                 vuInR = vuTestR.data();
@@ -1307,7 +1312,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     constexpr int chunkSize = 512;
     float interleaved[chunkSize * 2];
     float monoL[chunkSize], monoR[chunkSize]; // v0.78: LUFS por canal (estados mono)
-    const double measSr = juce::jmax (1.0, sampleRate.load());
+    const double measSr = juce::jmax (1.0, blockSr);
     // v0.24: la ganancia de A (mixGainDb) entra tambien en el analisis
     // (espectro, LUFS, peak/RMS/width), simetrico con refTrim en B, para
     // que el Match se vea igual de los dos lados. La salida no la re-aplica.
@@ -1387,7 +1392,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 rmsSum -= rmsHistory[rmsIndex];
                 rmsHistory[rmsIndex] = float (power);
                 rmsSum += rmsHistory[rmsIndex];
-                rmsIndex = (rmsIndex + 1) % rmsHistory.size();
+                if (++rmsIndex >= rmsHistory.size()) rmsIndex = 0; // tier A: rmsIndex < size siempre (prepare lo deja < size y esto lo mantiene)
                 rmsCount = std::min (rmsCount + 1, rmsHistory.size());
             }
         }
@@ -1419,7 +1424,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     loudnessTargetLufsValue.store (param (ParamIDs::loudnessTargetLufs), std::memory_order_relaxed);
 
     loudnessSamples = std::min (loudnessSamples + size_t (numSamples),
-                                size_t (std::ceil (sampleRate.load() * 3.0)));
+                                size_t (std::ceil (blockSr * 3.0)));
 
     meterRms.store (rmsCount ? float (std::sqrt (std::max (0.0, rmsSum) / rmsCount)) : 0.0f);
 
@@ -1430,16 +1435,16 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // estos atomics (solo display/Match en el editor). El cruce del
     // warmup consulta siempre para que el primer valor aparezca enseguida.
     const int loudnessN = 1 << juce::jlimit (0, 5, choice (ParamIDs::loudnessUpdateBlocks));
-    const bool warmMReady = loudnessState != nullptr
-        && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 0.4));
-    const bool warmSReady = loudnessState != nullptr
-        && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 3.0));
+    const size_t loudWarmM = size_t (std::ceil (blockSr * 0.4)); // tier A: mismos valores, una vez por bloque
+    const size_t loudWarmS = size_t (std::ceil (blockSr * 3.0));
+    const bool warmMReady = loudnessState != nullptr && loudnessSamples >= loudWarmM;
+    const bool warmSReady = loudnessState != nullptr && loudnessSamples >= loudWarmS;
     const bool warmCrossed = (warmMReady && !loudnessWarmMSeen)
                            || (warmSReady && !loudnessWarmSSeen);
     loudnessWarmMSeen = loudnessWarmMSeen || warmMReady;
     loudnessWarmSSeen = loudnessWarmSSeen || warmSReady;
     const bool loudnessDoQuery = warmCrossed
-        || (loudnessQueryCounter % uint32_t (loudnessN)) == 0u;
+        || (loudnessQueryCounter & uint32_t (loudnessN - 1)) == 0u; // tier A: loudnessN es potencia de 2
     ++loudnessQueryCounter;
 
     if (loudnessState == nullptr)
@@ -1452,7 +1457,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     {
         double lufs = -120;
         if (loudnessState
-            && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 0.4))
+            && loudnessSamples >= loudWarmM
             && ebur128_loudness_momentary (loudnessState, &lufs) == EBUR128_SUCCESS
             && std::isfinite (lufs))
             meterLufs.store (float (lufs));
@@ -1461,7 +1466,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
         double shortLufs = -120;
         if (loudnessState
-            && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 3.0))
+            && loudnessSamples >= loudWarmS
             && ebur128_loudness_shortterm (loudnessState, &shortLufs) == EBUR128_SUCCESS
             && std::isfinite (shortLufs))
             meterLufsShort.store (float (shortLufs));
@@ -1472,7 +1477,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         // menu so reference and mix are compared on the same loudness scale.
         double integratedLufs = -120;
         if (loudnessState
-            && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 0.4))
+            && loudnessSamples >= loudWarmM
             && ebur128_loudness_global (loudnessState, &integratedLufs) == EBUR128_SUCCESS
             && std::isfinite (integratedLufs))
             meterLufsIntegrated.store (float (integratedLufs));
@@ -1486,7 +1491,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
         double lra = -120.0;
         if (loudnessState
-            && loudnessSamples >= size_t (std::ceil (sampleRate.load() * 3.0))
+            && loudnessSamples >= loudWarmS
             && ebur128_loudness_range (loudnessState, &lra) == EBUR128_SUCCESS
             && std::isfinite (lra))
             meterLra.store (float (lra), std::memory_order_relaxed);
@@ -1584,7 +1589,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     bool monLinPhase = false; // v0.84: fase lineal FIR en la salida de escucha (post-loop)
     if (monHpOn || monLpOn || monBpOn)
     {
-        const double monSr = juce::jmax (1.0, sampleRate.load());
+        const double monSr = juce::jmax (1.0, blockSr);
         const int slopeIdx = juce::jlimit (0, 7, int (param (ParamIDs::monitorSlope) + 0.5f)); // v0.84: 12..96 dB/oct (via cache v0.84 opt)
         monLinPhase = int (param (ParamIDs::monitorPhase) + 0.5f) >= 1; // v0.84
         monHpSec = slopeIdx + 1;
@@ -1737,7 +1742,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const bool latchMode = playbackMode == RefPlaybackMode::Latch;
     const double syncOffset = refSyncOffsetSec.load();
     const double srRef = ref ? ref->sampleRate : 44100.0;
-    const double pluginSr = sampleRate.load();
+    const double pluginSr = blockSr;
     // v0.23 fix: si hay re-muestreo, la tabla sinc debe estar construida.
     // Normalmente se arma en prepareToPlay/carga (hilo de mensaje); aqui
     // solo queda la red de seguridad si cambio un SR por otro camino.
@@ -1899,6 +1904,9 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         refCh0 = ref->audio.getReadPointer (0);
         refCh1 = ref->audio.getNumChannels() > 1 ? ref->audio.getReadPointer (1) : refCh0;
     }
+    const int regionSpan0 = regionLast - regionFirst;
+    const int trimWrapped = (sampleTrim != 0 && regionSpan0 > 0)
+        ? ((sampleTrim % regionSpan0) + regionSpan0) % regionSpan0 : 0; // tier A: una division por bloque (antes una por muestra)
     const int bandMode = bandAuditionModeValue.load();
     if (bandMode != 0 && bandAuditionDirty.exchange (false))
         rebuildBandAuditionFilters (pluginSr);
@@ -1950,7 +1958,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             }
 
             int pos = int (refPosition);
-            if (pos < regionFirst || pos >= regionLast)
+            if (refPlayingNow && (pos < regionFirst || pos >= regionLast)) // tier A: sin play, fetchPos no se usa (rl/rr quedan 0)
             {
                 if (loopEnabled || useHostPosition)
                 {
@@ -1968,11 +1976,12 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             // A+B sample trim (Metric AB PDC): read the reference slightly
             // earlier or later without moving its playhead.
             int fetchPos = pos;
-            const int regionSpan = regionLast - regionFirst;
-            if (sampleTrim != 0 && regionSpan > 0)
+            if (trimWrapped != 0)
             {
-                const int relative = (pos - regionFirst + sampleTrim) % regionSpan;
-                fetchPos = regionFirst + (relative < 0 ? relative + regionSpan : relative);
+                int relative = pos - regionFirst + trimWrapped;
+                if (relative >= regionSpan0)
+                    relative -= regionSpan0;
+                fetchPos = regionFirst + relative;
             }
 
             // v0.23: mismo SR = lectura literal de la muestra. v0.84 opt:
@@ -1981,7 +1990,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             // de salida (una sola vez para L y R).
             float frac = 0.0f;
             const float* resW = nullptr;
-            if (refSrcResample)
+            if (refPlayingNow && refSrcResample)
             {
                 frac = float (refPosition - std::floor (refPosition));
                 if (frac < 0.0f || frac >= 1.0f)
@@ -1995,60 +2004,111 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 }
             }
 
-            auto sample = [&] (int ch)
+            if (! muted && refPlayingNow)
             {
-                const float* chData = ch == 0 ? refCh0 : refCh1;
+                float sL = 0.0f, sR = 0.0f;
                 if (resW == nullptr)
-                    return chData[fetchPos];
-                // Sinc enventanado (Kaiser49 taps,1024 fases): kernel
-                // validado en +-0.004 dB hasta20k, espurios < -67 dB.
-                // v0.84 opt: fetchPos esta dentro de la region, asi que con
-                // span > 2*half cada tap cruza el borde como mucho una vez:
-                // un ajuste condicional da el MISMO indice que el modulo por
-                // tap (muestras identicas, sin division). Con span chico
-                // queda el camino modulo original. Orden de suma intacto.
-                const int span = regionLast - regionFirst;
-                const int half = kResTaps / 2;
-                double acc = 0.0;
-                if (span > 2 * half)
                 {
-                    for (int j = 0; j < kResTaps; ++j)
-                    {
-                        int m = fetchPos + (j - half);
-                        if (m < regionFirst)
-                            m += span;
-                        else if (m >= regionLast)
-                            m -= span;
-                        acc += double (resW[j]) * double (chData[m]);
-                    }
+                    sL = refCh0[fetchPos];
+                    sR = refCh1[fetchPos];
                 }
-                else if (span > 0)
+                else if (refCh1 == refCh0)
                 {
-                    for (int j = 0; j < kResTaps; ++j)
+                    // Tier A: referencia mono — una sola convolucion, mismos taps y orden de suma.
+                    const int half = kResTaps / 2;
+                    double acc = 0.0;
+                    if (regionSpan0 > 2 * half && fetchPos - half >= regionFirst && fetchPos + half < regionLast)
                     {
-                        int m = fetchPos + (j - half);
-                        int rel = (m - regionFirst) % span;
-                        if (rel < 0) rel += span;
-                        m = regionFirst + rel;
-                        acc += double (resW[j]) * double (chData[m]);
+                        const float* p = refCh0 + fetchPos - half;
+                        for (int j = 0; j < kResTaps; ++j)
+                            acc += double (resW[j]) * double (p[j]);
                     }
+                    else if (regionSpan0 > 2 * half)
+                    {
+                        for (int j = 0; j < kResTaps; ++j)
+                        {
+                            int m = fetchPos + (j - half);
+                            if (m < regionFirst) m += regionSpan0;
+                            else if (m >= regionLast) m -= regionSpan0;
+                            acc += double (resW[j]) * double (refCh0[m]);
+                        }
+                    }
+                    else if (regionSpan0 > 0)
+                    {
+                        for (int j = 0; j < kResTaps; ++j)
+                        {
+                            int m = fetchPos + (j - half);
+                            int rel = (m - regionFirst) % regionSpan0;
+                            if (rel < 0) rel += regionSpan0;
+                            acc += double (resW[j]) * double (refCh0[regionFirst + rel]);
+                        }
+                    }
+                    else
+                    {
+                        const int hi = juce::jmax (regionFirst, regionLast - 1);
+                        for (int j = 0; j < kResTaps; ++j)
+                            acc += double (resW[j]) * double (refCh0[juce::jlimit (regionFirst, hi, fetchPos + (j - half))]);
+                    }
+                    sL = sR = float (acc);
                 }
                 else
                 {
-                    const int hi = juce::jmax (regionFirst, regionLast - 1);
-                    for (int j = 0; j < kResTaps; ++j)
+                    // Tier A: un solo loop de taps con dos acumuladores; cada canal
+                    // suma en el mismo orden de taps que antes.
+                    const int half = kResTaps / 2;
+                    double accL = 0.0, accR = 0.0;
+                    if (regionSpan0 > 2 * half && fetchPos - half >= regionFirst && fetchPos + half < regionLast)
                     {
-                        const int m = juce::jlimit (regionFirst, hi, fetchPos + (j - half));
-                        acc += double (resW[j]) * double (chData[m]);
+                        const float* pL = refCh0 + fetchPos - half;
+                        const float* pR = refCh1 + fetchPos - half;
+                        for (int j = 0; j < kResTaps; ++j)
+                        {
+                            const double w = double (resW[j]);
+                            accL += w * double (pL[j]);
+                            accR += w * double (pR[j]);
+                        }
                     }
+                    else if (regionSpan0 > 2 * half)
+                    {
+                        for (int j = 0; j < kResTaps; ++j)
+                        {
+                            int m = fetchPos + (j - half);
+                            if (m < regionFirst) m += regionSpan0;
+                            else if (m >= regionLast) m -= regionSpan0;
+                            const double w = double (resW[j]);
+                            accL += w * double (refCh0[m]);
+                            accR += w * double (refCh1[m]);
+                        }
+                    }
+                    else if (regionSpan0 > 0)
+                    {
+                        for (int j = 0; j < kResTaps; ++j)
+                        {
+                            int m = fetchPos + (j - half);
+                            int rel = (m - regionFirst) % regionSpan0;
+                            if (rel < 0) rel += regionSpan0;
+                            const int idx = regionFirst + rel;
+                            const double w = double (resW[j]);
+                            accL += w * double (refCh0[idx]);
+                            accR += w * double (refCh1[idx]);
+                        }
+                    }
+                    else
+                    {
+                        const int hi = juce::jmax (regionFirst, regionLast - 1);
+                        for (int j = 0; j < kResTaps; ++j)
+                        {
+                            const int idx = juce::jlimit (regionFirst, hi, fetchPos + (j - half));
+                            const double w = double (resW[j]);
+                            accL += w * double (refCh0[idx]);
+                            accR += w * double (refCh1[idx]);
+                        }
+                    }
+                    sL = float (accL);
+                    sR = float (accR);
                 }
-                return float (acc);
-            };
-
-            if (! muted && refPlayingNow)
-            {
-                rl = sample (0) * refTrim;
-                rr = sample (1) * refTrim;
+                rl = sL * refTrim;
+                rr = sR * refTrim;
                 // v0.21 Match %: mismas formulas de ancho/crest que el
                 // lado de la mezcla (mid/side sobre rl, rr).
                 refPk = std::max (refPk, double (std::max (std::abs (rl), std::abs (rr))));
@@ -2268,7 +2328,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     }
 
     // Metering results (accumulated in the mix loop above) and peak publishing.
-    float decay = std::exp (-float (numSamples) / (float (sampleRate.load()) * 0.3f));
+    float decay = std::exp (-float (numSamples) / (float (blockSr) * 0.3f));
     peakEnvelope = std::max (pk, peakEnvelope * decay);
     truePeakEnvelope = std::max (float (blockTrue), truePeakEnvelope * decay);
     meterPeak.store (peakEnvelope);
@@ -2357,15 +2417,16 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                                      size_t (refScratchFrames)) == EBUR128_SUCCESS)
     {
         refLoudnessSamples += size_t (refScratchFrames);
+        const size_t refLoudGate = size_t (std::ceil (pluginSr * 0.4)); // tier A: mismo valor, una vez por bloque
         double refIntegrated = -120.0;
-        if (refLoudnessSamples >= size_t (std::ceil (pluginSr * 0.4))
+        if (refLoudnessSamples >= refLoudGate
             && ebur128_loudness_global (refLoudnessState, &refIntegrated) == EBUR128_SUCCESS
             && std::isfinite (refIntegrated))
             refLufsIntegratedLive.store (float (refIntegrated), std::memory_order_relaxed);
         // v0.84: TP verdadero EN VIVO de la referencia (maximo acumulado del
         // stream B, oversampling 4x de libebur128): alimenta el modo
         // "Ref. B (en vivo)" del Meter (target + techo adoptados de B).
-        if (refLoudnessSamples >= size_t (std::ceil (pluginSr * 0.4)))
+        if (refLoudnessSamples >= refLoudGate)
         {
             float tpDbLive = -120.0f;
             for (int c = 0; c < refLoudnessChannels; ++c)
@@ -2423,7 +2484,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // 5 s listen window). One-pole on the mean square keeps it cheap.
     {
         const double blockMean = numSamples ? sq / numSamples : 0.0;
-        const double srNow = juce::jmax (8000.0, sampleRate.load());
+        const double srNow = juce::jmax (8000.0, blockSr);
         const float alpha = float (1.0 - std::exp (-double (numSamples) / (srNow * 5.0)));
         mixMeanSquare += alpha * (float (blockMean) - mixMeanSquare);
         mixRmsDb.store (juce::Decibels::gainToDecibels (std::sqrt (juce::jmax (0.0f, mixMeanSquare)), -120.0f));
@@ -2451,7 +2512,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     }
 
     // Separate audio-thread peak holds; 1 second hold, followed by 18 dB/s release
-    const double elapsed = double (numSamples) / sampleRate.load();
+    const double elapsed = double (numSamples) / blockSr;
 
     auto advanceHold = [elapsed] (float current, float value, double& remaining)
     {
@@ -2476,13 +2537,17 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         {
             const juce::SpinLock::ScopedLockType lock (latencyLock);
             int w = juce::jlimit (0, latencyWindow - 1, latencyWritePos.load());
-            for (int k = 0; k < count; ++k)
+            const int w0 = w;
+            int done = 0;
+            while (done < count)
             {
-                latencyMix[size_t (w)] = latencyBlockMix[size_t (k)];
-                latencyRef[size_t (w)] = latencyBlockRef[size_t (k)];
-                w = (w + 1) % latencyWindow;
+                const int seg = juce::jmin (count - done, latencyWindow - w);
+                std::copy (latencyBlockMix.begin() + done, latencyBlockMix.begin() + done + seg, latencyMix.begin() + w);
+                std::copy (latencyBlockRef.begin() + done, latencyBlockRef.begin() + done + seg, latencyRef.begin () + w);
+                done += seg;
+                w = 0;
             }
-            latencyWritePos.store (w);
+            latencyWritePos.store ((w0 + count) & (latencyWindow - 1)); // tier A: latencyWindow = 4096, potencia de 2
         }
 
         refPlayheadSec.store (refPosition / srRef);

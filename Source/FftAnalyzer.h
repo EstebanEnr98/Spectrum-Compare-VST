@@ -57,6 +57,9 @@ private:
     std::vector<float> smoothed, peak, averaged;
     std::vector<float> binsDb, barsDb, barsPeakDb, barCenters;
     std::vector<int>   barStart, barEnd;
+    std::vector<int>   barBinIdx, barWeightOff; // tier A: integracion precalculada en rebuild()
+    std::vector<double> barWeights;
+    std::vector<double> binPow, binPeakPow;     // tier A: potencias por bin, una vez por frame
 
     int writePos = 0, sinceHop = 0;
     float coefAttack = 0.0f, coefRelease = 0.0f, coefAverage = 0.0f;

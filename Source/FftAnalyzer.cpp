@@ -154,6 +154,37 @@ void FftAnalyzer::rebuild()
 
     barsDb.assign (barStart.size(), -200.0f);
     barsPeakDb.assign (barStart.size(), -200.0f);
+
+    // Tier A: pesos de integracion por barra precalculados con las mismas
+    // expresiones que evaluaba runFrame por frame (lo/hi/k0/k1/w, mismo orden).
+    barBinIdx.clear();
+    barWeights.clear();
+    barWeightOff.assign (barCenters.size() + 1, 0);
+    binPow.assign ((size_t) nBins, 0.0);
+    binPeakPow.assign ((size_t) nBins, 0.0);
+    {
+        const double dfR = sr / (double) fftSize;
+        for (size_t b = 0; b < barCenters.size(); ++b)
+        {
+            const double fc = (double) barCenters[b];
+            const double lo = fc / barEdge;
+            const double hi = fc * barEdge;
+            const int k0 = juce::jmax (0, (int) std::floor (lo / dfR - 0.5));
+            const int k1 = juce::jmin (nBins - 1, (int) std::ceil (hi / dfR + 0.5));
+            for (int k = k0; k <= k1; ++k)
+            {
+                const double binLo = ((double) k - 0.5) * dfR;
+                const double binHi = ((double) k + 0.5) * dfR;
+                const double overlap = juce::jmax (0.0, juce::jmin (hi, binHi)
+                                                      - juce::jmax (lo, binLo));
+                const double w = overlap / dfR;
+                if (w <= 0.0) continue;
+                barBinIdx.push_back (k);
+                barWeights.push_back (w);
+            }
+            barWeightOff[b + 1] = (int) barBinIdx.size();
+        }
+    }
 }
 
 void FftAnalyzer::process (const float* left, const float* right, int numSamples)
@@ -184,19 +215,19 @@ void FftAnalyzer::process (const float* left, const float* right, int numSamples
 
 void FftAnalyzer::runFrame()
 {
-    // v0.84: dos segmentos lineales en vez de modulo por elemento (mismos valores).
+    // Tier A: hist directo al scratch de la FFT (antes: hist -> frame -> scratch,
+    // mismos valores en scratch[0..fftSize) antes del transform).
     {
         const int first = juce::jmin (fftSize, fftSize - writePos);
-        std::copy (hist.begin() + writePos, hist.begin() + writePos + first, frame.begin());
+        std::copy (hist.begin() + writePos, hist.begin() + writePos + first, scratch.begin());
         if (first < fftSize)
-            std::copy (hist.begin(), hist.begin() + (fftSize - first), frame.begin() + first);
+            std::copy (hist.begin(), hist.begin() + (fftSize - first), scratch.begin() + first);
     }
 
-    window->multiplyWithWindowingTable (frame.data(), (size_t) fftSize);
+    window->multiplyWithWindowingTable (scratch.data(), (size_t) fftSize);
 
     // v0.84 opt: la mitad baja la sobrescribe la copia; solo se cera la
     // mitad imaginaria (mismo buffer de entrada para la FFT).
-    std::copy (frame.begin(), frame.end(), scratch.begin());
     std::fill (scratch.begin() + fftSize, scratch.end(), 0.0f);
 
     fft->performFrequencyOnlyForwardTransform (scratch.data());
@@ -237,11 +268,12 @@ void FftAnalyzer::runFrame()
             out = std::max (out, peak[(size_t) k]);
         }
         binsDb[(size_t) k] = out;
+        binPow[(size_t) k] = std::pow (10.0, binsDb[(size_t) k] / 10.0); // tier A: una vez por bin (antes una por barra que lo incluia)
+        if (cfg.storePeak)
+            binPeakPow[(size_t) k] = std::pow (10.0, peak[(size_t) k] / 10.0);
     }
 
-    const float  barCorrection = barCorrectionDb; // v0.84 opt: precalculado en rebuild()
-    const double edge = barEdge;
-    const double df   = sr / (double) fftSize;
+    const float barCorrection = barCorrectionDb; // v0.84 opt: precalculado en rebuild()
 
     for (size_t b = 0; b < barsDb.size(); ++b)
     {
@@ -249,27 +281,17 @@ void FftAnalyzer::runFrame()
         // edges outwards. The old floor/ceil window added up to two extra bins
         // at low frequencies, which flattened white noise to ~2.1 dB/oct; the
         // recovered Metering filter bank rises ~3 dB/oct.
-        const double fc = (double) barCenters[b];
-        const double lo = fc / edge;
-        const double hi = fc * edge;
-
-        const int k0 = juce::jmax (0,      (int) std::floor (lo / df - 0.5));
-        const int k1 = juce::jmin (nBins - 1, (int) std::ceil (hi / df + 0.5));
-
+        // Tier A: mismos bins, pesos y orden de suma que el calculo por frame
+        // anterior, ahora precalculados en rebuild() (ver F1) + binPow.
         double power = 0.0;
         double peakPower = 0.0;
-        for (int k = k0; k <= k1; ++k)
+        for (int idx = barWeightOff[b]; idx < barWeightOff[b + 1]; ++idx)
         {
-            const double binLo = ((double) k - 0.5) * df;
-            const double binHi = ((double) k + 0.5) * df;
-            const double overlap = juce::jmax (0.0, juce::jmin (hi, binHi)
-                                                  - juce::jmax (lo, binLo));
-            const double w = overlap / df;
-            if (w <= 0.0) continue;
-
-            power += w * std::pow (10.0, binsDb[(size_t) k] / 10.0);
+            const int k = barBinIdx[(size_t) idx];
+            const double w = barWeights[(size_t) idx];
+            power += w * binPow[(size_t) k];
             if (cfg.storePeak)
-                peakPower += w * std::pow (10.0, peak[(size_t) k] / 10.0);
+                peakPower += w * binPeakPow[(size_t) k];
         }
         barsDb[b] = (float) (10.0 * std::log10 (power + 1e-12)) - barCorrection;
         barsPeakDb[b] = cfg.storePeak
