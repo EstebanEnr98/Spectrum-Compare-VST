@@ -146,6 +146,38 @@ namespace
         return element.isNotEmpty() ? element : juce::String ("Otro");
     }
 
+    // v0.84: elementos duplicados eliminados de la lista (sinónimos en dos
+    // idiomas o abreviaturas). Los IDs y nombres guardados en sesiones,
+    // presets y burbujas viejas se traducen al término que quedó:
+    // Bajo->Bass (3->16), Caja->Snare (4->11), Voz->Vocals (5->22),
+    // Hat->Hi-hat (10->7), Lead Synth->Lead (17->6). Nuevo: Background Vx (23).
+    int migratedElementId (int id)
+    {
+        switch (id)
+        {
+            case 3: return 16;
+            case 4: return 11;
+            case 5: return 22;
+            case 10: return 7;
+            case 17: return 6;
+            default: return id;
+        }
+    }
+
+    juce::String canonicalElementName (const juce::String& raw)
+    {
+        const juce::String lower = raw.trim().toLowerCase();
+        if (lower == "bajo") return "Bass";
+        if (lower == "caja") return "Snare";
+        if (lower == "voz") return "Vocals";
+        if (lower == "hat") return "Hi-hat";
+        if (lower == "lead synth") return "Lead";
+        if (lower == "background vocals" || lower == "backing vocals"
+            || lower == "bkg vocals" || lower == "background vx")
+            return "Background Vx";
+        return raw.trim();
+    }
+
     constexpr double kGraphZoomMinHz = 20.0;
     constexpr double kGraphZoomMaxHz = 20000.0;
 }
@@ -762,11 +794,27 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     genre.setSelectedId (1);
 
     element.addItem ("Todos", kAllInstrumentsId);
-    element.addItemList ({"Sub", "Kick", "Bajo", "Caja", "Voz", "Lead", "Hi-hat", "Otro",
-                          "Clap", "Hat", "Snare", "FX", "Cymbal",
-                          "Percussion - High", "Percussion - Low", "Bass",
-                          "Lead Synth", "Pad", "Piano / Keys",
-                          "Guitar - Lead", "Guitar - Rhythm", "Vocals"}, 1);
+    // v0.84: IDs explícitos estables (sesiones y presets guardan el ID).
+    // Sin duplicados: Bajo/Bass, Caja/Snare, Voz/Vocals, Hat/Hi-hat y
+    // Lead Synth/Lead quedaron en un solo término; nuevo: Background Vx.
+    element.addItem ("Sub", 1);
+    element.addItem ("Kick", 2);
+    element.addItem ("Bass", 16);
+    element.addItem ("Snare", 11);
+    element.addItem ("Vocals", 22);
+    element.addItem ("Background Vx", 23);
+    element.addItem ("Lead", 6);
+    element.addItem ("Hi-hat", 7);
+    element.addItem ("Otro", 8);
+    element.addItem ("Clap", 9);
+    element.addItem ("FX", 12);
+    element.addItem ("Cymbal", 13);
+    element.addItem ("Percussion - High", 14);
+    element.addItem ("Percussion - Low", 15);
+    element.addItem ("Pad", 18);
+    element.addItem ("Piano / Keys", 19);
+    element.addItem ("Guitar - Lead", 20);
+    element.addItem ("Guitar - Rhythm", 21);
     element.setSelectedId (kAllInstrumentsId);
     // Sectioned instrument menu (same item IDs as the combo list). The stock
     // combo list still backs selection, saved sessions and tests; only the
@@ -784,9 +832,9 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         };
 
         addGroup (scUtf8 ("Vista"), { kAllInstrumentsId });
-        addGroup (scUtf8 ("Batería y percusión"), { 2, 4, 7, 9, 10, 11, 13, 14, 15 });
-        addGroup (scUtf8 ("Graves y bajos"), { 1, 3, 16 });
-        addGroup (scUtf8 ("Voces y sintetizadores"), { 5, 6, 17, 18, 22 });
+        addGroup (scUtf8 ("Batería y percusión"), { 2, 11, 7, 9, 13, 14, 15 });
+        addGroup (scUtf8 ("Graves y bajos"), { 1, 16 });
+        addGroup (scUtf8 ("Voces y sintetizadores"), { 22, 23, 6, 18 });
         addGroup (scUtf8 ("Armónicos y otros"), { 19, 20, 21, 12, 8 });
     };
 
@@ -1404,6 +1452,14 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
 
     if (int (processor.getUiSetting ("channel", 1)) == 5)
         processor.setUiSetting ("channel", 6); // v0.84 fix: migracion Side matriz -> Side mono
+
+    // v0.84: migración de elementos duplicados eliminados de la lista.
+    {
+        const int elId = int (processor.getUiSetting ("element", kAllInstrumentsId));
+        const int migrated = migratedElementId (elId);
+        if (migrated != elId)
+            processor.setUiSetting ("element", migrated);
+    }
 
     const std::pair<juce::ComboBox*, const char*> saved[] =
     {
@@ -9493,10 +9549,10 @@ bool SpectrumEditor::bubbleMatchesFilter (const Bubble& b) const
     if (bubbleViewElement.isEmpty())
         return true;
 
-    if (b.element.isNotEmpty() && b.element.equalsIgnoreCase (bubbleViewElement))
+    if (b.element.isNotEmpty() && canonicalElementName (b.element).equalsIgnoreCase (bubbleViewElement))
         return true;
 
-    return bubbleElementName (b.name).equalsIgnoreCase (bubbleViewElement);
+    return canonicalElementName (bubbleElementName (b.name)).equalsIgnoreCase (bubbleViewElement);
 }
 
 bool SpectrumEditor::bubbleVisibleInZoom (const Bubble& b) const
@@ -9509,7 +9565,7 @@ bool SpectrumEditor::bubbleVisibleInZoom (const Bubble& b) const
 bool SpectrumEditor::markMatchesFilter (const PresetMark& m) const
 {
     return bubbleViewElement.isEmpty()
-        || markElementName (m).equalsIgnoreCase (bubbleViewElement);
+        || canonicalElementName (markElementName (m)).equalsIgnoreCase (bubbleViewElement);
 }
 
 juce::StringArray SpectrumEditor::buildBubbleFilterMenu (juce::PopupMenu& submenu) const
@@ -9519,7 +9575,7 @@ juce::StringArray SpectrumEditor::buildBubbleFilterMenu (juce::PopupMenu& submen
 
     auto addElement = [&] (juce::String name)
     {
-        name = name.trim();
+        name = canonicalElementName (name);
         if (name.isEmpty())
             return;
 
@@ -9577,7 +9633,7 @@ juce::StringArray SpectrumEditor::buildBubbleFilterMenu (juce::PopupMenu& submen
 
 void SpectrumEditor::setBubbleViewElement (const juce::String& name)
 {
-    bubbleViewElement = name.trim();
+    bubbleViewElement = canonicalElementName (name);
     if (bubbleViewElement.isEmpty())
     {
         // Keep the instrument selector on "Todos" when the graph shows the
@@ -13037,7 +13093,7 @@ namespace
             : stock (instruments)
         {
             help.setText (scUtf8 ("Cada fila crea una burbuja: dBFS y rango de frecuencias (Hz o kHz). "
-                                  "Ejemplos: kick -10 50-54 Hz | bajo -13 100 Hz | voz 300-1 kHz -9"),
+                                  "Ejemplos: kick -10 50-54 Hz | bass -13 100 Hz | vocals 300-1 kHz -9"),
                           juce::dontSendNotification);
             help.setFont (juce::Font (juce::FontOptions (11.0f)));
             help.setColour (juce::Label::textColourId, juce::Colour (0xff8fa6b6));
@@ -13045,8 +13101,8 @@ namespace
             addAndMakeVisible (help);
 
             addRow ("Kick");
-            addRow ("Bajo");
-            addRow ("Voz");
+            addRow ("Bass");
+            addRow ("Vocals");
 
             status.setFont (juce::Font (juce::FontOptions (10.0f)));
             status.setColour (juce::Label::textColourId, juce::Colour (0xffeaa63a));
@@ -13078,8 +13134,8 @@ namespace
             {
                 rows.clear();
                 addRow ("Kick");
-                addRow ("Bajo");
-                addRow ("Voz");
+                addRow ("Bass");
+                addRow ("Vocals");
             };
             createBtn.onClick = [this] { tryCreate(); };
             cancelBtn.onClick = [this] { closeWith (0); };
@@ -13697,7 +13753,7 @@ void SpectrumEditor::loadUserPreset (int index)
     loadStrokes();
 
     genre.setSelectedId (int (v.getProperty ("genre", 1)), juce::sendNotificationSync);
-    element.setSelectedId (int (v.getProperty ("element", 1)), juce::sendNotificationSync);
+    element.setSelectedId (migratedElementId (int (v.getProperty ("element", 1))), juce::sendNotificationSync);
     anchor.setSelectedId (int (v.getProperty ("anchor", 3)), juce::sendNotificationSync);
     displayGain.setValue (double (v.getProperty ("bubbleGain", 0)), juce::sendNotificationSync);
     // Older personal presets do not carry this key; in that case keep the
