@@ -2189,11 +2189,11 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             auto k = size_t (idx);
             fifoMode[k] = static_cast<unsigned char> (mode);
             fifoData[k]       = choose (lv, rv);
-            fifoDataRight[k]  = mode == 3 ? rv : fifoData[k];
+            if (mode == 3) fifoDataRight[k] = rv; // Tier A: modo != 3 no duplica; popFFT rellena desde fifoData
             fifoRawLeft[k]    = lv;
             fifoRawRight[k]   = rv;
             fifoRef[k]        = choose (rl, rr);
-            fifoRefRight[k]   = mode == 3 ? rr : fifoRef[k];
+            if (mode == 3) fifoRefRight[k] = rr; // Tier A: idem (popFFT rellena desde fifoRef)
             fifoRawRefLeft[k]  = rl;
             fifoRawRefRight[k] = rr;
         }
@@ -2653,9 +2653,11 @@ bool SpectrumProcessor::popFFT (std::array<float, hop>& dst,
         consistent = consistent && fifoMode[idx] == current;
 
         dst[size_t (i)] = fifoData[idx];
-        if (second)     (*second)[size_t (i)] = fifoDataRight[idx];
+        // Tier A: en modo != 3 el canal derecho no se escribio en la FIFO
+        // (era copia de fifoData/fifoRef); se rellena aca con el mismo valor.
+        if (second)     (*second)[size_t (i)] = fifoMode[idx] == 3 ? fifoDataRight[idx] : fifoData[idx];
         if (refLeft)    (*refLeft)[size_t (i)] = fifoRef[idx];
-        if (refRight)   (*refRight)[size_t (i)] = fifoRefRight[idx];
+        if (refRight)   (*refRight)[size_t (i)] = fifoMode[idx] == 3 ? fifoRefRight[idx] : fifoRef[idx];
         if (rawLeft)    (*rawLeft)[size_t (i)] = fifoRawLeft[idx];
         if (rawRight)    (*rawRight)[size_t (i)] = fifoRawRight[idx];
         if (rawRefLeft)  (*rawRefLeft)[size_t (i)] = fifoRawRefLeft[idx];
@@ -4862,16 +4864,10 @@ void SpectrumProcessor::pushSpectrogramInput (const float* l, const float* r, in
     if (k < n)
         specOverflow.fetch_add ((unsigned) (n - k), std::memory_order_relaxed);
 
-    for (int i = 0; i < n1; ++i)
-    {
-        specFifoL[(size_t) (s1 + i)] = l[i];
-        specFifoR[(size_t) (s1 + i)] = r[i];
-    }
-    for (int i = 0; i < n2; ++i)
-    {
-        specFifoL[(size_t) (s2 + i)] = l[n1 + i];
-        specFifoR[(size_t) (s2 + i)] = r[n1 + i];
-    }
+    std::copy (l, l + n1, specFifoL.begin() + s1); // Tier A: mismas copias por segmentos
+    std::copy (r, r + n1, specFifoR.begin() + s1);
+    std::copy (l + n1, l + n1 + n2, specFifoL.begin() + s2);
+    std::copy (r + n1, r + n1 + n2, specFifoR.begin() + s2);
     specFifo.finishedWrite (k);
 }
 
@@ -4883,16 +4879,10 @@ void SpectrumProcessor::pushPhaseInput (const float* l, const float* r, int n)
     int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
     phaseFifo.prepareToWrite (n, s1, n1, s2, n2);
     const int k = n1 + n2;
-    for (int i = 0; i < n1; ++i)
-    {
-        phaseFifoL[(size_t) (s1 + i)] = l[i];
-        phaseFifoR[(size_t) (s1 + i)] = r[i];
-    }
-    for (int i = 0; i < n2; ++i)
-    {
-        phaseFifoL[(size_t) (s2 + i)] = l[n1 + i];
-        phaseFifoR[(size_t) (s2 + i)] = r[n1 + i];
-    }
+    std::copy (l, l + n1, phaseFifoL.begin() + s1); // Tier A: mismas copias por segmentos
+    std::copy (r, r + n1, phaseFifoR.begin() + s1);
+    std::copy (l + n1, l + n1 + n2, phaseFifoL.begin() + s2);
+    std::copy (r + n1, r + n1 + n2, phaseFifoR.begin() + s2);
     phaseFifo.finishedWrite (k);
 }
 
@@ -4904,16 +4894,10 @@ int SpectrumProcessor::popPhaseSamples (float* outL, float* outR, int maxN)
 
     int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
     phaseFifo.prepareToRead (n, s1, n1, s2, n2);
-    for (int i = 0; i < n1; ++i)
-    {
-        outL[i] = phaseFifoL[(size_t) (s1 + i)];
-        outR[i] = phaseFifoR[(size_t) (s1 + i)];
-    }
-    for (int i = 0; i < n2; ++i)
-    {
-        outL[n1 + i] = phaseFifoL[(size_t) (s2 + i)];
-        outR[n1 + i] = phaseFifoR[(size_t) (s2 + i)];
-    }
+    std::copy (phaseFifoL.begin() + s1, phaseFifoL.begin() + s1 + n1, outL); // Tier A: mismas copias por segmentos
+    std::copy (phaseFifoR.begin() + s1, phaseFifoR.begin() + s1 + n1, outR);
+    std::copy (phaseFifoL.begin() + s2, phaseFifoL.begin() + s2 + n2, outL + n1);
+    std::copy (phaseFifoR.begin() + s2, phaseFifoR.begin() + s2 + n2, outR + n1);
     phaseFifo.finishedRead (n1 + n2);
     return n1 + n2;
 }

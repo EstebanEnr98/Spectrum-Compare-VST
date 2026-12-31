@@ -240,10 +240,27 @@ void RtaBank::process (const float* left, const float* right, int numSamples)
     if (dirty) rebuild();
     if (bands.empty()) return;
 
-    // RMS path (own filter states): mean power of the band output per channel.
-    if (cfg.rmsMode)
+    // RMS path: mean power of the band output per channel. Tier A fusion:
+    // rqL/rqR carry copies of the bq coefficients and are reset together with
+    // them (rebuild/reset), and rmsMode only changes via setConfig, which
+    // rebuilds every state to zero. So when the rq states equal the bq
+    // states at entry AND both channels are present, the RMS filter output
+    // is exactly the peak path's y: update powL/powR inline below and
+    // re-sync rq from bq once per hop. Otherwise run the original separate
+    // loop unchanged (bit-exact fallback, e.g. after a nullptr-channel hop).
+    const bool fuseRms = cfg.rmsMode && left != nullptr && right != nullptr && [this]
     {
-        const float cp = coefP, om = 1.0f - coefP;
+        for (const auto& bd : bands)
+            for (int s = 0; s < bd.numSections; ++s)
+                if (bd.rqL[s].z1 != bd.bqL[s].z1 || bd.rqL[s].z2 != bd.bqL[s].z2
+                    || bd.rqR[s].z1 != bd.bqR[s].z1 || bd.rqR[s].z2 != bd.bqR[s].z2)
+                    return false;
+        return true;
+    }();
+    const float rmsCp = coefP, rmsOm = 1.0f - coefP;
+    if (cfg.rmsMode && ! fuseRms)
+    {
+        const float cp = rmsCp, om = rmsOm;
         for (auto& bd : bands)
         {
             for (int i = 0; i < numSamples; ++i)
@@ -316,6 +333,8 @@ void RtaBank::process (const float* left, const float* right, int numSamples)
     const __m128 invRv    = _mm_set1_ps (1.0f - coefR);
     const __m128 holdSv   = _mm_set1_ps (holdSamples);
     const __m128 decayv   = _mm_set1_ps (decayFactor);
+    const __m128 rmsCpV   = _mm_set1_ps (rmsCp); // Tier A RMS fusion (unused when !fuseRms)
+    const __m128 rmsOmV   = _mm_set1_ps (rmsOm);
 
     // Same-section groups only; anything else falls back to the scalar loop.
     auto uniformGroup = [&] (int g) noexcept
@@ -398,6 +417,10 @@ void RtaBank::process (const float* left, const float* right, int numSamples)
                                       bands[size_t (b + 1)].peakS, bands[size_t (b)].peakS);
             __m128 hold = _mm_set_ps (bands[size_t (b + 3)].holdCount, bands[size_t (b + 2)].holdCount,
                                       bands[size_t (b + 1)].holdCount, bands[size_t (b)].holdCount);
+            __m128 powL = _mm_set_ps (bands[size_t (b + 3)].powL, bands[size_t (b + 2)].powL,
+                                      bands[size_t (b + 1)].powL, bands[size_t (b)].powL);
+            __m128 powR = _mm_set_ps (bands[size_t (b + 3)].powR, bands[size_t (b + 2)].powR,
+                                      bands[size_t (b + 1)].powR, bands[size_t (b)].powR);
 
             for (int i = 0; i < numSamples; ++i)
             {
@@ -412,6 +435,13 @@ void RtaBank::process (const float* left, const float* right, int numSamples)
                     x = y;
                 }
                 envL = simdEnv (_mm_and_ps (x, fabsMask), envL);
+                if (fuseRms)
+                {
+                    // Same association as the old scalar loop: (om*y)*y, not om*(y*y).
+                    const __m128 oy = _mm_mul_ps (rmsOmV, x); // x == yl == yr (mono input)
+                    powL = _mm_add_ps (_mm_mul_ps (rmsCpV, powL), _mm_mul_ps (oy, x));
+                    powR = _mm_add_ps (_mm_mul_ps (rmsCpV, powR), _mm_mul_ps (oy, x));
+                }
                 // envR = envL (the scalar mono path does exactly this copy)
                 // trackPeak (envL):
                 const __m128 l      = envL;
@@ -438,6 +468,13 @@ void RtaBank::process (const float* left, const float* right, int numSamples)
             float t[4];
             _mm_storeu_ps (t, envL);
             for (int k = 0; k < 4; ++k) { bands[size_t (b + k)].envL = t[k]; bands[size_t (b + k)].envR = t[k]; }
+            if (fuseRms)
+            {
+                _mm_storeu_ps (t, powL);
+                for (int k = 0; k < 4; ++k) bands[size_t (b + k)].powL = t[k];
+                _mm_storeu_ps (t, powR);
+                for (int k = 0; k < 4; ++k) bands[size_t (b + k)].powR = t[k];
+            }
             _mm_storeu_ps (t, peak);
             for (int k = 0; k < 4; ++k) bands[size_t (b + k)].peakS = t[k];
             _mm_storeu_ps (t, hold);
@@ -461,6 +498,12 @@ void RtaBank::process (const float* left, const float* right, int numSamples)
                 bd.envL = (r > bd.envL) ? coefA * bd.envL + (1.0f - coefA) * r
                                         : coefR * bd.envL + (1.0f - coefR) * r;
                 bd.envR = bd.envL;
+
+                if (fuseRms)
+                {
+                    bd.powL = rmsCp * bd.powL + rmsOm * y * y;
+                    bd.powR = rmsCp * bd.powR + rmsOm * y * y;
+                }
 
                 // envL == envR, so every channel mode reduces to the shared
                 // envelope (0.5f * (e + e) is exactly e in float).
@@ -520,6 +563,8 @@ void RtaBank::process (const float* left, const float* right, int numSamples)
             __m128 envR = loadBand4 (&Band::envR);
             __m128 peak = loadBand4 (&Band::peakS);
             __m128 hold = loadBand4 (&Band::holdCount);
+            __m128 powL = loadBand4 (&Band::powL);
+            __m128 powR = loadBand4 (&Band::powR);
 
             // Channel-mode pick masks (whole-lane selects of computed values).
             const __m128 mL = _mm_set1_ps (mode == 1 ? 1.0f : 0.0f);
@@ -551,6 +596,13 @@ void RtaBank::process (const float* left, const float* right, int numSamples)
                 }
                 envL = simdEnv (_mm_and_ps (xL, fabsMask), envL);
                 envR = simdEnv (_mm_and_ps (xR, fabsMask), envR);
+
+                if (fuseRms)
+                {
+                    // Same association as the old scalar loop: (om*y)*y, not om*(y*y).
+                    powL = _mm_add_ps (_mm_mul_ps (rmsCpV, powL), _mm_mul_ps (_mm_mul_ps (rmsOmV, xL), xL));
+                    powR = _mm_add_ps (_mm_mul_ps (rmsCpV, powR), _mm_mul_ps (_mm_mul_ps (rmsOmV, xR), xR));
+                }
 
                 const __m128 avg  = _mm_mul_ps (_mm_set1_ps (0.5f), _mm_add_ps (envL, envR));
                 const __m128 lvl  = _mm_or_ps (_mm_and_ps (selL, envL),
@@ -593,6 +645,13 @@ void RtaBank::process (const float* left, const float* right, int numSamples)
             for (int k = 0; k < 4; ++k) bands[size_t (b + k)].peakS = t[k];
             _mm_storeu_ps (t, hold);
             for (int k = 0; k < 4; ++k) bands[size_t (b + k)].holdCount = t[k];
+            if (fuseRms)
+            {
+                _mm_storeu_ps (t, powL);
+                for (int k = 0; k < 4; ++k) bands[size_t (b + k)].powL = t[k];
+                _mm_storeu_ps (t, powR);
+                for (int k = 0; k < 4; ++k) bands[size_t (b + k)].powR = t[k];
+            }
         }
 #endif
         // ---- scalar tail: one band across the whole hop (unchanged maths) ---
@@ -625,13 +684,34 @@ void RtaBank::process (const float* left, const float* right, int numSamples)
                                               : 0.5f * (bd.envL + bd.envR);
 
                 trackPeak (bd, lvl);
+
+                if (fuseRms)
+                {
+                    bd.powL = rmsCp * bd.powL + rmsOm * yL * yL;
+                    bd.powR = rmsCp * bd.powR + rmsOm * yR * yR;
+                }
             }
         }
+    }
+
+    if (fuseRms)
+    {
+        // Tier A RMS fusion: keep rq synced with the (advanced) bq states so
+        // the next hop can fuse again. Sections >= numSections are unused by
+        // both paths; copy all kSections like the mono lockstep copy above.
+        for (auto& bd : bands)
+            for (int s = 0; s < kSections; ++s)
+            {
+                bd.rqL[s].z1 = bd.bqL[s].z1; bd.rqL[s].z2 = bd.bqL[s].z2;
+                bd.rqR[s].z1 = bd.bqR[s].z1; bd.rqR[s].z2 = bd.bqR[s].z2;
+            }
     }
 
     // Publish the display values once per band per call: the bar follows the
     // final envelope of this hop (identical to the old last-sample write) and
     // the held peak converts back to dB with a single log per band.
+    const float normOff = (cfg.rmsMode && cfg.normalizeBandwidth)
+        ? 10.0f * std::log10 ((float) cfg.filtersPerOct / 3.0f) : 0.0f; // Tier A: same value for every band
     for (size_t b = 0; b < bands.size(); ++b)
     {
         const Band& bd = bands[b];
@@ -644,7 +724,6 @@ void RtaBank::process (const float* left, const float* right, int numSamples)
             const float pw = (mode == 1) ? bd.powL : (mode == 2) ? bd.powR : 0.5f * (bd.powL + bd.powR);
             // Real band RMS (without the bandwidth normalization offset) and the displayed
             // curve (with it), plus the sine calibration so a sine reads its peak.
-            const float normOff = cfg.normalizeBandwidth ? 10.0f * std::log10 ((float) cfg.filtersPerOct / 3.0f) : 0.0f;
             rawRmsDb[b] = 10.0f * std::log10 (pw + 1e-12f) + bd.gainDb - normOff;
             levelsDb[b] = rawRmsDb[b] + normOff + (cfg.rmsSineCal ? 3.0103f : 0.0f);
         }
