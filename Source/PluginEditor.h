@@ -1549,7 +1549,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 public:
     static constexpr const char* kReleaseVersion = "0.84"; // v0.84
     static constexpr int kAllInstrumentsId = 100;
-    static constexpr int kGraphPanelHeight = 176; // v0.84: alto exacto del panel (18+94+34+30): sin hueco
+    static constexpr int kGraphPanelHeight = 170; // v0.84: alto exacto del panel (18+94+30+28): sin hueco
     // Reffrey reference adaptation: compensate the display slope of the
     // source analyzer (SPAN-like, 4.5 dB/oct by default) when projecting its
     // transcribed marks onto Ultimate Reference's RTA scale. This is a display

@@ -7537,7 +7537,9 @@ void SpectrumEditor::setSoloBand (int index, bool enable)
 void SpectrumEditor::resized()
 {
     auto all = getLocalBounds();
-    const int meterHeight = getHeight() - 105 - (graphMenuExpanded ? kGraphPanelHeight : 0); // v0.84: sin vista normal ni su franja de 255
+    const float bottomTrim = (graphMenuExpanded && modVisible[3]) ? 8.0f : 38.0f; // v0.84: expandido, la franja de 38 bajo el panel la aprovecha el grafico
+    const int meterHeight = getHeight() - 105 - (graphMenuExpanded ? kGraphPanelHeight : 0)
+                          + (graphMenuExpanded && modVisible[3] ? int (38.0f - bottomTrim) : 0); // el medidor acompana la nueva altura util
     signalMeter.setBounds (getWidth() - 82, 76, 72, meterHeight);
     // Flecha entre el gráfico y el medidor; si está oculto, queda pegada al borde.
     meterArrow.setCollapsed (meterCollapsed);
@@ -7573,7 +7575,7 @@ void SpectrumEditor::resized()
 
         // v0.69/v0.80: pila modular; el rect del Espectro y su sub-menu pegado
         // debajo vuelven de layoutModules (la reserva se descuenta del area).
-        auto areaFull = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (vizTabBar.isCollapsed() ? 48.0f : 76.0f).withTrimmedBottom (38); // v0.84: sin fader/estado, con pestanas colapsadas el grafico aprovecha la franja 44-76; expandido, 76 deja la fila de pestanas libre
+        auto areaFull = panelArea.toFloat().withTrimmedLeft (54).withTrimmedRight (meterCollapsed ? 16 : 96).withTrimmedTop (vizTabBar.isCollapsed() ? 48.0f : 76.0f).withTrimmedBottom (bottomTrim); // v0.84: sin fader/estado, con pestanas colapsadas el grafico aprovecha la franja 44-76; expandido, 76 deja la fila de pestanas libre y bottomTrim 8 pega el panel al borde inferior
         const float reservedGraph = reservedSubmenuHeight();
         if (! modFreeLayout && reservedGraph > 0.0f) // v0.84: en libre las sub-barras van dentro de cada rect
             areaFull = areaFull.withHeight (juce::jmax (10.0f, areaFull.getHeight() - reservedGraph));
@@ -7620,16 +7622,20 @@ void SpectrumEditor::resized()
             panel.removeFromTop (2 * 44 + 4 + 2); // secciones (44+4)*2 + 2
 
             // v0.39: las tres ganancias del panel de referencia, en el menu.
-            auto gainRow = panel.removeFromTop (34);
-            const int gW = juce::jlimit (72, 150, (panel.getWidth() - 16) / 3); // v0.84: sin derrame en paneles angostos
-            int gx = gainRow.getCentreX() - (gW * 3 + 16) / 2;
-            menuGainA.setBounds (gx, gainRow.getY() + 5, gW, 24); gx += gW + 8;
-            menuGainB.setBounds (gx, gainRow.getY() + 5, gW, 24); gx += gW + 8;
-            menuGainTrack.setBounds (gx, gainRow.getY() + 5, gW, 24);
+            // v0.84: a todo el ancho del panel (mismos margenes que las
+            // ranuras): antes quedaban centradas en ~466 px con todo el
+            // aire muerto a los lados.
+            auto gainRow = panel.removeFromTop (30);
+            const int gMargin = 25, gGap = 8;
+            const int gW = juce::jmax (48, (gainRow.getWidth() - 2 * gMargin - 2 * gGap) / 3);
+            int gx = gainRow.getX() + gMargin;
+            menuGainA.setBounds (gx, gainRow.getY() + 3, gW, 24); gx += gW + gGap;
+            menuGainB.setBounds (gx, gainRow.getY() + 3, gW, 24); gx += gW + gGap;
+            menuGainTrack.setBounds (gx, gainRow.getY() + 3, gW, 24);
             menuGainA.toFront (false); menuGainB.toFront (false); menuGainTrack.toFront (false); // v0.84: sobre las zonas de resize
 
             // v0.84: ranuras pegadas bajo las ganancias (sin hueco muerto)
-            referenceSlots.setBounds (panel.removeFromTop (30).reduced (25, 2));
+            referenceSlots.setBounds (panel.removeFromTop (28).reduced (25, 1)); // v0.84: alto exacto (componente 26, sin aire)
             referenceSlots.toFront (false); // v0.84: sobre las zonas de resize
         }
         else
