@@ -428,7 +428,7 @@ struct SpectrumProcessor::SpecDrainThread : juce::Thread
         while (! threadShouldExit())
         {
             owner.drainSpectrogram();
-            wait (8);
+            wait (owner.spectrogramUiActive() ? 8 : 50); // v0.84 opt: dormido sin espectrograma a la vista
         }
     }
 
@@ -925,8 +925,73 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const float* l = numCh > 0 ? buffer.getReadPointer (0) : nullptr;
     const float* r = numCh > 1 ? buffer.getReadPointer (1) : l;
 
-    // ---- v0.43: DR aproximado (siempre activo, solo hilo de audio) ----
-    if (l != nullptr && r != nullptr)
+    // v0.84 opt CPU: visibilidad de la UI para este bloque. Lo que no esta
+    // a la vista no se calcula (medidores por pestana, pushes a phase/
+    // espectrograma, LUFS L/R, FIFO de analisis, LUFS vivo de la referencia).
+    // El estereo de LUFS y el audio (referencia, monitor, ruteo) corren
+    // siempre igual. Flanco de subida -> reset del medidor correspondiente.
+    const int vizMaskNow = uiVizMask.load (std::memory_order_relaxed);
+    const bool vizMeterOn = (vizMaskNow & kVizMeter) != 0;
+    const bool vizPhaseOn = (vizMaskNow & kVizPhase) != 0;
+    const bool vizVuOn = (vizMaskNow & kVizVu) != 0;
+    const bool vizSpecOn = (vizMaskNow & kVizSpectrogram) != 0;
+    const bool vizAnalysisOn = (vizMaskNow & kVizSpectrum) != 0;
+    const bool vizDrOn = vizMeterOn || vizSpecOn; // DR14 tambien se muestra en la sub-barra del espectrograma
+    const bool editorVisibleOn = vizMaskNow != 0;
+    if (vizMaskNow != prevUiVizMask)
+    {
+        const int rising = vizMaskNow & ~prevUiVizMask;
+        if ((rising & kVizMeter) != 0)
+            peakMeter.reset();
+        const bool peakWasOn = (prevUiVizMask & (kVizMeter | kVizPhase | kVizVu)) != 0;
+        if ((rising & (kVizPhase | kVizVu)) != 0 && ! peakWasOn)
+            peakMeter.reset(); // Phase/VU tambien leen vizPeakL/R: sin esto arrancaria con envolvente vieja
+        const bool drWasOn = (prevUiVizMask & (kVizMeter | kVizSpectrogram)) != 0;
+        if ((rising & (kVizMeter | kVizSpectrogram)) != 0 && ! drWasOn)
+        {
+            dr.reset();
+            drPowL.clear(); drPowR.clear(); drPkL.clear(); drPkR.clear();
+            drAccL = drAccR = 0.0;
+            drPkAccL = drPkAccR = 0.0f;
+            drBlockN = 0;
+            vizDrDb.store (-100.0f, std::memory_order_relaxed);
+        }
+        if ((rising & kVizPhase) != 0)
+            phaseScope.reset();
+        if ((rising & kVizVu) != 0)
+        {
+            vuPpm.reset();
+            movingRms.reset();
+        }
+        if ((rising & kVizSpectrogram) != 0)
+            specClearPending.store (true, std::memory_order_relaxed);
+        if (editorVisibleOn && prevUiVizMask == 0)
+        {
+            // Reapertura del editor: LUFS por canal y LUFS vivo de B
+            // arrancan frescos (sin el hueco cerrado); el estereo sigue
+            // continuo siempre.
+            const unsigned long srCh =
+                (unsigned long) std::llround (juce::jmax (1.0, sampleRate.load()));
+            if (loudnessStateL != nullptr)
+            {
+                ebur128_destroy (&loudnessStateL);
+                loudnessStateL = ebur128_init (1, srCh, int (EBUR128_MODE_I | EBUR128_MODE_HISTOGRAM));
+            }
+            if (loudnessStateR != nullptr)
+            {
+                ebur128_destroy (&loudnessStateR);
+                loudnessStateR = ebur128_init (1, srCh, int (EBUR128_MODE_I | EBUR128_MODE_HISTOGRAM));
+            }
+            meterLufsL.store (-120.0f, std::memory_order_relaxed);
+            meterLufsR.store (-120.0f, std::memory_order_relaxed);
+            refLoudnessOwner = nullptr;
+            refLoudnessSamples = 0;
+        }
+        prevUiVizMask = vizMaskNow;
+    }
+
+    // ---- v0.43: DR aproximado (solo hilo de audio; con Meter o Espectrograma a la vista) ----
+    if (l != nullptr && r != nullptr && vizDrOn)
     {
         const int blockLen = juce::jmax (1, (int) (getCurrentSampleRate() * 3.0));
         for (int i = 0; i < numSamples; ++i)
@@ -960,20 +1025,32 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // try_lock: si la UI esta copiando, este bloque se salta sin bloquear audio.
     if (l != nullptr)
     {
-        // Todos los medidores corren siempre: antes solo lo hacia el de la
-        // pestana visible, y al cambiar de pestana VU/DR/phase arrancaban con
-        // estado viejo (o con huecos en el DR).
-        peakMeter.process (l, r, numSamples);
-        dr.process (l, r, numSamples);
-        const auto pm = peakMeter.getResult();
-        vizPeakL.store (pm.peakL, std::memory_order_relaxed);
-        vizPeakR.store (pm.peakR, std::memory_order_relaxed);
-        vizRmsDb.store (dr.getResult().rmsLdb, std::memory_order_relaxed);
+        // v0.84 opt CPU: cada medidor corre solo con su pestana a la vista
+        // (Peak tambien alimenta los LEDs Peak de Phase/VU). Al volver a la
+        // vista el flanco de subida resetea el estado (ver arriba), asi que
+        // no hay estado viejo ni huecos mezclados.
+        if (vizMeterOn || vizPhaseOn || vizVuOn)
+        {
+            peakMeter.process (l, r, numSamples);
+            const auto pm = peakMeter.getResult();
+            vizPeakL.store (pm.peakL, std::memory_order_relaxed);
+            vizPeakR.store (pm.peakR, std::memory_order_relaxed);
+        }
+        if (vizMeterOn)
+        {
+            dr.process (l, r, numSamples);
+            vizRmsDb.store (dr.getResult().rmsLdb, std::memory_order_relaxed);
+        }
 
-        phaseScope.process (l, r, numSamples);
-        vizCorr.store (phaseScope.getCorrelation(), std::memory_order_relaxed);
-        pushPhaseInput (l, r != nullptr ? r : l, numSamples);
+        if (vizPhaseOn)
+        {
+            phaseScope.process (l, r, numSamples);
+            vizCorr.store (phaseScope.getCorrelation(), std::memory_order_relaxed);
+            pushPhaseInput (l, r != nullptr ? r : l, numSamples);
+        }
 
+        if (vizVuOn) // v0.84 opt CPU: toda la seccion VU (incl. pow del P-norm) solo a la vista
+        {
         // v0.48: las calibraciones VU/PPM de Ajustes por fin alimentan al
         // medidor del panel (antes eran parametros muertos).
         vuPpm.setVUCalibration (param (ParamIDs::vuMeterVUCalibration));
@@ -1203,10 +1280,11 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 vizVuRms[k].store (db, std::memory_order_relaxed);
             }
         }
+        } // fin seccion VU (v0.84 opt)
     }
 
-    // Espectrograma: copia sin lock aunque su pestaña no sea visible.
-    if (l != nullptr)
+    // Espectrograma: copia solo con su pestaña a la vista (v0.84 opt CPU).
+    if (l != nullptr && vizSpecOn)
         pushSpectrogramInput (l, r != nullptr ? r : l, numSamples);
 
     // ---- Metering (audio thread) -----------------------------------------
@@ -1245,8 +1323,11 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             interleaved[i * loudnessChannels] = lv;
             if (loudnessChannels > 1)
                 interleaved[i * 2 + 1] = rv;
-            monoL[i] = lv;
-            monoR[i] = rv;
+            if (editorVisibleOn) // v0.84 opt: LUFS por canal solo a la vista
+            {
+                monoL[i] = lv;
+                monoR[i] = rv;
+            }
 
             // v0.78: acumuladores QC/medicion (desde el ultimo reset):
             // pico/RMS por canal, media DC, silencios y clicks de 1 muestra.
@@ -1321,9 +1402,9 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                     blockTrue = std::max (blockTrue, v);
             }
         }
-        if (loudnessStateL)
+        if (loudnessStateL && editorVisibleOn)
             ebur128_add_frames_float (loudnessStateL, monoL, size_t (num));
-        if (loudnessStateR)
+        if (loudnessStateR && editorVisibleOn)
             ebur128_add_frames_float (loudnessStateR, monoR, size_t (num));
     }
 
@@ -1986,7 +2067,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                     .store (0.5f * (rl + rr), std::memory_order_relaxed);
                 // v0.23 fix: alimenta el ebur128 de la referencia con estas
                 // mismas muestras (stream B) para el LUFS vivo.
-                if (refLoudnessState != nullptr)
+                if (refLoudnessState != nullptr && editorVisibleOn) // v0.84 opt: LUFS vivo de B solo a la vista
                 {
                     if (refLoudnessChannels == 1)
                         refLoudScratch[size_t (refScratchFrames)] = rl;
@@ -2030,7 +2111,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             }
         }
 
-        if (i < len1 + len2)
+        if (vizAnalysisOn && i < len1 + len2) // v0.84 opt: sin Spectrum a la vista no se escribe la FIFO
         {
             int idx = i < len1 ? start1 + i : start2 + i - len1;
             auto choose = [mode] (float x, float y)
@@ -2421,7 +2502,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         quietInputSamples.store (0, std::memory_order_relaxed);
     const bool inputIdle = quietInputSamples.load (std::memory_order_relaxed)
                          >= (unsigned long long) (2.0 * juce::jmax (1.0, sampleRate.load ())); 
-    fifo.finishedWrite (inputIdle ? 0 : len1 + len2);
+    fifo.finishedWrite ((inputIdle || ! vizAnalysisOn) ? 0 : len1 + len2); // v0.84 opt
 
     // Count dropped samples (diagnostic only)
     if (numSamples > len1 + len2)
@@ -4777,6 +4858,21 @@ void SpectrumProcessor::drainSpectrogram()
     const double sr = sampleRate.load();
     if (sr <= 0.0)
         return;
+
+    // v0.84 opt CPU: sin la pestana Espectrograma a la vista no se procesan
+    // columnas (nada de FFT); la FIFO se descarta. Al volver a la vista,
+    // specClearPending (flanco en processBlock) limpia la historia.
+    if (! spectrogramUiActive())
+    {
+        const int avail0 = specFifo.getNumReady();
+        if (avail0 > 0)
+        {
+            int s1n = 0, n1n = 0, s2n = 0, n2n = 0;
+            specFifo.prepareToRead (avail0, s1n, n1n, s2n, n2n);
+            specFifo.finishedRead (n1n + n2n);
+        }
+        return;
+    }
 
     // Un solo consumidor (hilo specThread); el lock protege 'spectrogram' frente al dibujo.
     // v0.84 (auditoria): unique_lock para soltar el lock entre tandas de

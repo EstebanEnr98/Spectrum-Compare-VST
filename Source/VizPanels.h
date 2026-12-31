@@ -906,6 +906,7 @@ public:
 
     void timerCallback() override
     {
+        if (! isVisible()) return; // v0.84 opt CPU: sin vista no hay LEDs que calcular
         // v0.53: el hold ahora se calcula en el hilo de audio (pico
         // intra-bloque, retencion 5 s). La UI solo repinta: antes el
         // muestreo a 30 Hz perdia picos de aguja entre frames.

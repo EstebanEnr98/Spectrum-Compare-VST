@@ -1755,6 +1755,7 @@ SpectrumEditor::~SpectrumEditor()
     if (bankThread.joinable())
         bankThread.join();
     processor.vizTab.store (3);   // v0.42: no seguir analizando al cerrar
+    processor.setUiVizMask (0);   // v0.84 opt: editor destruido => nada a la vista
     if (&juce::LookAndFeel::getDefaultLookAndFeel() == &menuLookAndFeel)
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr); // v0.84
     setLookAndFeel (nullptr);
@@ -12016,6 +12017,22 @@ void SpectrumEditor::copyScopeView()
 
 void SpectrumEditor::timerCallback()
 {
+    // v0.84 opt CPU: publicar la mascara de visibilidad para el hilo de
+    // audio ANTES de los early-outs de abajo — con la ventana oculta o
+    // minimizada el audio saltea todo calculo de pestanas no visibles.
+    {
+        int mask = 0;
+        if (isVisible() && ! (getPeer() != nullptr && getPeer()->isMinimised()))
+        {
+            if (modVisible[0]) mask |= SpectrumProcessor::kVizMeter;
+            if (modVisible[1]) mask |= SpectrumProcessor::kVizPhase;
+            if (modVisible[2]) mask |= SpectrumProcessor::kVizVu;
+            if (modVisible[3]) mask |= SpectrumProcessor::kVizSpectrum;
+            if (modVisible[4]) mask |= SpectrumProcessor::kVizSpectrogram;
+        }
+        processor.setUiVizMask (mask);
+    }
+
     // Paused while the window is minimised: analysis, repaints and
     // bookkeeping below only matter while the editor can be seen. The
     // FNV/signature gates self-heal on the first tick after restore.
