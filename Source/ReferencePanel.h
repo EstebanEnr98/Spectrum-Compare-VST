@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "WheelComboBox.h" // v0.84: rueda por detent en los combos del panel
 
 //==============================================================================
 // Professional reference waveform with a zoomable timeline.
@@ -257,12 +258,12 @@ private:
 
     juce::Label title, info;
     juce::Label trackLabel;
-    juce::ComboBox trackBox;
+    WheelComboBox trackBox; // v0.84: rueda por detent
     juce::TextButton prevTrackButton {"<"}, nextTrackButton {">"};
     juce::TextButton referenceMenuButton {"Referencias"};
     juce::TextButton libraryButton {"Biblioteca"}; // v0.84: acceso directo visible a la biblioteca
 
-    juce::ComboBox modeBox;
+    WheelComboBox modeBox; // v0.84: rueda por detent
     juce::TextButton playButton {"Play"}, stopButton {"Stop"},
                      prevCueButton {"<"}, nextCueButton {">"};
 

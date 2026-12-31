@@ -596,10 +596,10 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     phaseSubBar.addAndMakeVisible (phaseCorrLabel); // v0.84
     meterSubBar.addAndMakeVisible (meterDeltaLabel); // v0.84
     phaseCorrLabel.setFont (juce::Font (juce::FontOptions (12.0f)));
-    phaseCorrLabel.setColour (juce::Label::textColourId, juce::Colour (0xff8fa5b5));
+    phaseCorrLabel.setColour (juce::Label::textColourId, juce::Colour (0xffa8a8a8));
     phaseCorrLabel.setInterceptsMouseClicks (false, false);
     meterDeltaLabel.setFont (juce::Font (juce::FontOptions (12.0f)));
-    meterDeltaLabel.setColour (juce::Label::textColourId, juce::Colour (0xff8fa5b5));
+    meterDeltaLabel.setColour (juce::Label::textColourId, juce::Colour (0xffa8a8a8));
     meterDeltaLabel.setInterceptsMouseClicks (false, false);
     // v0.84 opcion C: lecturas del espectrograma en celeste (como el eje)
     spectroDrLabel.setFont (juce::Font (juce::FontOptions (12.0f)));
@@ -1171,7 +1171,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     favoriteButton.setSegmentPosition (JoinedButton::last); // pegado al combo de elemento
 
     saveButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
-    saveButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2f6b4a));
+    saveButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff3d3d3d));
     saveButton.onClick = [this] { quickSavePreset(); };
 
     favoriteButton.setTooltip (scUtf8 ("Marcar o quitar el preset personal de favoritos"));
@@ -2305,9 +2305,9 @@ public:
     void paint (juce::Graphics& g) override
     {
         auto bounds = getLocalBounds().toFloat();
-        g.setColour (juce::Colour (0xf21a2027));
+        g.setColour (juce::Colour (0xf21a1a1a));
         g.fillRoundedRectangle (bounds, 4.0f);
-        g.setColour (juce::Colour (0xff5a6a7a));
+        g.setColour (juce::Colour (0xff4d4d4d));
         g.drawRoundedRectangle (bounds.reduced (0.5f), 4.0f, 1.0f);
         g.setColour (juce::Colours::white);
         g.setFont (juce::Font (juce::FontOptions (13.0f)));
@@ -3554,7 +3554,7 @@ public:
         addAndMakeVisible (closeBtn);
 
         slopeLabel.setText (scUtf8 ("Pendiente"), juce::dontSendNotification);
-        slopeLabel.setColour (juce::Label::textColourId, juce::Colour (0xff8fa5b5));
+        slopeLabel.setColour (juce::Label::textColourId, juce::Colour (0xffa8a8a8));
         addAndMakeVisible (slopeLabel);
         slopeBox.addItemList ({ "12 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct", "60 dB/oct", "72 dB/oct", "84 dB/oct", "96 dB/oct" }, 1); // v0.84
         slopeBox.setSelectedId (slopeIndexNow() + 1, juce::dontSendNotification);
@@ -3566,7 +3566,7 @@ public:
         addAndMakeVisible (slopeBox);
 
         phaseLabel.setText (scUtf8 ("Fase"), juce::dontSendNotification);
-        phaseLabel.setColour (juce::Label::textColourId, juce::Colour (0xff8fa5b5));
+        phaseLabel.setColour (juce::Label::textColourId, juce::Colour (0xffa8a8a8));
         addAndMakeVisible (phaseLabel);
         phaseBox.addItemList ({ "Minimum phase", "Linear phase" }, 1);
         phaseBox.setSelectedId (phaseIndexNow() + 1, juce::dontSendNotification);
@@ -3583,7 +3583,7 @@ public:
         linkBtn.onClick = [this] { proc.setUiSetting ("monitorFilterLink", linkBtn.getToggleState()); };
         addAndMakeVisible (linkBtn);
         linkHint.setText (scUtf8 ("Con link, mover HP o LP arrastra el otro conservando la proporción."), juce::dontSendNotification);
-        linkHint.setColour (juce::Label::textColourId, juce::Colour (0xff5d6874));
+        linkHint.setColour (juce::Label::textColourId, juce::Colour (0xff9a9a9a));
         linkHint.setFont (juce::Font (juce::FontOptions (11.0f)));
         addAndMakeVisible (linkHint);
 
@@ -3599,13 +3599,13 @@ public:
         rangeHints[2].setText ("20 Hz - 18 kHz (centro)", juce::dontSendNotification);
         for (auto& h : rangeHints)
         {
-            h.setColour (juce::Label::textColourId, juce::Colour (0xff5d6874));
+            h.setColour (juce::Label::textColourId, juce::Colour (0xff9a9a9a));
             h.setFont (juce::Font (juce::FontOptions (11.0f)));
             addAndMakeVisible (h);
         }
 
         presetLabel.setText (scUtf8 ("Secciones de escucha"), juce::dontSendNotification);
-        presetLabel.setColour (juce::Label::textColourId, juce::Colour (0xff8fa5b5));
+        presetLabel.setColour (juce::Label::textColourId, juce::Colour (0xffa8a8a8));
         addAndMakeVisible (presetLabel);
         const juce::String names[6] = { "Sub", "Bass", scUtf8 ("Low Mid"), "Mid", "High", scUtf8 ("Restablecer") };
         for (int i = 0; i < 6; ++i)
@@ -3616,7 +3616,7 @@ public:
         }
 
         hint.setText (scUtf8 ("La Q es fija en 1.0 real (sin pico en el corte) y se ajusta en Ajustes > Monitor."), juce::dontSendNotification);
-        hint.setColour (juce::Label::textColourId, juce::Colour (0xff5d6874));
+        hint.setColour (juce::Label::textColourId, juce::Colour (0xff9a9a9a));
         hint.setFont (juce::Font (juce::FontOptions (11.0f)));
         addAndMakeVisible (hint);
 
@@ -3625,9 +3625,9 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.setColour (juce::Colour (0xff12161c));
+        g.setColour (juce::Colour (0xff1a1a1a));
         g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 8.0f);
-        g.setColour (juce::Colour (0xff2b3947));
+        g.setColour (juce::Colour (0xff3d3d3d));
         g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 8.0f, 1.0f);
     }
 
@@ -3714,9 +3714,9 @@ private:
     {
         btn.setButtonText (text);
         btn.setClickingTogglesState (true);
-        btn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1c232c));
-        btn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2b3947));
-        btn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff8fa5b5));
+        btn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff232323));
+        btn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff3d3d3d));
+        btn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffa8a8a8));
         btn.setColour (juce::TextButton::textColourOnId, colour);
         btn.setTooltip (scUtf8 ("Activa/desactiva este filtro de escucha. El nodo del grafico se arrastra en horizontal para la frecuencia."));
         btn.onClick = [this, paramId, kind]
@@ -3730,9 +3730,9 @@ private:
     void setupEditor (juce::TextEditor& ed, int kind, juce::Colour colour)
     {
         ed.setFont (juce::Font (juce::FontOptions (14.0f)));
-        ed.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff0d141b));
+        ed.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff232323));
         ed.setColour (juce::TextEditor::textColourId, juce::Colour (0xffececec));
-        ed.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xff2b3947));
+        ed.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xff3d3d3d));
         ed.setColour (juce::TextEditor::focusedOutlineColourId, colour);
         ed.onFocusLost = [this, kind] { commitEditor (kind); };
         ed.onReturnKey = [this, kind] { commitEditor (kind); };
@@ -3844,8 +3844,8 @@ private:
     juce::TextButton hpT{ "HP" }, bpT{ "BP" }, lpT{ "LP" };
     juce::TextButton linkBtn, closeBtn;
     juce::TextEditor hpE, bpE, lpE;
-    juce::ComboBox slopeBox;
-    juce::ComboBox phaseBox; // v0.84
+    WheelComboBox slopeBox; // v0.84: rueda por detent
+    WheelComboBox phaseBox; // v0.84: rueda por detent
     juce::TextButton presetBtns[6];
     juce::TextButton* kindToggles[3] = {};
     juce::TextEditor* kindEditors[3] = {};
@@ -9576,7 +9576,7 @@ void SpectrumEditor::paintStaticSection (juce::Graphics& g)
 
     g.setColour (VizUi::darkTop());
     g.fillRect (0, 0, getWidth(), 44);
-    g.setColour (juce::Colour (0xff425365));
+    g.setColour (juce::Colour (0xff3d3d3d));
     g.drawHorizontalLine (43, 0.0f, float (getWidth()));
 
     g.setColour (Colors::textMain);
@@ -10975,9 +10975,9 @@ void SpectrumEditor::paint (juce::Graphics& g)
             float bx = juce::jlimit (graph.getX(), graph.getRight() - 160.0f, inspectPoint.x + 12.0f);
             float by = juce::jlimit (graph.getY(), graph.getBottom() - 110.0f, inspectPoint.y + 12.0f);
 
-            g.setColour (juce::Colour (0xee172a3c));
+            g.setColour (juce::Colour (0xe61a1a1a));
             g.fillRoundedRectangle (bx, by, 160, 110, 7);
-            g.setColour (juce::Colour (0xff7093aa));
+            g.setColour (juce::Colour (0xff4d4d4d));
             g.drawRoundedRectangle (bx, by, 160, 110, 7, 1);
             g.setColour (juce::Colours::white);
             g.setFont (13.0f);
@@ -14423,6 +14423,7 @@ void SpectrumEditor::promptSongGenreEdit()
     if (auto* genreBox = dialog->getComboBoxComponent ("genre"))
     {
         genreBox->setEditableText (true);
+        genreBox->setScrollWheelEnabled (true); // v0.84: rueda sin abrir el menu
         genreBox->setText (songPresets[size_t (index)].genre, juce::dontSendNotification);
     }
     dialog->addButton ("Guardar", 1, juce::KeyPress (juce::KeyPress::returnKey));
@@ -14813,7 +14814,7 @@ namespace
                                   "Ejemplos: kick -10 50-54 Hz | bass -13 100 Hz | vocals 300-1 kHz -9"),
                           juce::dontSendNotification);
             help.setFont (juce::Font (juce::FontOptions (11.0f)));
-            help.setColour (juce::Label::textColourId, juce::Colour (0xff8fa6b6));
+            help.setColour (juce::Label::textColourId, juce::Colour (0xffa8a8a8));
             help.setJustificationType (juce::Justification::centredLeft);
             addAndMakeVisible (help);
 
@@ -14967,7 +14968,7 @@ namespace
     private:
         struct Row
         {
-            juce::ComboBox instrument;
+            WheelComboBox instrument; // v0.84: rueda por detent
             juce::TextEditor db, freq;
             juce::TextButton swatch { "" }, removeBtn { "x" };
             juce::uint32 customColour = 0;
@@ -15050,11 +15051,11 @@ namespace
                 if (! raw->colourTouched) updateSwatch (raw);
             };
 
-            raw->db.setTextToShowWhenEmpty ("-10", juce::Colour (0xff8fa6b6));
+            raw->db.setTextToShowWhenEmpty ("-10", juce::Colour (0xffa8a8a8));
             if (dbText.isNotEmpty())
                 raw->db.setText (dbText, juce::dontSendNotification);
             raw->freq.setTextToShowWhenEmpty (scUtf8 ("50-54 Hz"),
-                                              juce::Colour (0xff8fa6b6));
+                                              juce::Colour (0xffa8a8a8));
             if (freqText.isNotEmpty())
                 raw->freq.setText (freqText, juce::dontSendNotification);
 
@@ -15301,6 +15302,7 @@ void SpectrumEditor::promptPresetMetadata (bool editSelected, bool captureConten
     if (auto* genreBox = dialog->getComboBoxComponent ("genre"))
     {
         genreBox->setEditableText (true);
+        genreBox->setScrollWheelEnabled (true); // v0.84: rueda sin abrir el menu
         genreBox->setText (editing ? customPresets.genreAt (index) : genre.getText(),
                            juce::dontSendNotification);
     }
@@ -15311,7 +15313,10 @@ void SpectrumEditor::promptPresetMetadata (bool editSelected, bool captureConten
     dialog->addComboBox ("rating", { "Sin valorar", "1 estrella", "2 estrellas",
                                      "3 estrellas", "4 estrellas", "5 estrellas" }, "Valoracion");
     if (auto* ratingBox = dialog->getComboBoxComponent ("rating"))
+    {
+        ratingBox->setScrollWheelEnabled (true); // v0.84: rueda sin abrir el menu
         ratingBox->setSelectedId (1 + juce::jlimit (0, 5, exRating), juce::dontSendNotification);
+    }
 
     dialog->addButton ("Guardar", 1, juce::KeyPress (juce::KeyPress::returnKey));
     dialog->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
@@ -15419,6 +15424,7 @@ void SpectrumEditor::promptBubbleEdit (int index)
                                      "Amarillo", "Morado", "Rosa" }, "Color");
     if (auto* colourBox = dialog->getComboBoxComponent ("colour"))
     {
+        colourBox->setScrollWheelEnabled (true); // v0.84: rueda sin abrir el menu
         int id = 1;
         const auto argb = target.colour;
         if (argb == juce::Colour (0xff5aa9e6).getARGB()) id = 2;
@@ -15749,14 +15755,14 @@ public:
         titleLabel.setText (overwriteMode ? scUtf8 ("Sobrescribir layout") : scUtf8 ("Guardar layout general"),
                             juce::dontSendNotification);
         titleLabel.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)));
-        titleLabel.setColour (juce::Label::textColourId, juce::Colour (0xffd7e3ec));
+        titleLabel.setColour (juce::Label::textColourId, juce::Colour (0xffececec));
         addAndMakeVisible (titleLabel);
 
         nameEditor.setText (initialName);
         nameEditor.setFont (juce::Font (14.0f));
-        nameEditor.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff0d141b));
+        nameEditor.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff232323));
         nameEditor.setColour (juce::TextEditor::textColourId, juce::Colours::white);
-        nameEditor.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xff2b3947));
+        nameEditor.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xff3d3d3d));
         nameEditor.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (0xffeea63a));
         nameEditor.setTooltip (scUtf8 ("Nombre del layout (unico en la biblioteca)"));
         addAndMakeVisible (nameEditor);
@@ -15766,9 +15772,9 @@ public:
             btn.setButtonText (scUtf8 (text));
             btn.setClickingTogglesState (true);
             btn.setToggleState (on, juce::dontSendNotification);
-            btn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1c232c));
-            btn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2f6b4a));
-            btn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff8fa5b5));
+            btn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff232323));
+            btn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff3d3d3d));
+            btn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffa8a8a8));
             btn.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
             btn.setTooltip (scUtf8 (tip));
             addAndMakeVisible (btn);
@@ -15784,7 +15790,7 @@ public:
 
         hintLabel.setText (scUtf8 ("Elegi que incluye este preset. Lo demas queda como esta al aplicar."),
                            juce::dontSendNotification);
-        hintLabel.setColour (juce::Label::textColourId, juce::Colour (0xff8fa5b5));
+        hintLabel.setColour (juce::Label::textColourId, juce::Colour (0xffa8a8a8));
         hintLabel.setFont (juce::Font (11.0f));
         addAndMakeVisible (hintLabel);
 
@@ -15811,9 +15817,9 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.setColour (juce::Colour (0xff12161c));
+        g.setColour (juce::Colour (0xff1a1a1a));
         g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 8.0f);
-        g.setColour (juce::Colour (0xff2b3947));
+        g.setColour (juce::Colour (0xff3d3d3d));
         g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 8.0f, 1.0f);
     }
 

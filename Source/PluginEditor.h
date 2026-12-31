@@ -377,7 +377,7 @@ public:
     void paintButton (juce::Graphics& g, bool hover, bool down) override
     {
         if (hover || down) { g.setColour (juce::Colour (0xff474747)); g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2), 4.0f); }
-        g.setColour (juce::Colour (0xffc7d6e1));
+        g.setColour (juce::Colour (0xffe3e3e3));
         const float cx = getWidth() * 0.5f, cy = getHeight() * 0.5f, r = 7.0f, l = 4.0f;
         for (int sx : {-1, 1}) for (int sy : {-1, 1})
         {
@@ -448,7 +448,7 @@ public:
             tooth.applyTransform (juce::AffineTransform::rotation (float (i) * juce::MathConstants<float>::pi / 4.0f, x, y));
             gear.addPath (tooth);
         }
-        g.setColour (juce::Colour (0xffc7d6e1));
+        g.setColour (juce::Colour (0xffe3e3e3));
         g.fillPath (gear);
         g.setColour (juce::Colour (0xff2b2b2b));
         g.fillEllipse (x - 2.7f, y - 2.7f, 5.4f, 5.4f);
@@ -475,7 +475,7 @@ public:
             g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2), 5.0f);
         }
 
-        const juce::Colour baseInk = juce::Colour (0xffc7d6e1);
+        const juce::Colour baseInk = juce::Colour (0xffe3e3e3);
         g.setColour (kind == overlay && ghost ? baseInk.withAlpha (on ? 0.38f : 0.20f) : baseInk);
         float x = getWidth() * 0.5f, y = getHeight() * 0.5f;
         if (kind == snowflake)
@@ -706,8 +706,8 @@ public:
         // (sin relleno ni borde; solo se insinuan las letras A/B).
         auto r = getLocalBounds().toFloat().reduced (2);
         const bool bSide = getToggleState();
-        const juce::Colour mixC = mixColour != nullptr ? mixColour() : juce::Colour (0xffd1deed);
-        const juce::Colour refC = refColour != nullptr ? refColour() : juce::Colour (0xffd1deed);
+        const juce::Colour mixC = mixColour != nullptr ? mixColour() : juce::Colour (0xffe3e3e3);
+        const juce::Colour refC = refColour != nullptr ? refColour() : juce::Colour (0xffe3e3e3);
         const juce::Colour fill = bSide ? refC : mixC;
         const bool reveal = hover || down;
 
@@ -715,7 +715,7 @@ public:
         if (! reveal)
         {
             const juce::Colour sel = fill.withAlpha (0.50f);
-            const juce::Colour dim = juce::Colour (0xffc7d6e1).withAlpha (0.20f);
+            const juce::Colour dim = juce::Colour (0xffe3e3e3).withAlpha (0.20f);
             g.setColour (juce::Colours::white.withAlpha (0.16f));
             g.drawVerticalLine (int (getWidth() * 0.5f), r.getY() + 6.0f, r.getBottom() - 6.0f);
             g.setColour (bSide ? dim : sel);
@@ -777,7 +777,7 @@ public:
         }
 
         const auto col = getToggleState() ? juce::Colour (0xffb7f2cf)
-                                          : juce::Colour (0xffc7d6e1);
+                                          : juce::Colour (0xffe3e3e3);
         const float cx = getWidth() * 0.5f;
         const float cy = getHeight() * 0.5f;
         const float w = 15.0f, h = 15.0f;
@@ -1001,7 +1001,7 @@ public:
         path.lineTo (X (0.30f * s), cy + 0.08f * s);
         path.lineTo (X (0.32f * s), cy + 0.22f * s);
 
-        const juce::Colour ink = isEnabled() ? juce::Colour (0xffc7d6e1)
+        const juce::Colour ink = isEnabled() ? juce::Colour (0xffe3e3e3)
                                              : juce::Colour (0xff555555); // deshabilitado: gris como en la lamina
         const juce::PathStrokeType stroke (lw);
         g.setColour (ink);
@@ -1086,7 +1086,7 @@ public:
         }
 
         const juce::Colour glyph = on ? accentColourValue
-                                      : juce::Colour (0xffc7d6e1); // Match aplicado: acento del engranaje
+                                      : juce::Colour (0xffe3e3e3); // Match aplicado: acento del engranaje
         const float cx = r.getCentreX(), cy = r.getCentreY();
         const float hhgt = r.getHeight();
 
@@ -1133,6 +1133,29 @@ class ScMenuLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
     float itemFontSize = 17.0f; // v0.84: defecto Grande (20) al abrir; ver menuTextSizeIdx // v0.84: Ajustes > General ("menuText"); antes fijo en 13
+
+    ScMenuLookAndFeel()
+    {
+        // v0.84: defaults neutros para todo componente sin color explicito
+        // (AlertWindow de Guardar preset, combos de paneles, botones): sin
+        // esto, el LookAndFeel_V4 de JUCE pinta su gris azulado por defecto.
+        setColour (juce::TextButton::buttonColourId,    juce::Colour (0xff232323));
+        setColour (juce::TextButton::buttonOnColourId,  juce::Colour (0xff232323));
+        setColour (juce::TextButton::textColourOffId,   juce::Colour (0xff969696));
+        setColour (juce::TextButton::textColourOnId,    juce::Colours::white);
+        setColour (juce::ComboBox::backgroundColourId,  juce::Colour (0xff232323));
+        setColour (juce::ComboBox::outlineColourId,     juce::Colour (0xff333333));
+        setColour (juce::ComboBox::textColourId,        juce::Colour (0xffececec));
+        setColour (juce::ComboBox::arrowColourId,       juce::Colour (0xffbdbdbd));
+        setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff232323));
+        setColour (juce::TextEditor::textColourId,       juce::Colour (0xffececec));
+        setColour (juce::TextEditor::outlineColourId,    juce::Colour (0xff3a3a3a));
+        setColour (juce::AlertWindow::backgroundColourId, juce::Colour (0xff1c1c1c));
+        setColour (juce::AlertWindow::textColourId,       juce::Colour (0xffececec));
+        setColour (juce::AlertWindow::outlineColourId,    juce::Colour (0xff3d3d3d));
+        setColour (juce::ToggleButton::tickColourId,         juce::Colour (0xffececec));
+        setColour (juce::ToggleButton::tickDisabledColourId, juce::Colour (0xff777777));
+    }
 
     void drawPopupMenuBackground (juce::Graphics& g, int width, int height) override
     {
@@ -1910,7 +1933,7 @@ private:
         SpectrumEditor& owner;
         juce::ListBox list;
         juce::TextEditor search;
-        juce::ComboBox genreFilter, artistFilter, originFilter; // v0.84: filtro por artista
+        WheelComboBox genreFilter, artistFilter, originFilter; // v0.84: filtro por artista; rueda circular por detent, sin saltos
         juce::TextButton loadButton, attachButton;
         juce::Label statusLabel;
         std::vector<Row> rows;
