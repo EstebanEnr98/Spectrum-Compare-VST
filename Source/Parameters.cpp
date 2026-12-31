@@ -49,7 +49,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     params.push_back (booleanSync (ParamIDs::monitorBpEnabled, false)); // v0.83
     params.push_back (floatSync   (ParamIDs::monitorBpFreq, 20.0f, 18000.0f, 1000.0f, 1.0f)); // v0.83
     params.push_back (floatSync   (ParamIDs::monitorBpQ, 0.3f, 8.0f, 1.0f, 0.01f)); // v0.83: Q mostrada (1.0 = real)
-    params.push_back (choiceSync  (ParamIDs::monitorSlope, { "12 dB/oct", "24 dB/oct" }, 0)); // v0.83
+    params.push_back (choiceSync  (ParamIDs::monitorSlope, { "12 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct", "60 dB/oct", "72 dB/oct", "84 dB/oct", "96 dB/oct" }, 0)); // v0.83, v0.84: hasta 96
+    params.push_back (choiceSync  (ParamIDs::monitorPhase, { "Minimum phase", "Linear phase" }, 0)); // v0.84: escucha
     // v0.78: test del medidor VU (interno, sin audio).
     params.push_back (choiceSync  (ParamIDs::vuTestMode, { "Apagado", "Tono 1 kHz", "Rafagas 1 kHz (100 ms)", "Tono 50 Hz" }, 0));
 

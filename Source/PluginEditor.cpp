@@ -952,7 +952,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     hpFilterBtn.setTooltip (scUtf8 ("High-pass de escucha (afecta solo la salida). Arrastrar el nodo HP: horizontal = frecuencia. Q fija 1.0 real; se cambia en Ajustes > Monitor. Panel completo: boton Filtros…"));
     bpFilterBtn.setTooltip (scUtf8 ("Band-pass de escucha (afecta solo la salida): aisla la banda alrededor del centro. Arrastrar el nodo BP: horizontal = centro. Q en Ajustes > Monitor. Panel completo: boton Filtros…"));
     lpFilterBtn.setTooltip (scUtf8 ("Low-pass de escucha (afecta solo la salida). Arrastrar el nodo LP: horizontal = frecuencia. Q fija 1.0 real; se cambia en Ajustes > Monitor. Panel completo: boton Filtros…"));
-    filterBoxBtn.setTooltip (scUtf8 ("Panel de filtros de escucha: frecuencias escritas (HP/BP/LP), link HP-LP, pendiente 12/24 dB y secciones predefinidas (Sub/Bass/Low Mid/Mid/High)."));
+    filterBoxBtn.setTooltip (scUtf8 ("Panel de filtros de escucha: frecuencias escritas (HP/BP/LP), link HP-LP, pendiente 12 a 96 dB/oct, fase minima/lineal y secciones predefinidas (Sub/Bass/Low Mid/Mid/High).")); // v0.84
     hpFilterBtn.onClick = [this]
     {
         processor.uiSetBool (ParamIDs::monitorHpEnabled, hpFilterBtn.getToggleState());
@@ -969,6 +969,17 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         repaint();
     };
     filterBoxBtn.onClick = [this] { showMonitorFilterBox(); };
+    {   // v0.84: Secciones de escucha directas en la caja FILTROS (sin abrir el panel)
+        const juce::String names[6] = { "Sub", "Bass", scUtf8 ("Low Mid"), "Mid", "High", scUtf8 ("Restablecer") };
+        for (int i = 0; i < 6; ++i)
+        {
+            auto& b = listenPresetBtns[i];
+            b.setButtonText (names[i]);
+            b.setTooltip (scUtf8 ("Seccion de escucha: ajusta HP/LP al instante (mismo preset que en el panel Filtros)"));
+            b.onClick = [this, i] { applyListenPreset (i); };
+            addAndMakeVisible (b);
+        }
+    }
 
     // v0.78: mapa tonal estilo Tonal Balance Control sobre el grafico.
     tonalEnabled = bool (processor.getUiSetting ("tonalBalance", false));
@@ -3125,6 +3136,7 @@ void SpectrumEditor::updateVisibility()
     lpFilterBtn.setVisible (showGraphPanel); // v0.81
     bpFilterBtn.setVisible (showGraphPanel);   // v0.84 fix: solo sección FILTROS del panel expandido (en vista normal no tiene bounds y quedaba flotando)
     filterBoxBtn.setVisible (showGraphPanel);  // v0.84 fix: idem BP
+    for (auto& b : listenPresetBtns) b.setVisible (showGraphPanel); // v0.84: secciones directas
     tonalButton.setVisible (showGraphPanel);
     tonalOnlyButton.setVisible (showGraphPanel); // v0.81
     eqButton.setVisible (showGraphPanel);       // v0.79
@@ -3392,7 +3404,7 @@ float SpectrumEditor::bandPassResponseDb (float fc, float q, float analysisFreq)
 
 int SpectrumEditor::monitorSlopeIndex() const // v0.83
 {
-    return juce::jlimit (0, 1, int (processor.getApvts().getRawParameterValue (ParamIDs::monitorSlope)->load() + 0.5f));
+    return juce::jlimit (0, 7, int (processor.getApvts().getRawParameterValue (ParamIDs::monitorSlope)->load() + 0.5f)); // v0.84: 12..96 dB/oct
 }
 
 void SpectrumEditor::filterNodeScreenPos (int kind, float& px, float& py) const // v0.83: kind 0=HP 1=LP 2=BP
@@ -3461,6 +3473,56 @@ void SpectrumEditor::refreshMonitorFilterButtons() // v0.83
     lpFilterBtn.setToggleState (processor.uiFlag (ParamIDs::monitorLpEnabled), juce::dontSendNotification);
 }
 
+// v0.84: mismas secciones predefinidas que el panel Filtros, desde la caja principal
+void SpectrumEditor::applyListenPreset (int idx)
+{
+    auto setEn = [this] (const char* id, bool v) { processor.uiSetBool (id, v); };
+    auto setF = [this] (int kind, float f) { monSetFreqByKind (processor, kind, f, false); };
+    switch (idx)
+    {
+        case 0: // Sub: solo graves hasta 120 Hz
+            setEn (ParamIDs::monitorHpEnabled, false);
+            setEn (ParamIDs::monitorLpEnabled, true);
+            setEn (ParamIDs::monitorBpEnabled, false);
+            setF (1, 120.0f);
+            break;
+        case 1: // Bass: 25-250 Hz
+            setEn (ParamIDs::monitorHpEnabled, true);
+            setEn (ParamIDs::monitorLpEnabled, true);
+            setEn (ParamIDs::monitorBpEnabled, false);
+            setF (0, 25.0f);
+            setF (1, 250.0f);
+            break;
+        case 2: // Low Mid: 200-600 Hz
+            setEn (ParamIDs::monitorHpEnabled, true);
+            setEn (ParamIDs::monitorLpEnabled, true);
+            setEn (ParamIDs::monitorBpEnabled, false);
+            setF (0, 200.0f);
+            setF (1, 600.0f);
+            break;
+        case 3: // Mid: 600 Hz-4 kHz
+            setEn (ParamIDs::monitorHpEnabled, true);
+            setEn (ParamIDs::monitorLpEnabled, true);
+            setEn (ParamIDs::monitorBpEnabled, false);
+            setF (0, 600.0f);
+            setF (1, 4000.0f);
+            break;
+        case 4: // High: desde 6 kHz
+            setEn (ParamIDs::monitorHpEnabled, true);
+            setEn (ParamIDs::monitorLpEnabled, false);
+            setEn (ParamIDs::monitorBpEnabled, false);
+            setF (0, 6000.0f);
+            break;
+        default: // Restablecer: todo apagado
+            setEn (ParamIDs::monitorHpEnabled, false);
+            setEn (ParamIDs::monitorLpEnabled, false);
+            setEn (ParamIDs::monitorBpEnabled, false);
+            break;
+    }
+    refreshMonitorFilterButtons();
+    repaint();
+}
+
 // v0.83: panel de filtros de escucha estilo imagen de referencia: frecuencias
 // escritas HP/BP/LP, link HP-LP, pendiente 12/24 dB y secciones predefinidas.
 class MonitorFilterBox final : public juce::Component
@@ -3488,7 +3550,7 @@ public:
         slopeLabel.setText (scUtf8 ("Pendiente"), juce::dontSendNotification);
         slopeLabel.setColour (juce::Label::textColourId, juce::Colour (0xff8fa5b5));
         addAndMakeVisible (slopeLabel);
-        slopeBox.addItemList ({ "12 dB/oct", "24 dB/oct" }, 1);
+        slopeBox.addItemList ({ "12 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct", "60 dB/oct", "72 dB/oct", "84 dB/oct", "96 dB/oct" }, 1); // v0.84
         slopeBox.setSelectedId (slopeIndexNow() + 1, juce::dontSendNotification);
         slopeBox.onChange = [this]
         {
@@ -3496,6 +3558,18 @@ public:
             changed();
         };
         addAndMakeVisible (slopeBox);
+
+        phaseLabel.setText (scUtf8 ("Fase"), juce::dontSendNotification);
+        phaseLabel.setColour (juce::Label::textColourId, juce::Colour (0xff8fa5b5));
+        addAndMakeVisible (phaseLabel);
+        phaseBox.addItemList ({ "Minimum phase", "Linear phase" }, 1);
+        phaseBox.setSelectedId (phaseIndexNow() + 1, juce::dontSendNotification);
+        phaseBox.onChange = [this]
+        {
+            proc.getApvts().getParameterAsValue (ParamIDs::monitorPhase) = float (phaseBox.getSelectedId() - 1);
+            changed();
+        };
+        addAndMakeVisible (phaseBox);
 
         linkBtn.setClickingTogglesState (true);
         linkBtn.setButtonText (scUtf8 ("Link HP-LP"));
@@ -3562,6 +3636,10 @@ public:
         slopeLabel.setBounds (slopeRow.removeFromLeft (110));
         slopeBox.setBounds (slopeRow.removeFromLeft (170));
         r.removeFromTop (8);
+        auto phaseRow = r.removeFromTop (28); // v0.84
+        phaseLabel.setBounds (phaseRow.removeFromLeft (110));
+        phaseBox.setBounds (phaseRow.removeFromLeft (170));
+        r.removeFromTop (8);
         auto linkRow = r.removeFromTop (28);
         linkBtn.setBounds (linkRow.removeFromLeft (150));
         linkHint.setBounds (linkRow.reduced (8, 0));
@@ -3612,7 +3690,12 @@ private:
 
     int slopeIndexNow() const
     {
-        return juce::jlimit (0, 1, int (proc.getApvts().getRawParameterValue (ParamIDs::monitorSlope)->load() + 0.5f));
+        return juce::jlimit (0, 7, int (proc.getApvts().getRawParameterValue (ParamIDs::monitorSlope)->load() + 0.5f)); // v0.84
+    }
+
+    int phaseIndexNow() const // v0.84
+    {
+        return juce::jlimit (0, 1, int (proc.getApvts().getRawParameterValue (ParamIDs::monitorPhase)->load() + 0.5f));
     }
 
     void changed()
@@ -3695,6 +3778,7 @@ private:
             kindToggles[k]->setToggleState (on[k], juce::dontSendNotification);
         linkBtn.setToggleState (linkOn(), juce::dontSendNotification);
         slopeBox.setSelectedId (slopeIndexNow() + 1, juce::dontSendNotification);
+        phaseBox.setSelectedId (phaseIndexNow() + 1, juce::dontSendNotification); // v0.84
         refreshEditors();
     }
 
@@ -3749,12 +3833,13 @@ private:
 
     SpectrumProcessor& proc;
     std::function<void()> onChanged;
-    juce::Label title, slopeLabel, linkHint, presetLabel, hint;
+    juce::Label title, slopeLabel, phaseLabel, linkHint, presetLabel, hint; // v0.84: + phaseLabel
     juce::Label rangeHints[3];
     juce::TextButton hpT{ "HP" }, bpT{ "BP" }, lpT{ "LP" };
     juce::TextButton linkBtn, closeBtn;
     juce::TextEditor hpE, bpE, lpE;
     juce::ComboBox slopeBox;
+    juce::ComboBox phaseBox; // v0.84
     juce::TextButton presetBtns[6];
     juce::TextButton* kindToggles[3] = {};
     juce::TextEditor* kindEditors[3] = {};
@@ -3767,7 +3852,7 @@ void SpectrumEditor::showMonitorFilterBox() // v0.83
         refreshMonitorFilterButtons();
         repaint();
     });
-    const int w = 470, h = 364;
+    const int w = 470, h = 400; // v0.84: + fila Fase
     box->setBounds (juce::jlimit (4, juce::jmax (4, getWidth() - w - 4), (getWidth() - w) / 2),
                     juce::jlimit (4, juce::jmax (4, getHeight() - h - 4), (getHeight() - h) / 2), w, h);
     addAndMakeVisible (box);
@@ -3817,8 +3902,9 @@ void SpectrumEditor::layoutSpectrumSectionControls()
             for (int rI = 0; rI < 2; ++rI)
                 for (int cI = 0; cI < 3; ++cI)
                     spectrumSectionRects[rI * 3 + cI] = secRect (rI, cI).toFloat();
-            // v0.83: la columna derecha es UNA caja alta "CANAL" (canal+opacidad
-            // arriba, M/S/Stereo abajo); la entrada [5] queda vacia y no se dibuja.
+            // v0.84: la columna derecha es UNA caja alta "FILTROS" (HP/BP/LP/Filtros
+            // arriba y Secciones de escucha abajo); CANAL va compacto bajo ANALISIS.
+            // La entrada [5] queda vacia y no se dibuja.
             spectrumSectionRects[2].setHeight (2.0f * float (secH + secGap) - float (secGap));
             spectrumSectionRects[5] = {};
 
@@ -3893,10 +3979,9 @@ void SpectrumEditor::layoutSpectrumSectionControls()
                 // v0.84: tira CANAL continua estilo captura — ancho de la caja
                 // (margen 8 por lado), alto proporcional a la imagen (47-48 px
                 // sobre 372) y centrada bajo el rotulo CANAL. Sin huecos.
-                auto canalBox = secRect (0, 2);
-                canalBox.setHeight (2 * (secH + secGap) - secGap);
+                auto canalBox = secRect (1, 0); // v0.84: CANAL compacto bajo ANALISIS (alto de una fila, sin forzar caja alta)
                 const int stripW = juce::jmax (48, canalBox.getWidth() - 16);
-                const int stripH = juce::jlimit (26, 46, juce::roundToInt (float (stripW) * 0.13f));
+                const int stripH = juce::jlimit (20, 26, juce::roundToInt (float (stripW) * 0.09f)); // v0.84: mas bajo, simetrico con las demas secciones
                 const int stripX = canalBox.getCentreX() - stripW / 2;
                 const int stripY = canalBox.getY() + 15 + juce::jmax (0, (canalBox.getHeight() - 15 - stripH) / 2);
                 channelStripBackground.setBounds (stripX, stripY, stripW, stripH);
@@ -3912,14 +3997,26 @@ void SpectrumEditor::layoutSpectrumSectionControls()
                     segX += segW;
                 }
             }
-            placeInSection (secRect (1, 0), { { &hpFilterBtn, 52 }, { &bpFilterBtn, 52 }, { &lpFilterBtn, 52 }, { &filterBoxBtn, 76 } }, 0); // v0.83: +BP +panel; v0.84 unido
+            placeInSection (secRect (0, 2), { { &hpFilterBtn, 52 }, { &bpFilterBtn, 52 }, { &lpFilterBtn, 52 }, { &filterBoxBtn, 76 } }, 0); // v0.84: FILTROS en la caja alta derecha
+            {   // v0.84: Secciones de escucha a la vista en la caja alta FILTROS (sin abrir el panel)
+                auto box = secRect (0, 2);
+                box.setHeight (2 * (secH + secGap) - secGap);
+                const int bw = juce::jmax (40, (box.getWidth() - 12 - 2 * 6) / 3);
+                const int by = box.getY() + secH + secGap;
+                for (int i = 0; i < 6; ++i)
+                {
+                    const int cx = box.getX() + 6 + (i % 3) * (bw + 6);
+                    const int cy = by + (i / 3) * 22;
+                    listenPresetBtns[i].setBounds (cx, cy, bw, 20);
+                }
+            }
             placeInSection (secRect (1, 1), { { &tonalButton, 62 }, { &tonalOnlyButton, 88 }, { &eqButton, 84 }, { &snapButton, 72 } }, 0); // v0.81: + Solo tonal; v0.84 unido
 
 }
 
 void SpectrumEditor::drawSpectrumSections (juce::Graphics& g)
 {
-    static const char* labels[6] = { "ANALISIS", "MAPA", "CANAL", "FILTROS", "TONAL", "" }; // v0.83: sin ESCUCHA; derecha unificada en CANAL
+    static const char* labels[6] = { "ANALISIS", "MAPA", "FILTROS", "CANAL", "TONAL", "" }; // v0.84: CANAL bajo ANALISIS; FILTROS alto a la derecha
     for (int i = 0; i < 6; ++i)
     {
         const auto& r = spectrumSectionRects[i];
@@ -4090,7 +4187,7 @@ void SpectrumEditor::drawMonitorFilterResponses (juce::Graphics& g)
     // v0.82: band-pass de la audicion por banda (dos secciones en cascada en
     // el procesador -> respuesta doble en dB). fc/Q derivados de los bordes
     // exactamente igual que en rebuildBandAuditionFilters().
-    if (bandAuditionActive())
+    if (bandAuditionActive() && ! soloFromKeyboard) // v0.84: con las teclas 1-9 no se dibuja el BP grande
     {
         const float lo = processor.bandAuditionLow();
         const float hi = processor.bandAuditionHigh();
@@ -8569,6 +8666,7 @@ void SpectrumEditor::setSoloBand (int index, bool enable)
 {
     if (! enable || index < 0 || index >= kBandRangeCount)
     {
+        soloFromKeyboard = false; // v0.84
         processor.setBandAudition (0, 20.0f, 20000.0f);
         processor.setUiSetting ("bandAuditionMode", 0);
         processor.setUiSetting ("bandAuditionIndex", -1);
@@ -12912,6 +13010,7 @@ bool SpectrumEditor::keyPressed (const juce::KeyPress& k)
         // for cue jumps in the reference waveform).
         if (index >= 0 && ! mods.isShiftDown())
         {
+            soloFromKeyboard = true; // v0.84: activado con 1-9 -> sin el dibujo grande de la curva
             setSoloBand (index, true);
             return true;
         }

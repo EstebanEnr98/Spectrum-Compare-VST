@@ -736,10 +736,17 @@ private:
     double chkBelow0Sec = 0.0, chkBelow02SecVal = 0.0, chkMonoDropMax = 0.0;
     double chkSideEnergy = 0.0, chkTotalEnergy = 0.0;
     // Monitor HP/LP (solo escucha) y senal de test del VU (solo medidor).
-    std::array<Biquad, 16> monitorFilters{}; // v0.83: HP[0..3] LP[4..7] BP[8..15] (secciones x L/R)
+    std::array<Biquad, 64> monitorFilters{}; // v0.83: HP[0..15] LP[16..31] BP[32..63] (secciones x L/R); v0.84: slopes hasta 96 dB/oct
     float monCacheHpKey = -1.0f, monCacheLpKey = -1.0f, monCacheBpKey = -1.0f;
     float monCacheHpQKey = -1.0f, monCacheLpQKey = -1.0f, monCacheBpQKey = -1.0f; // v0.81
     int monCacheSlopeKey = -1; // v0.83
+    // v0.84: fase lineal de escucha (FIR post-loop, solo salida; no toca mediciones/FIFO)
+    juce::dsp::FIR::Filter<float> monFirHp[2], monFirLp[2], monFirBp[2];
+    float monFirHpKey = -1.0f, monFirLpKey = -1.0f, monFirBpKey = -1.0f;
+    float monFirHpQKey = -1.0f, monFirLpQKey = -1.0f, monFirBpQKey = -1.0f;
+    int monFirSlopeKey = -1;
+    bool monFirPhaseKey = false;
+    juce::uint32 monFirLastBuildMs = 0;
     std::vector<float> vuTestL, vuTestR;
     double vuTestPhase = 0.0;
     unsigned long long vuTestBurstPos = 0;

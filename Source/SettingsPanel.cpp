@@ -115,6 +115,7 @@ namespace
         { "Monitor", ParamIDs::monitorLpQ,       "LP Q"          }, // v0.83
         { "Monitor", ParamIDs::monitorBpQ,       "BP Q"          }, // v0.83
         { "Monitor", ParamIDs::monitorSlope,     "Slope"         }, // v0.83
+        { "Monitor", ParamIDs::monitorPhase,     "Phase"         }, // v0.84
 
         // ---- Phase -------------------------------------------------------
         { "Phase", ParamIDs::phaseScopeDisplayMode,   "Display"     },
@@ -188,7 +189,8 @@ namespace
             { ParamIDs::monitorHpQ, "Q del high-pass de monitor. 1.0 = Q REAL maximally plana (Butterworth, sin pico junto al corte); la interna del biquad es la mostrada x 0.7071. Valores mayores agregan resonancia en el corte. Fija por defecto: el nodo del grafico ya no la mueve." },
             { ParamIDs::monitorLpQ, "Q del low-pass de monitor. 1.0 = Q REAL maximally plana (Butterworth, sin pico); ver HP Q." },
             { ParamIDs::monitorBpQ, "Q del band-pass de monitor (ancho de banda alrededor del centro). 1.0 = banda ancha suave; valores altos = banda estrecha." },
-            { ParamIDs::monitorSlope, "Pendiente de los filtros de monitor: 12 dB/oct (una seccion; el BP usa dos) o 24 dB/oct (el doble de secciones en cascada)." }, // v0.83
+            { ParamIDs::monitorSlope, "Pendiente de los filtros de monitor: 12 a 96 dB/oct en pasos de 12 (secciones en cascada; el BP usa el doble). A 96 dB/oct el BP son 16 secciones: curva muy cerrada." }, // v0.83, v0.84
+            { ParamIDs::monitorPhase, "Fase de los filtros de escucha: minima (biquads, sin latencia) o lineal (FIR sinc con fase lineal; agrega ~511 muestras de retardo solo en la escucha filtrada, no en las mediciones). La magnitud dibujada es la misma." }, // v0.84
             { ParamIDs::vuTestMode, "Senal de prueba INTERNA solo para el panel VU/RMS (no sale por audio, no entra en LUFS ni en el analisis): tono 1 kHz a -18 dBFS RMS (debe leer 0 VU con la calibracion de fabrica), rafagas de 100 ms o tono de 50 Hz." },
             { ParamIDs::phaseScopeDisplayMode, "Modo de dibujo del phase scope (puntos o lineas), segun las opciones." },
             { ParamIDs::phaseScopeResolution, "Resolucion del phase scope: cuantos puntos dibuja por cuadro." },

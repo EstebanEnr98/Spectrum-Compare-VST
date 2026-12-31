@@ -1710,6 +1710,7 @@ private:
     int monitorSlopeIndex() const; // v0.83: 0=12 dB/oct, 1=24 dB/oct
     void showMonitorFilterBox(); // v0.83: panel de frecuencias tipo imagen 2
     void refreshMonitorFilterButtons(); // v0.83
+    void applyListenPreset (int idx); // v0.84: mismas secciones que el panel Filtros
     void drawSpectrumSections (juce::Graphics&); // v0.81
     void tonalCaptureAndPercentiles();
     void drawTonalBalance (juce::Graphics&);
@@ -2043,6 +2044,7 @@ public:
     // Band audition visibility. While a fixed band is soloed the graph only
     // shows that band so the picture matches what is being heard.
     bool bandAuditionActive() const;
+    bool soloFromKeyboard = false; // v0.84: solo por banda activado con 1-9 (sin el dibujo grande de la curva)
     bool bandAuditionIncludes (float hz) const;
 
     // Bubble/mark visibility. An empty filter shows every bubble and mark in
@@ -2240,6 +2242,7 @@ public:
     // v0.78/v0.81: monitor HP/LP (escucha). v0.81: toggles; la frecuencia y
     // la Q se arrastran desde la curva del grafico (sin presets fijos).
     JoinedButton hpFilterBtn{ "HP" }, bpFilterBtn{ "BP" }, lpFilterBtn{ "LP" }, filterBoxBtn{ scUtf8 ("Filtros\u2026") }; // v0.83: + BP y panel
+    juce::TextButton listenPresetBtns[6]; // v0.84: Secciones de escucha directas en la caja FILTROS
     juce::Slider menuGainA, menuGainB, menuGainTrack;
     float refOpacityMul = 1.0f;
     PresetComboBox songs;

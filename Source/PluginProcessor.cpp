@@ -167,6 +167,74 @@ void SpectrumProcessor::releaseResources()
 }
 
 //==============================================================================
+// v0.84: coeficientes FIR sinc con ventana Blackman para la fase lineal de
+// escucha (HP/LP/BP de monitor). La longitud crece con la pendiente hasta
+// 1023 taps (retardo de grupo ~511 muestras solo en la escucha filtrada).
+static int firTapsForSlope (int idx)
+{
+    static const int taps[] = { 255, 383, 511, 767, 1023, 1023, 1023, 1023 };
+    return taps[juce::jlimit (0, 7, idx)];
+}
+
+static std::vector<float> makeFirLowPassRaw (double sr, double fc, int taps, bool normalizeDc)
+{
+    std::vector<float> h; h.resize (size_t (taps));
+    const int mid = taps / 2;
+    const double n1 = juce::jmax (1, taps - 1);
+    double sum = 0.0;
+    for (int i = 0; i < taps; ++i)
+    {
+        const double m = double (i - mid);
+        const double x = 2.0 * fc / sr * m;
+        const double sinc = std::abs (x) < 1.0e-12 ? 1.0
+            : std::sin (juce::MathConstants<double>::pi * x) / (juce::MathConstants<double>::pi * x);
+        const double ph = juce::MathConstants<double>::twoPi * double (i) / n1;
+        const double win = 0.42 - 0.5 * std::cos (ph) + 0.08 * std::cos (2.0 * ph);
+        h[size_t (i)] = float (2.0 * fc / sr * sinc * win);
+        sum += double (h[size_t (i)]);
+    }
+    if (normalizeDc && std::abs (sum) > 1.0e-12)
+        for (auto& v : h)
+            v = float (v / sum);
+    return h;
+}
+
+static std::vector<float> makeFirHighPassCoeffs (double sr, double fc, int taps)
+{
+    auto h = makeFirLowPassRaw (sr, fc, taps, false);
+    const int mid = taps / 2;
+    for (int i = 0; i < taps; ++i)
+        h[size_t (i)] = float ((i == mid ? 1.0 : 0.0) - double (h[size_t (i)]));
+    double alt = 0.0; // respuesta en Nyquist: normalizar ahi
+    for (int i = 0; i < taps; ++i)
+        alt += double (h[size_t (i)]) * ((i & 1) != 0 ? -1.0 : 1.0);
+    if (std::abs (alt) > 1.0e-9)
+        for (auto& v : h)
+            v = float (v / std::abs (alt));
+    return h;
+}
+
+static std::vector<float> makeFirBandPassCoeffs (double sr, double lo, double hi, double fc, int taps)
+{
+    auto a = makeFirLowPassRaw (sr, hi, taps, false);
+    auto b = makeFirLowPassRaw (sr, lo, taps, false);
+    std::vector<float> h; h.resize (size_t (taps));
+    for (int i = 0; i < taps; ++i)
+        h[size_t (i)] = float (double (a[size_t (i)]) - double (b[size_t (i)]));
+    const double w = juce::MathConstants<double>::twoPi * fc / sr; // normalizar a 0 dB en el centro
+    double re = 0.0, im = 0.0;
+    for (int i = 0; i < taps; ++i)
+    {
+        re += double (h[size_t (i)]) * std::cos (w * double (i));
+        im -= double (h[size_t (i)]) * std::sin (w * double (i));
+    }
+    const double mag = std::sqrt (re * re + im * im);
+    if (mag > 1.0e-9)
+        for (auto& v : h)
+            v = float (v / mag);
+    return h;
+}
+
 // v0.23 fix: kernel sinc enventanado (Kaiser beta6.5) para el re-muestreo
 // de la referencia. Validado por simulacion: +-0.004 dB hasta20k y
 // espurios < -67 dB (44.1<->48), contra el droop de -1 a -3 dB del
@@ -445,6 +513,20 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     monCacheHpKey = monCacheLpKey = monCacheBpKey = -1.0f;
     monCacheHpQKey = monCacheLpQKey = monCacheBpQKey = -1.0f; // v0.81
     monCacheSlopeKey = -1; // v0.83
+    {   // v0.84: FIRs de fase lineal (1 canal c/u, L/R por separado)
+        juce::dsp::ProcessSpec spec;
+        spec.sampleRate = currentSampleRate;
+        spec.maximumBlockSize = juce::uint32 (juce::jmax (1, samplesPerBlock));
+        spec.numChannels = 1;
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            monFirHp[ch].prepare (spec); monFirLp[ch].prepare (spec); monFirBp[ch].prepare (spec);
+            monFirHp[ch].reset(); monFirLp[ch].reset(); monFirBp[ch].reset();
+        }
+        monFirHpKey = monFirLpKey = monFirBpKey = -1.0f;
+        monFirHpQKey = monFirLpQKey = monFirBpQKey = -1.0f;
+        monFirSlopeKey = -1; monFirPhaseKey = false; monFirLastBuildMs = 0;
+    }
 
 }
 
@@ -1086,10 +1168,12 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const bool monLpOn = flag (ParamIDs::monitorLpEnabled);
     const bool monBpOn = flag (ParamIDs::monitorBpEnabled); // v0.83
     int monHpSec = 1, monLpSec = 1, monBpSec = 2; // v0.83: secciones en cascada segun pendiente
+    bool monLinPhase = false; // v0.84: fase lineal FIR en la salida de escucha (post-loop)
     if (monHpOn || monLpOn || monBpOn)
     {
         const double monSr = juce::jmax (1.0, sampleRate.load());
-        const int slopeIdx = juce::jlimit (0, 1, int (getApvts().getRawParameterValue (ParamIDs::monitorSlope)->load() + 0.5f));
+        const int slopeIdx = juce::jlimit (0, 7, int (getApvts().getRawParameterValue (ParamIDs::monitorSlope)->load() + 0.5f)); // v0.84: 12..96 dB/oct
+        monLinPhase = int (getApvts().getRawParameterValue (ParamIDs::monitorPhase)->load() + 0.5f) >= 1; // v0.84
         monHpSec = slopeIdx + 1;
         monLpSec = slopeIdx + 1;
         monBpSec = 2 * (slopeIdx + 1);
@@ -1132,8 +1216,8 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 const Biquad proto = Biquad::lowPass (f, float (monSr), qd * 0.70710678f);
                 for (int sec = 0; sec < monLpSec; ++sec)
                 {
-                    monitorFilters[size_t (4 + sec * 2 + 0)] = proto;
-                    monitorFilters[size_t (4 + sec * 2 + 1)] = proto;
+                    monitorFilters[size_t (16 + sec * 2 + 0)] = proto; // v0.84: LP arranca en 16
+                    monitorFilters[size_t (16 + sec * 2 + 1)] = proto;
                 }
             }
         }
@@ -1152,14 +1236,70 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 const Biquad proto = Biquad::bandPass (f, qd * 0.70710678f, float (monSr));
                 for (int sec = 0; sec < monBpSec; ++sec)
                 {
-                    monitorFilters[size_t (8 + sec * 2 + 0)] = proto;
-                    monitorFilters[size_t (8 + sec * 2 + 1)] = proto;
+                    monitorFilters[size_t (32 + sec * 2 + 0)] = proto; // v0.84: BP arranca en 32
+                    monitorFilters[size_t (32 + sec * 2 + 1)] = proto;
                 }
             }
         }
         else if (monCacheBpKey != -2.0f)
         {
             monCacheBpKey = -2.0f;
+        }
+
+        if (monLinPhase) // v0.84: coeficientes FIR (escucha); throttle 40 ms al arrastrar nodos
+        {
+            const auto nowMs = juce::Time::getMillisecondCounter();
+            if (nowMs - monFirLastBuildMs >= 40)
+            {
+                monFirLastBuildMs = nowMs;
+                const int taps = firTapsForSlope (slopeIdx);
+                const bool slopeOrPhaseChanged = slopeIdx != monFirSlopeKey || monFirPhaseKey != monLinPhase;
+                auto setCoeffs = [] (juce::dsp::FIR::Filter<float>* firs, const std::vector<float>& c)
+                {
+                    auto ptr = juce::dsp::FIR::Coefficients<float>::Ptr (
+                        new juce::dsp::FIR::Coefficients<float> (c.data(), c.size()));
+                    for (int ch = 0; ch < 2; ++ch)
+                    {
+                        firs[ch].coefficients = ptr;
+                        firs[ch].reset();
+                    }
+                };
+                if (monHpOn)
+                {
+                    const float f = param (ParamIDs::monitorHpFreq);
+                    const float qd = param (ParamIDs::monitorHpQ);
+                    if (f != monFirHpKey || qd != monFirHpQKey || slopeOrPhaseChanged)
+                    {
+                        monFirHpKey = f; monFirHpQKey = qd;
+                        setCoeffs (monFirHp, makeFirHighPassCoeffs (monSr, f, taps));
+                    }
+                }
+                if (monLpOn)
+                {
+                    const float f = param (ParamIDs::monitorLpFreq);
+                    const float qd = param (ParamIDs::monitorLpQ);
+                    if (f != monFirLpKey || qd != monFirLpQKey || slopeOrPhaseChanged)
+                    {
+                        monFirLpKey = f; monFirLpQKey = qd;
+                        setCoeffs (monFirLp, makeFirLowPassRaw (monSr, f, taps, true));
+                    }
+                }
+                if (monBpOn)
+                {
+                    const float fc = param (ParamIDs::monitorBpFreq);
+                    const float qd = param (ParamIDs::monitorBpQ);
+                    if (fc != monFirBpKey || qd != monFirBpQKey || slopeOrPhaseChanged)
+                    {
+                        monFirBpKey = fc; monFirBpQKey = qd;
+                        const float bw = fc / juce::jmax (0.05f, qd);
+                        const float lo = juce::jmax (5.0f, fc - 0.5f * bw);
+                        const float hi = juce::jmin (float (monSr * 0.49), fc + 0.5f * bw);
+                        setCoeffs (monFirBp, makeFirBandPassCoeffs (monSr, lo, hi, fc, taps));
+                    }
+                }
+                monFirSlopeKey = slopeIdx;
+                monFirPhaseKey = monLinPhase;
+            }
         }
     }
 
@@ -1629,37 +1769,51 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             outL = outR = onlyR;
         }
 
-        if (monHpOn)
+        if (monHpOn && ! monLinPhase) // v0.84: en lineal va el FIR post-loop
         {
-            outL = monitorFilters[0].process (outL);
-            outR = monitorFilters[1].process (outR);
-            if (monHpSec > 1)
+            for (int sec = 0; sec < monHpSec; ++sec)
             {
-                outL = monitorFilters[2].process (outL);
-                outR = monitorFilters[3].process (outR);
+                outL = monitorFilters[size_t (0 + sec * 2 + 0)].process (outL);
+                outR = monitorFilters[size_t (0 + sec * 2 + 1)].process (outR);
             }
         }
-        if (monLpOn)
+        if (monLpOn && ! monLinPhase) // v0.84
         {
-            outL = monitorFilters[4].process (outL);
-            outR = monitorFilters[5].process (outR);
-            if (monLpSec > 1)
+            for (int sec = 0; sec < monLpSec; ++sec)
             {
-                outL = monitorFilters[6].process (outL);
-                outR = monitorFilters[7].process (outR);
+                outL = monitorFilters[size_t (16 + sec * 2 + 0)].process (outL);
+                outR = monitorFilters[size_t (16 + sec * 2 + 1)].process (outR);
             }
         }
-        if (monBpOn) // v0.83
+        if (monBpOn && ! monLinPhase) // v0.83, v0.84: lineal por FIR
         {
             for (int sec = 0; sec < monBpSec; ++sec)
             {
-                outL = monitorFilters[size_t (8 + sec * 2 + 0)].process (outL);
-                outR = monitorFilters[size_t (8 + sec * 2 + 1)].process (outR);
+                outL = monitorFilters[size_t (32 + sec * 2 + 0)].process (outL);
+                outR = monitorFilters[size_t (32 + sec * 2 + 1)].process (outR);
             }
         }
 
         buffer.setSample (0, i, outL);
         if (numCh > 1) buffer.setSample (1, i, outR);
+    }
+
+    if (monLinPhase) // v0.84: fase lineal de escucha (FIR por bloque; no toca mediciones ni la FIFO, solo la salida)
+    {
+        auto block = juce::dsp::AudioBlock<float> (buffer);
+        auto runFirs = [&block] (juce::dsp::FIR::Filter<float>* firs)
+        {
+            const int nch = juce::jmin (2, int (block.getNumChannels()));
+            for (int ch = 0; ch < nch; ++ch)
+            {
+                auto chBlock = block.getSingleChannelBlock (size_t (ch));
+                juce::dsp::ProcessContextReplacing<float> ctx (chBlock);
+                firs[ch].process (ctx);
+            }
+        };
+        if (monHpOn) runFirs (monFirHp);
+        if (monLpOn) runFirs (monFirLp);
+        if (monBpOn) runFirs (monFirBp);
     }
 
     // Metering results (accumulated in the mix loop above) and peak publishing.
