@@ -504,6 +504,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         else if (k == "eqCopy")       copyEqSuggestToClipboard();
     };
     refOpacityMul = juce::jlimit (0.1f, 1.0f, float (int (processor.getUiSetting ("refOpacity", 100))) * 0.01f); // v0.84: Ajustes > Analyzer (defecto 100 %)
+    { static const float menuSizes[] = { 15.0f, 17.0f, 20.0f }; menuLookAndFeel.itemFontSize = menuSizes[juce::jlimit (0, 2, int (processor.getUiSetting ("menuTextSizeIdx", 0)))]; } // v0.84: Ajustes > General
     settingsPanel.customComboState = [this] (const juce::String& key) -> int
     {
         if (key == "eqAvg")     return eqAvgIdx; // v0.81
@@ -525,6 +526,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
             const int pct = juce::jlimit (10, 100, int (processor.getUiSetting ("refOpacity", 100)));
             return juce::jlimit (0, 9, (100 - pct) / 10);
         }
+        if (key == "menuText") return juce::jlimit (0, 2, int (processor.getUiSetting ("menuTextSizeIdx", 0))); // v0.84: Ajustes > General
         return 0;
     };
     settingsPanel.onCustomCombo = [this] (const juce::String& key, int v)
@@ -547,6 +549,13 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
             processor.setUiSetting ("refOpacity", pct);
             refOpacityMul = float (pct) * 0.01f;
             repaint();
+        }
+        else if (key == "menuText") // v0.84: Ajustes > General, tamano del texto de menus
+        {
+            static const float menuSizes[] = { 15.0f, 17.0f, 20.0f };
+            const int idx = juce::jlimit (0, 2, v);
+            processor.setUiSetting ("menuTextSizeIdx", idx);
+            menuLookAndFeel.itemFontSize = menuSizes[idx];
         }
     };
 
@@ -693,6 +702,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     setResizeLimits (800, 650, 1800, 1200);
     setOpaque (true);
     setLookAndFeel (&menuLookAndFeel);
+    juce::LookAndFeel::setDefaultLookAndFeel (&menuLookAndFeel); // v0.84: todo PopupMenu (engranaje, presets, references) usa el tema neutro, no el default azulado de JUCE
 
     // Style combo boxes
     juce::ComboBox* comboBoxes[] = {&analyzerProfile, &mode, &hold, &refs, &genre, &element,
@@ -1152,6 +1162,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     favoriteButton.onClick = [this] { toggleFavorite(); };
     favoriteButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff4b3b1f));
     songs.buildFolders = [this] (juce::PopupMenu& menu) { buildPresetFolderMenu (menu); };
+    songs.onLibraryRequested = [this] { showReferenceLibrary(); }; // v0.84: atajo desde el menu de presets
     updateFavoriteButton();
 
     songs.setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff2b2b2b));
@@ -1727,6 +1738,8 @@ SpectrumEditor::~SpectrumEditor()
     if (bankThread.joinable())
         bankThread.join();
     processor.vizTab.store (3);   // v0.42: no seguir analizando al cerrar
+    if (&juce::LookAndFeel::getDefaultLookAndFeel() == &menuLookAndFeel)
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr); // v0.84
     setLookAndFeel (nullptr);
 }
 
@@ -2646,6 +2659,7 @@ void SpectrumEditor::showSettingsMenu()
     addOptions ("Perfil del analizador", analyzerProfile, 19); // v0.84: el combo ya no se muestra en la ventana
     addOptions ("Cantidad de barras (normal)", bands, 10);
 
+    menu.addItem (15208, scUtf8 ("Biblioteca de referencias...")); // v0.84: directo en la raiz del engranaje (ademas del submenu Banco)
     menu.addSeparator();
     // Band view toggle lives at the root of the front menu, not in a submenu.
     menu.addItem (14001, scUtf8 ("Vista por bandas (mezcla / ref / delta)"),
@@ -7977,9 +7991,15 @@ void SpectrumEditor::ReferenceLibraryPanel::FilterModel::selectedRowsChanged (in
 
 // v0.84: barra de titulo propia oscura para las ventanas del plugin; con la
 // barra nativa de Windows salia blanca y no combinaba con la interfaz.
-class DarkTitleLookAndFeel : public juce::LookAndFeel_V4
+class DarkTitleLookAndFeel : public ScMenuLookAndFeel // v0.84: hereda el tema de menus neutro para los popups dentro de estas ventanas
 {
 public:
+    DarkTitleLookAndFeel ()
+    {
+        getCurrentColourScheme().setUIColour (juce::LookAndFeel_V4::ColourScheme::widgetBackground,
+                                              juce::Colour (0xff2e2e2e)); // v0.84: botones de titulo neutros, sin el azulado default
+    }
+
     void drawDocumentWindowTitleBar (juce::DocumentWindow& window, juce::Graphics& g,
                                      int w, int h, int titleX, int titleW,
                                      const juce::Image*, bool) override
@@ -8005,6 +8025,13 @@ public:
         setLookAndFeel (&titleLookAndFeel);
         setUsingNativeTitleBar (false); // v0.84: sin barra blanca nativa de Windows
         setTitleBarHeight (26);
+        if (auto* cb = getCloseButton()) // v0.84: la X neutra (antes fondo azulado y X roja del tema default)
+        {
+            cb->setColour (juce::TextButton::buttonColourId,   juce::Colour (0xff2e2e2e));
+            cb->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff454545));
+            cb->setColour (juce::TextButton::textColourOffId,  juce::Colour (0xffd0d0d0));
+            cb->setColour (juce::TextButton::textColourOnId,   juce::Colour (0xffffffff));
+        }
         setContentNonOwned (&panel, false);
         setResizable (true, true);
         setResizeLimits (740, 420, 2400, 1600);
@@ -13630,6 +13657,8 @@ void SpectrumEditor::buildPresetFolderMenu (juce::PopupMenu& menu)
     if (customPresets.size() > 0)
         menu.addSectionHeader (scUtf8 ("Espacio de trabajo"));
     menu.addItem (1, "Sin preset", true, selected == 1);
+    menu.addSeparator();
+    menu.addItem (19001, scUtf8 ("Biblioteca de referencias...")); // v0.84: atajo visible; PresetComboBox lo intercepta (no es un preset)
 }
 
 void SpectrumEditor::updateFavoriteButton()
@@ -15683,6 +15712,13 @@ public:
         setLookAndFeel (&titleLookAndFeel);
         setUsingNativeTitleBar (false); // v0.84: sin barra blanca nativa de Windows
         setTitleBarHeight (26);
+        if (auto* cb = getCloseButton()) // v0.84: la X neutra (antes fondo azulado y X roja del tema default)
+        {
+            cb->setColour (juce::TextButton::buttonColourId,   juce::Colour (0xff2e2e2e));
+            cb->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff454545));
+            cb->setColour (juce::TextButton::textColourOffId,  juce::Colour (0xffd0d0d0));
+            cb->setColour (juce::TextButton::textColourOnId,   juce::Colour (0xffffffff));
+        }
         setContentNonOwned (&panel, false);
         setResizable (true, false);
         setResizeLimits (360, 380, 760, 1400);
@@ -15741,6 +15777,13 @@ public:
         setLookAndFeel (&titleLookAndFeel);
         setUsingNativeTitleBar (false); // v0.84: sin barra blanca nativa de Windows
         setTitleBarHeight (26);
+        if (auto* cb = getCloseButton()) // v0.84: la X neutra (antes fondo azulado y X roja del tema default)
+        {
+            cb->setColour (juce::TextButton::buttonColourId,   juce::Colour (0xff2e2e2e));
+            cb->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff454545));
+            cb->setColour (juce::TextButton::textColourOffId,  juce::Colour (0xffd0d0d0));
+            cb->setColour (juce::TextButton::textColourOnId,   juce::Colour (0xffffffff));
+        }
         setContentNonOwned (&panel, false);
         setResizable (true, true);
         setResizeLimits (860, 430, 1700, 980);

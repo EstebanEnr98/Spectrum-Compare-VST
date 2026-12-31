@@ -275,6 +275,7 @@ namespace
             { "tonalOnly", "Solo tonal: oculta las barras/curvas en vivo de la mezcla y la referencia (y el snapshot); sobre el grafico queda solo el mapa tonal p10-p90 contra la grilla. Al activarlo se enciende el mapa tonal." }, // v0.81
             { "lufsReset", "Reinicia la medicion LUFS completa (integrado, maximos, LRA, por canal, TP y detectores QC)." },
             { "resetBands", "Reinicia el estado de bandas del RTA (picos retenidos, RMS y promedios) y limpia las curvas en vivo." }, // v0.84
+            { "menuText", "Tamano del texto de los menus (engranaje, presets y referencias): Normal, Grande o Muy grande. Por defecto: Normal." }, // v0.84
             { "accent", "Color de acento de la interfaz y del analizador: curva del espectro, subrayados de botones activos, Lissajous y fase. La aguja del VU y las barras LUFS no cambian. Por defecto: cian actual." }, // v0.84
             { "refColour", "Color de la curva y las barras de la referencia (B), y de su contorno en el mapa tonal. Por defecto: el del eje elegido (Logic/T-Racks)." }, // v0.84
             { "refOpacity", "Opacidad del grafico de la referencia (B) en el analizador: barras y curvas. Por defecto 100 % (el aspecto habitual, con el color por defecto del eje Logic/T-Racks); bajala para hacer el versus contra la mezcla A sin que la referencia tape. El color se elige en la fila anterior." }, // v0.84
@@ -330,6 +331,8 @@ MeteringSettingsPanel::~MeteringSettingsPanel() = default;
 
 void MeteringSettingsPanel::build()
 {
+    if (! groupNames.contains ("General")) groupNames.add ("General"); // v0.84: General primero, arriba de Analyzer
+
     for (const auto& d : kDefs)
         if (! groupNames.contains (d.group))
             groupNames.add (d.group);
@@ -520,6 +523,7 @@ void MeteringSettingsPanel::build()
         addToggleRow ("Promedio de slots", "deltaAvg",   gDelta);
         addToggleRow ("Nivelar A/B por ventana (interno)", "refNormLufs", gDelta); // v0.84: antes "a -14 LUFS (integrado)"
 
+        addComboRow ("Tamano del texto de menus", "menuText", { "Normal", "Grande", "Muy grande" }, gGen); // v0.84: engranaje/presets/referencias
         addActionRow ("Acerca de",             "about",        gGen);
         addActionRow ("Exportar PNG",          "png",          gGen);
         addActionRow ("Exportar CSV",          "csv",          gGen);

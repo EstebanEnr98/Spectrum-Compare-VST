@@ -37,6 +37,7 @@ class PresetComboBox : public WheelComboBox // v0.76 (rebuild): rueda circular
 {
 public:
     std::function<void (juce::PopupMenu&)> buildFolders;
+    std::function<void()> onLibraryRequested; // v0.84: atajo a la biblioteca desde este menu
 
     void showPopup() override
     {
@@ -58,7 +59,12 @@ public:
                                 if (safe == nullptr)
                                     return;
 
-                                if (result > 0)
+                                if (result == 19001) // v0.84: Biblioteca de referencias (no es un preset)
+                                {
+                                    if (safe->onLibraryRequested != nullptr)
+                                        safe->onLibraryRequested();
+                                }
+                                else if (result > 0)
                                     safe->setSelectedId (result, juce::sendNotificationSync);
 
                                 // ComboBox::showPopupIfNotActive() marked the
@@ -1118,6 +1124,8 @@ private:
 class ScMenuLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
+    float itemFontSize = 15.0f; // v0.84: Ajustes > General ("menuText"); antes fijo en 13
+
     void drawPopupMenuBackground (juce::Graphics& g, int width, int height) override
     {
         g.fillAll (juce::Colours::transparentBlack);
@@ -1126,17 +1134,17 @@ public:
                                        juce::jmax (1.0f, float (height) - 1.0f));
         g.setColour (juce::Colour (0xff1a1a1a));
         g.fillRoundedRectangle (r, 9.0f);
-        g.setColour (juce::Colour (0xff3e5568));
+        g.setColour (juce::Colour (0xff3d3d3d)); // v0.84: borde neutro (antes azulado)
         g.drawRoundedRectangle (r, 9.0f, 1.0f);
-        g.setColour (juce::Colour (0x1acfe4f2));
+        g.setColour (juce::Colour (0x14ffffff));
         g.drawHorizontalLine (1, 13.0f, float (juce::jmax (14, width - 13)));
     }
 
     void drawPopupMenuSectionHeader (juce::Graphics& g, const juce::Rectangle<int>& area,
                                      const juce::String& sectionName) override
     {
-        g.setColour (juce::Colour (0xff7f95a6));
-        g.setFont (juce::Font (11.0f, juce::Font::bold));
+        g.setColour (juce::Colour (0xff8f8f8f));
+        g.setFont (juce::Font (juce::jmax (12.0f, itemFontSize - 2.0f), juce::Font::bold));
         g.drawFittedText (sectionName.toUpperCase(),
                           area.getX() + 14, area.getY() + 2,
                           area.getWidth() - 20, area.getHeight() - 2,
@@ -1163,9 +1171,9 @@ public:
         auto r = area.reduced (4, 1);
         if (isHighlighted && isActive)
         {
-            g.setColour (juce::Colour (0xff2a465b));
+            g.setColour (juce::Colour (0xff2e2e2e)); // v0.84: highlight neutro
             g.fillRoundedRectangle (r.toFloat(), 5.0f);
-            g.setColour (juce::Colour (0x40eea63a));
+            g.setColour (juce::Colour (0xff4d4d4d));
             g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 5.0f, 1.0f);
         }
 
@@ -1188,22 +1196,22 @@ public:
         }
 
         auto textColour = textColourToUse != nullptr ? *textColourToUse
-                                                     : juce::Colour (0xffd7e3ec);
+                                                     : juce::Colour (0xffe3e3e3);
         if (! isActive)
-            textColour = juce::Colour (0xff6f8394);
+            textColour = juce::Colour (0xff7a7a7a);
         else if (isTicked)
             textColour = juce::Colour (0xffffd98a);
         else if (isHighlighted)
-            textColour = juce::Colour (0xfff0f6fa);
+            textColour = juce::Colour (0xffffffff);
 
         g.setColour (textColour);
-        g.setFont (juce::Font (13.0f));
+        g.setFont (juce::Font (itemFontSize)); // v0.84
         g.drawFittedText (text, textArea, juce::Justification::centredLeft, 1);
 
         if (shortcutKeyText.isNotEmpty())
         {
-            g.setColour (juce::Colour (0xff8799a7));
-            g.setFont (juce::Font (11.0f));
+            g.setColour (juce::Colour (0xff8a8a8a));
+            g.setFont (juce::Font (juce::jmax (11.0f, itemFontSize - 2.0f)));
             g.drawFittedText (shortcutKeyText, textArea, juce::Justification::centredRight, 1);
         }
 
@@ -1217,7 +1225,7 @@ public:
             chevron.lineTo (x + h * 0.55f, cy);
             chevron.lineTo (x, cy + h * 0.5f);
             g.setColour (isHighlighted ? juce::Colour (0xffeea63a)
-                                       : juce::Colour (0xff7f95a6));
+                                       : juce::Colour (0xff8f8f8f));
             g.strokePath (chevron, juce::PathStrokeType (1.8f));
         }
     }
@@ -1231,7 +1239,7 @@ public:
                                                          idealWidth, idealHeight);
         if (! isSeparator)
         {
-            idealHeight = 28;
+            idealHeight = juce::roundToInt (28.0f * itemFontSize / 13.0f); // v0.84: la altura escala con el texto
             idealWidth = juce::jmax (200, idealWidth + 34);
         }
     }
