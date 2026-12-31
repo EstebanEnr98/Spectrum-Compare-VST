@@ -780,6 +780,7 @@ void SpectrumProcessor::prepareToPlay (double sr, int samplesPerBlock)
     refLoudnessOwner = nullptr;
     refLoudnessChannels = 0;
     refLoudnessSamples = 0;
+    refLoudGateSeen = false; refLoudnessQueryCounter = 0; // tier B
     refLufsIntegratedLive.store (-120.0f, std::memory_order_relaxed);
     refTruePeakLiveDb.store (-120.0f, std::memory_order_relaxed); // v0.84
 
@@ -939,6 +940,8 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const bool vizAnalysisOn = (vizMaskNow & kVizSpectrum) != 0;
     const bool vizDrOn = vizMeterOn || vizSpecOn; // DR14 tambien se muestra en la sub-barra del espectrograma
     const bool editorVisibleOn = vizMaskNow != 0;
+    const bool scopeOn = scopeCaptureOn.load (std::memory_order_relaxed) != 0; // tier B: anillo Masterscope solo a la vista
+    const bool latCapOn = latencyCaptureOn.load (std::memory_order_relaxed) != 0; // tier B: captura de latencia armada
     if (vizMaskNow != prevUiVizMask)
     {
         const int rising = vizMaskNow & ~prevUiVizMask;
@@ -987,6 +990,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             meterLufsR.store (-120.0f, std::memory_order_relaxed);
             refLoudnessOwner = nullptr;
             refLoudnessSamples = 0;
+            refLoudGateSeen = false; refLoudnessQueryCounter = 0; // tier B
         }
         prevUiVizMask = vizMaskNow;
     }
@@ -1443,8 +1447,11 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                            || (warmSReady && !loudnessWarmSSeen);
     loudnessWarmMSeen = loudnessWarmMSeen || warmMReady;
     loudnessWarmSSeen = loudnessWarmSSeen || warmSReady;
-    const bool loudnessDoQuery = warmCrossed
-        || (loudnessQueryCounter & uint32_t (loudnessN - 1)) == 0u; // tier A: loudnessN es potencia de 2
+    const bool loudReopened = editorVisibleOn && ! loudEditorPrevOn; // tier B: forzar query al reabrir
+    loudEditorPrevOn = editorVisibleOn;
+    const bool loudnessDoQuery = editorVisibleOn
+        && (warmCrossed || loudReopened
+            || (loudnessQueryCounter & uint32_t (loudnessN - 1)) == 0u); // tier B: editor cerrado => sin queries (el feed sigue)
     ++loudnessQueryCounter;
 
     if (loudnessState == nullptr)
@@ -1760,6 +1767,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         refLoudnessOwner = ref;
         refLoudnessChannels = ref ? juce::jlimit (1, 2, ref->audio.getNumChannels()) : 0;
         refLoudnessSamples = 0;
+        refLoudGateSeen = false; refLoudnessQueryCounter = 0; // tier B
         refLufsIntegratedLive.store (-120.0f, std::memory_order_relaxed);
         refTruePeakLiveDb.store (-120.0f, std::memory_order_relaxed); // v0.84: TP vivo se reinicia con la referencia
         if (ref != nullptr && refLoudnessChannels > 0)
@@ -2123,8 +2131,9 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 rLR += double (rl) * rr;
                 ++refN;
                 // v0.22 Masterscope: ventana mono de la referencia.
-                scopeRefData[size_t ((scopeBase + (unsigned) i) & kScopeMask)]
-                    .store (0.5f * (rl + rr), std::memory_order_relaxed);
+                if (scopeOn) // tier B: sin osciloscopio a la vista no se escribe el anillo
+                    scopeRefData[size_t ((scopeBase + (unsigned) i) & kScopeMask)]
+                        .store (0.5f * (rl + rr), std::memory_order_relaxed);
                 // v0.23 fix: alimenta el ebur128 de la referencia con estas
                 // mismas muestras (stream B) para el LUFS vivo.
                 if (refLoudnessState != nullptr && editorVisibleOn) // v0.84 opt: LUFS vivo de B solo a la vista
@@ -2140,14 +2149,15 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 }
             }
 
-            if (i < int (latencyBlockMix.size()))
+            if (latCapOn && i < int (latencyBlockMix.size())) // tier B: captura armada solo con editor visible
             {
                 latencyBlockMix[size_t (i)] = 0.5f * (lv + rv);
                 latencyBlockRef[size_t (i)] = 0.5f * (rl + rr);
             }
             // v0.22 Masterscope: ventana mono de la mezcla.
-            scopeMixData[size_t ((scopeBase + (unsigned) i) & kScopeMask)]
-                .store (0.5f * (lv + rv), std::memory_order_relaxed);
+            if (scopeOn) // tier B: sin osciloscopio a la vista no se escribe el anillo
+                scopeMixData[size_t ((scopeBase + (unsigned) i) & kScopeMask)]
+                    .store (0.5f * (lv + rv), std::memory_order_relaxed);
 
             if (! useHostPosition && refPlayingNow)
             {
@@ -2418,15 +2428,22 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     {
         refLoudnessSamples += size_t (refScratchFrames);
         const size_t refLoudGate = size_t (std::ceil (pluginSr * 0.4)); // tier A: mismo valor, una vez por bloque
+        bool refLoudDue = false; // tier B: cadencia loudnessN como la mezcla; inmediata al cruzar el warmup
+        if (refLoudnessSamples >= refLoudGate)
+        {
+            if (! refLoudGateSeen) { refLoudGateSeen = true; refLoudDue = true; }
+            else if ((refLoudnessQueryCounter & uint32_t (loudnessN - 1)) == 0u) refLoudDue = true;
+        }
+        ++refLoudnessQueryCounter;
         double refIntegrated = -120.0;
-        if (refLoudnessSamples >= refLoudGate
+        if (refLoudDue
             && ebur128_loudness_global (refLoudnessState, &refIntegrated) == EBUR128_SUCCESS
             && std::isfinite (refIntegrated))
             refLufsIntegratedLive.store (float (refIntegrated), std::memory_order_relaxed);
         // v0.84: TP verdadero EN VIVO de la referencia (maximo acumulado del
         // stream B, oversampling 4x de libebur128): alimenta el modo
         // "Ref. B (en vivo)" del Meter (target + techo adoptados de B).
-        if (refLoudnessSamples >= refLoudGate)
+        if (refLoudDue) // tier B: misma cadencia que el integrado
         {
             float tpDbLive = -120.0f;
             for (int c = 0; c < refLoudnessChannels; ++c)
@@ -2533,21 +2550,24 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     {
         // Commit this block's mono mix/reference into the latency ring. The
         // lock is held only for the copy, never for the correlation search.
-        const int count = juce::jmin (numSamples, int (latencyBlockMix.size()));
+        if (latCapOn) // tier B: sin captura armada no hay commit al ring
         {
-            const juce::SpinLock::ScopedLockType lock (latencyLock);
-            int w = juce::jlimit (0, latencyWindow - 1, latencyWritePos.load());
-            const int w0 = w;
-            int done = 0;
-            while (done < count)
+            const int count = juce::jmin (numSamples, int (latencyBlockMix.size()));
             {
-                const int seg = juce::jmin (count - done, latencyWindow - w);
-                std::copy (latencyBlockMix.begin() + done, latencyBlockMix.begin() + done + seg, latencyMix.begin() + w);
-                std::copy (latencyBlockRef.begin() + done, latencyBlockRef.begin() + done + seg, latencyRef.begin () + w);
-                done += seg;
-                w = 0;
+                const juce::SpinLock::ScopedLockType lock (latencyLock);
+                int w = juce::jlimit (0, latencyWindow - 1, latencyWritePos.load());
+                const int w0 = w;
+                int done = 0;
+                while (done < count)
+                {
+                    const int seg = juce::jmin (count - done, latencyWindow - w);
+                    std::copy (latencyBlockMix.begin() + done, latencyBlockMix.begin() + done + seg, latencyMix.begin() + w);
+                    std::copy (latencyBlockRef.begin() + done, latencyBlockRef.begin() + done + seg, latencyRef.begin () + w);
+                    done += seg;
+                    w = 0;
+                }
+                latencyWritePos.store ((w0 + count) & (latencyWindow - 1)); // tier A: latencyWindow = 4096, potencia de 2
             }
-            latencyWritePos.store ((w0 + count) & (latencyWindow - 1)); // tier A: latencyWindow = 4096, potencia de 2
         }
 
         refPlayheadSec.store (refPosition / srRef);
@@ -2613,6 +2633,9 @@ bool SpectrumProcessor::popFFT (std::array<float, hop>& dst,
         // analizador lleve las barras al suelo, igual que con silencio.
         if (! popSeenRealHop)
             return false;
+
+        if ((uiVizMask.load (std::memory_order_relaxed) & kVizSpectrum) == 0)
+            return false; // tier B: sin Spectrum a la vista no se emiten hops de silencio
 
         const juce::uint32 now = juce::Time::getMillisecondCounter();
         if (now - lastRealHopMs < 150)   // llego audio real hace poco: esperar

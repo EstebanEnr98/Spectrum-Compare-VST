@@ -565,6 +565,10 @@ public:
     {
         return (uiVizMask.load (std::memory_order_relaxed) & kVizSpectrogram) != 0;
     }
+    void setScopeCaptureOn (bool on) noexcept { scopeCaptureOn.store (on ? 1 : 0, std::memory_order_relaxed); }
+    void setLatencyCaptureOn (bool on) noexcept { latencyCaptureOn.store (on ? 1 : 0, std::memory_order_relaxed); }
+    std::atomic<int> scopeCaptureOn { 0 };   // tier B: espejo (scopeEnabled && ventana visible)
+    std::atomic<int> latencyCaptureOn { 0 }; // tier B: captura armada con el editor visible
     std::atomic<int> uiVizMask { 0 };
     int prevUiVizMask = 0; // solo hilo de audio
     std::atomic<bool>  vizPpm { false };  // VU (false) / PPM (true); espejo de vizVuMode==1
@@ -820,6 +824,9 @@ private:
     // v0.30: cadencia de queries LUFS (param loudnessUpdateBlocks, default 8)
     uint32_t loudnessQueryCounter = 0;
     bool loudnessWarmMSeen = false;
+    bool loudEditorPrevOn = false;        // solo hilo de audio (tier B)
+    uint32_t refLoudnessQueryCounter = 0; // solo hilo de audio (tier B)
+    bool refLoudGateSeen = false;         // solo hilo de audio (tier B)
     bool loudnessWarmSSeen = false;
     std::atomic<double> sampleRate{44100};
 

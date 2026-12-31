@@ -1756,6 +1756,8 @@ SpectrumEditor::~SpectrumEditor()
         bankThread.join();
     processor.vizTab.store (3);   // v0.42: no seguir analizando al cerrar
     processor.setUiVizMask (0);   // v0.84 opt: editor destruido => nada a la vista
+    processor.setScopeCaptureOn (false);   // tier B
+    processor.setLatencyCaptureOn (false); // tier B
     if (&juce::LookAndFeel::getDefaultLookAndFeel() == &menuLookAndFeel)
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr); // v0.84
     setLookAndFeel (nullptr);
@@ -3245,6 +3247,7 @@ void SpectrumEditor::setScopeEnabled (bool shouldShow)
 {
     scopeEnabled = shouldShow;
     processor.setUiSetting ("scopeEnabled", scopeEnabled);
+    processor.setScopeCaptureOn (scopeEnabled && isVisible() && ! (getPeer() != nullptr && getPeer()->isMinimised())); // tier B
     status.setText (scopeEnabled ? "Osciloscopio activado (mezcla / ref)"
                                  : "Osciloscopio desactivado",
                     juce::dontSendNotification);
@@ -12022,7 +12025,8 @@ void SpectrumEditor::timerCallback()
     // minimizada el audio saltea todo calculo de pestanas no visibles.
     {
         int mask = 0;
-        if (isVisible() && ! (getPeer() != nullptr && getPeer()->isMinimised()))
+        const bool windowShown = isVisible() && ! (getPeer() != nullptr && getPeer()->isMinimised());
+        if (windowShown)
         {
             if (modVisible[0]) mask |= SpectrumProcessor::kVizMeter;
             if (modVisible[1]) mask |= SpectrumProcessor::kVizPhase;
@@ -12031,6 +12035,8 @@ void SpectrumEditor::timerCallback()
             if (modVisible[4]) mask |= SpectrumProcessor::kVizSpectrogram;
         }
         processor.setUiVizMask (mask);
+        processor.setScopeCaptureOn (scopeEnabled && windowShown); // tier B: anillo del osciloscopio solo a la vista
+        processor.setLatencyCaptureOn (windowShown); // tier B: captura de latencia armada con el editor visible
     }
 
     // Paused while the window is minimised: analysis, repaints and
@@ -17143,6 +17149,11 @@ void SpectrumEditor::applyModVisibility()
     panels[1]->setVisible (modVisible[1]);
     panels[2]->setVisible (modVisible[2]);
     panels[3]->setVisible (modVisible[4]);
+    // Tier B: los timers de paneles ocultos se paran (no despiertan en vacio).
+    panels[0]->setPanelTimerActive (modVisible[0]);
+    panels[1]->setPanelTimerActive (modVisible[1]);
+    panels[2]->setPanelTimerActive (modVisible[2]);
+    panels[3]->setPanelTimerActive (modVisible[4]);
     vizTabBar.setShownState (modVisible);
 
     // v0.84: con mas de un modulo visible se quitan los textos de titulo de

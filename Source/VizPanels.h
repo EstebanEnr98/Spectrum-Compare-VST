@@ -247,6 +247,7 @@ public:
         : proc (p), title (std::move (t))
     {
         setOpaque (true);
+        timerHzValue = hz;
         startTimerHz (hz);
     }
     ~VizPanelBase() override { stopTimer(); }
@@ -269,8 +270,10 @@ protected:
     SpectrumProcessor& proc;
     juce::String title;
     bool hideTitle = false; // v0.84: lo pone el editor segun modVisible
+    int timerHzValue = 30; // tier B: frecuencia para parar/arrancar el timer
 public:
     void setHideTitle (bool v) { hideTitle = v; }
+    void setPanelTimerActive (bool active) { if (active) startTimerHz (timerHzValue); else stopTimer(); } // tier B
 protected:
 };
 
