@@ -252,8 +252,8 @@ struct ModuleResizeHandle : public juce::Component
 struct LayoutTemplateDef
 {
     const char* name = "";
-    std::array<juce::Rectangle<float>, 5> rects {};
-    std::array<bool, 5> vis {};
+    std::array<juce::Rectangle<float>, 6> rects {};
+    std::array<bool, 6> vis {};
 };
 
 // v0.84: selector de layout cuando no hay ningun modulo visible (como el
@@ -313,7 +313,7 @@ struct LayoutChooser : public juce::Component
             const bool hov = i == hoverIdx;
             g.setColour (juce::Colour (0xff141311));
             g.fillRoundedRectangle (tr.toFloat(), 6.0f);
-            for (int m = 0; m < 5; ++m)
+            for (int m = 0; m < 6; ++m)
             {
                 if (! def.vis[size_t (m)]) continue;
                 const auto nr = def.rects[size_t (m)];
@@ -1826,6 +1826,13 @@ private:
     std::array<float, SpectrumProcessor::size> widthHistMixMid {}, widthHistMixSide {}, widthHistRefMid {}, widthHistRefSide {};
     std::array<double, SpectrumProcessor::bins> widthPowMixMid {}, widthPowMixSide {}, widthPowRefMid {}, widthPowRefSide {};
     std::array<float, 512> widthMixBand {}, widthRefBand {};
+    // Stereo Image: mismos hops, FFTs L/R ADICIONALES (las de Mid/Side que
+    // alimentan el overlay "Ancho" no se tocan: mismos valores bit a bit).
+    std::array<float, SpectrumProcessor::size> widthHistMixL {}, widthHistMixR {}, widthHistRefL {}, widthHistRefR {};
+    std::array<double, SpectrumProcessor::bins> widthPowMixL {}, widthPowMixR {}, widthPowRefL {}, widthPowRefR {};
+    std::array<float, 512> widthMixBal {}, widthRefBal {}; // balance L/R por banda [-1,1] (+ = derecha)
+    std::array<float, 512> widthBandHz {}; // centros de banda del estimador (etiquetas del panel Stereo)
+    StereoImageData stereoData {}; // vista de solo lectura para StereoPanel (arrays fijos)
     std::array<bool, 512> widthMixValid {}, widthRefValid {};
     std::vector<int> widthBinBand;
     int widthMapCount = 0;
@@ -2229,15 +2236,16 @@ public:
     // v0.69: modulos simultaneos tipo Metering: varios visibles a la vez,
     // cada uno reescalable con divisores y ocultable; se persiste todo.
     VizTab vizTab = VizTab::spectrum; // primer modulo visible (compatibilidad)
-    std::array<bool, 5> modVisible { false, false, false, true, false }; // Meter/Phase/VU/Spectrum/Spectrogram
-    std::array<double, 5> modHeights { 200.0, 200.0, 280.0, 360.0, 260.0 };
+    std::array<bool, 6> modVisible { false, false, false, true, false, false }; // Meter/Phase/VU/Spectrum/Spectrogram/StereoImage
+    std::array<double, 6> modHeights { 200.0, 200.0, 280.0, 360.0, 260.0, 260.0 };
     double modScale = 1.0;
-    int splitTop[4] { -1, -1, -1, -1 }, splitBot[4] { -1, -1, -1, -1 };
+    int splitTop[5] { -1, -1, -1, -1, -1 }, splitBot[5] { -1, -1, -1, -1, -1 };
     VizTabBar vizTabBar;
     MeterPanel meterPanel { processor };
     PhasePanel phasePanel { processor };
     VuPanel vuPanel { processor };
     SpectrogramPanel spectroPanel { processor };
+    StereoPanel stereoPanel { processor }; // Stereo Image (estilo Metric AB)
     // v0.80: sub-menus visuales por modulo (debajo de su modulo en la pila).
     ModuleSubBar meterSubBar, phaseSubBar, spectroSubBar;
     WheelComboBox meterPreset;
@@ -2250,16 +2258,16 @@ public:
     juce::Rectangle<float> spectrumBarRect; // rect del sub-menu del Espectro (set por layoutModules)
     int subPhaseModeIdx = -1, subSpectroFftIdx = -1, subSpectroWinIdx = -1, subSpectroChanIdx = -1;
     int lastCorrKey = 999999, lastCorrMinKey = 999999, lastMeterDeltaKey = 999999, lastDrKey = 999999, lastSpectroLufsKey = 999999; // v0.84: caches de labels
-    std::array<ModuleSplitter, 4> modSplitters;
+    std::array<ModuleSplitter, 5> modSplitters; // 6 modulos -> 5 divisores de pila
     // v0.84: layout libre 2D: rects normalizados al area de visualizacion,
     // resize por esquinas/bordes invisibles (sin lock).
     // v0.84: zonas de resize invisibles por modulo (NW,N,NE,E,SE,S,SW,W),
     // estilo ventanas de Windows: se agarra de esquinas/bordes sin solapa.
-    std::array<std::array<ModuleResizeHandle, 8>, 5> modResizeZones;
+    std::array<std::array<ModuleResizeHandle, 8>, 6> modResizeZones;
     int hoveredModule = -1; // v0.84: modulo bajo el mouse (contorno tenue al acercar)
-    std::array<juce::Rectangle<float>, 5> modRectsNorm { { { 0.0f, 0.0f, 1.0f, 0.2f }, { 0.0f, 0.2f, 1.0f, 0.2f },
+    std::array<juce::Rectangle<float>, 6> modRectsNorm { { { 0.0f, 0.0f, 1.0f, 0.2f }, { 0.0f, 0.2f, 1.0f, 0.2f },
                                                           { 0.0f, 0.4f, 1.0f, 0.3f }, { 0.0f, 0.7f, 1.0f, 0.3f },
-                                                          { 0.0f, 0.0f, 1.0f, 0.25f } } };
+                                                          { 0.0f, 0.0f, 1.0f, 0.25f }, { 0.0f, 0.0f, 1.0f, 0.25f } } };
     bool modFreeLayout = true;
     juce::Rectangle<float> lastVizArea;
     juce::Rectangle<float> moduleRectPx (int idx) const;
@@ -2267,8 +2275,9 @@ public:
     void resizeModuleBy (int idx, int dwPx, int dhPx, int mask);
     void placeModuleInFreeArea (int idx); // v0.84 fix: al activar un modulo en layout libre, ubicarlo en el hueco vacio mas grande
     void resolveModuleOverlaps (int protagonist); // v0.84: encaje sin solapes (-1 = al cargar)
-    std::array<juce::Rectangle<float>, 5> resolvedModuleRects (int protagonist); // v0.84: igual pero SIN persistir (display)
+    std::array<juce::Rectangle<float>, 6> resolvedModuleRects (int protagonist); // v0.84: igual pero SIN persistir (display)
     static constexpr int kSpectroMod = 4; // v0.84: espectrograma ANCLADO (el sistema nunca lo mueve)
+    static constexpr int kStereoMod = 5; // Stereo Image
     void setHoveredModule (int idx, bool entered); // v0.84: contorno del modulo al acercar el mouse
     void resetModuleLayout();
     void defaultModuleRects();
@@ -2276,7 +2285,7 @@ public:
     void showLayoutChooser();
     const std::array<LayoutTemplateDef, 6>& layoutTemplateDefs() const;
     LayoutChooser layoutChooser;
-    std::array<VizPanelBase*, 4> vizPanelPtrs();
+    std::array<VizPanelBase*, 5> vizPanelPtrs();
     void applyModVisibility();
     void toggleModule (VizTab t);
     void dragModuleBoundary (int which, int dy);
@@ -2290,7 +2299,7 @@ public:
     int phaseCorrTextWidth() const;
     void layoutSpectrumSectionControls(); // v0.84: secciones del Espectro (ambas vistas)
     void syncSubBarLabels();
-    bool onlySpectrumModule() const { return modVisible[3] && ! (modVisible[0] || modVisible[1] || modVisible[2] || modVisible[4]); }
+    bool onlySpectrumModule() const { return modVisible[3] && ! (modVisible[0] || modVisible[1] || modVisible[2] || modVisible[4] || modVisible[5]); }
     void layoutVizArea();
 
     // MeteringClone's recovered fractional-octave filter bank. This is the

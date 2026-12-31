@@ -937,7 +937,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const bool vizPhaseOn = (vizMaskNow & kVizPhase) != 0;
     const bool vizVuOn = (vizMaskNow & kVizVu) != 0;
     const bool vizSpecOn = (vizMaskNow & kVizSpectrogram) != 0;
-    const bool vizAnalysisOn = (vizMaskNow & kVizSpectrum) != 0;
+    const bool vizAnalysisOn = (vizMaskNow & (kVizSpectrum | kVizStereo)) != 0; // Stereo Image consume los mismos hops crudos
     const bool vizDrOn = vizMeterOn || vizSpecOn; // DR14 tambien se muestra en la sub-barra del espectrograma
     const bool editorVisibleOn = vizMaskNow != 0;
     const bool scopeOn = scopeCaptureOn.load (std::memory_order_relaxed) != 0; // tier B: anillo Masterscope solo a la vista

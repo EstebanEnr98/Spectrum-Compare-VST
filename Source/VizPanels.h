@@ -10,7 +10,7 @@
 #include <vector>
 #include "PluginProcessor.h"
 
-enum class VizTab { meter = 0, phase = 1, vu = 2, spectrum = 3, spectrogram = 4 };
+enum class VizTab { meter = 0, phase = 1, vu = 2, spectrum = 3, spectrogram = 4, stereo = 5 };
 
 namespace VizUi
 {
@@ -49,7 +49,7 @@ namespace VizUi
 class VizTabBar : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    static constexpr int kCount = 5;
+    static constexpr int kCount = 6;
     std::function<void (VizTab)> onSelect;
     std::function<void (bool)> onCollapseToggle; // v0.84: persistir estado minimizado
 
@@ -57,7 +57,7 @@ public:
     static juce::Rectangle<int> arrowRect()        { return { kCount * 32, 0, 26, 26 }; } // v0.84: minimizar junto al ultimo modulo, unido
     static int preferredWidth()                    { return kCount * 32 + 26; }
 
-    void setShownState (const std::array<bool, 5>& s) { shown = s; repaint(); } // v0.69: multi-modulo
+    void setShownState (const std::array<bool, 6>& s) { shown = s; repaint(); } // v0.69: multi-modulo
 
     void setNamesEnabled (bool v) { namesEnabled = v; } // v0.84: sin tooltips con mas de un modulo
 
@@ -150,7 +150,7 @@ public:
     }
 
 private:
-    std::array<bool, 5> shown { false, false, false, true, false }; // v0.69: modulos visibles
+    std::array<bool, 6> shown { false, false, false, true, false, false }; // v0.69: modulos visibles
     bool namesEnabled = true; // v0.84
     bool collapsed = false; // v0.84: selector minimizado (solo la flecha)
 
@@ -160,7 +160,7 @@ private:
             return collapsed ? "Mostrar selector de modulos" : "Minimizar selector de modulos";
         if (! namesEnabled) return {}; // v0.84: sin nombres con mas de un modulo visible
         static const char* names[kCount] = { "Meter", "Phase Scope", "VU Meter",
-                                             "Spectrum Analyzer", "Spectrogram" };
+                                             "Spectrum Analyzer", "Spectrogram", "Stereo Image" };
         for (int i = 0; i < kCount; ++i)
             if (tabRect (i).contains (x, y)) return names[i];
         (void) y;
@@ -217,6 +217,14 @@ private:
                     if (k == 0) c.startNewSubPath (x, y); else c.lineTo (x, y);
                 }
                 g.strokePath (c, juce::PathStrokeType (1.4f));
+                break;
+            }
+            case 4: // Stereo Image: barras L/R desde el centro
+            {
+                const float cxI = r.getCentreX();
+                g.drawLine (cxI, r.getY() + 1.0f, cxI, r.getBottom() - 1.0f, 1.2f);
+                g.fillRect (cxI - r.getWidth() * 0.34f, r.getY() + r.getHeight() * 0.30f, r.getWidth() * 0.34f, r.getHeight() * 0.18f);
+                g.fillRect (cxI, r.getY() + r.getHeight() * 0.56f, r.getWidth() * 0.26f, r.getHeight() * 0.18f);
                 break;
             }
             default: // Spectrogram: tres ondas
@@ -2139,4 +2147,137 @@ private:
                 bd.setPixelColour (x, y, jet ((acc[(size_t) y] + 90.0f) / 90.0f));
         }
     }
+};
+
+
+// ---------------------------------------------------------------------------
+// STEREO IMAGE (estilo Metric AB): barras horizontales por banda de
+// frecuencia que nacen en el centro (balance 0) y se extienden hacia la
+// izquierda (predomina L) o la derecha (predomina R). La longitud del
+// extremo = balance (R-L)/(R+L) de la banda; el grosor = ancho de banda
+// (Side/(Mid+Side), el mismo numero que el overlay "Ancho" del grafico).
+// Mezcla en violeta y referencia en celeste, levemente desfasadas en
+// vertical (modo Dual de Metric AB). Frecuencias graves abajo, agudas
+// arriba. Los datos los calcula el editor en su estimador Mid/Side + L/R
+// por hop (arrays fijos; este panel solo lee).
+struct StereoImageData
+{
+    const float* mixBal = nullptr;  // [-1,1] por banda (+ = derecha)
+    const float* refBal = nullptr;
+    const float* mixWid = nullptr;  // [0,1] por banda
+    const float* refWid = nullptr;
+    const bool*  mixHas = nullptr;
+    const bool*  refHas = nullptr;
+    const float* bandHz = nullptr;  // centro de banda (Hz) para las etiquetas
+    int nBands = 0;
+};
+
+class StereoPanel : public VizPanelBase
+{
+public:
+    explicit StereoPanel (SpectrumProcessor& p) : VizPanelBase (p, "Stereo Image", 20) {}
+
+    void setSource (const StereoImageData* s) { src = s; }
+
+    void timerCallback() override { if (isVisible()) repaint(); }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (bg());
+        paintTitle (g);
+
+        if (src == nullptr || src->mixBal == nullptr || src->nBands <= 0 || getWidth() < 80 || getHeight() < 60)
+            return;
+
+        const int n = juce::jlimit (1, 512, src->nBands);
+        const float labW = 38.0f;
+        auto area = getLocalBounds().withTrimmedTop (hideTitle ? 4 : 28).toFloat();
+        const float labH = 13.0f;
+        auto plot = area.withTrimmedTop (labH).withTrimmedLeft (labW).withTrimmedRight (10.0f).withTrimmedBottom (6.0f);
+        if (plot.getWidth() < 40.0f || plot.getHeight() < 20.0f)
+            return;
+
+        const float cx = plot.getCentreX();
+        const float halfW = plot.getWidth() * 0.5f;
+        const float rowH = plot.getHeight() / float (n);
+
+        // Rejilla vertical de balance (-1 .. +1) y linea central.
+        g.setColour (gridSoft());
+        for (float b : { -0.5f, 0.5f })
+            g.drawLine (cx + b * halfW, plot.getY(), cx + b * halfW, plot.getBottom(), 1.0f);
+        g.setColour (gridCol());
+        g.drawLine (cx, plot.getY(), cx, plot.getBottom(), 1.0f);
+
+        // Rotulos L / 0 / R sobre el plot.
+        g.setColour (VizUi::text());
+        g.setFont (11.0f);
+        const float labY = area.getY();
+        g.drawText ("L", juce::Rectangle<float> (plot.getX(), labY, 14.0f, labH), juce::Justification::centredLeft, false);
+        g.drawText ("0", juce::Rectangle<float> (cx - 7.0f, labY, 14.0f, labH), juce::Justification::centred, false);
+        g.drawText ("R", juce::Rectangle<float> (plot.getRight() - 14.0f, labY, 14.0f, labH), juce::Justification::centredRight, false);
+
+        // Etiquetas de frecuencia a la izquierda (graves abajo, como Metric AB).
+        if (rowH >= 6.0f && src->bandHz != nullptr)
+        {
+            static const float kLabHz[9]  = { 50.0f, 100.0f, 200.0f, 400.0f, 800.0f, 1600.0f, 3150.0f, 6300.0f, 12500.0f };
+            static const char* kLabTxt[9] = { "50", "100", "200", "400", "800", "1.6k", "3.2k", "6.3k", "12.5k" };
+            g.setColour (juce::Colour (0xff9a9a9a));
+            g.setFont (10.0f);
+            for (int li = 0; li < 9; ++li)
+            {
+                int bestB = -1;
+                float bestD = 1.0e30f;
+                for (int b = 0; b < n; ++b)
+                {
+                    const float hz = src->bandHz[b];
+                    if (hz <= 0.0f) continue;
+                    const float d = std::abs (std::log (hz / kLabHz[li]));
+                    if (d < bestD) { bestD = d; bestB = b; }
+                }
+                if (bestB < 0) continue;
+                const float yC = plot.getBottom() - (float (bestB) + 0.5f) * rowH;
+                g.drawText (kLabTxt[li],
+                            juce::Rectangle<float> (plot.getX() - labW + 2.0f, yC - 6.0f, labW - 6.0f, 12.0f),
+                            juce::Justification::centredRight, false);
+            }
+        }
+
+        const auto drawBar = [&] (float bal, float wid, float yCentre, float hScale, juce::Colour col)
+        {
+            const float endX = cx + juce::jlimit (-1.0f, 1.0f, bal) * halfW;
+            float bh = juce::jmax (1.0f, rowH * (0.30f + 0.60f * juce::jlimit (0.0f, 1.0f, wid)));
+            bh *= hScale;
+            const float x0 = juce::jmin (cx, endX), x1 = juce::jmax (cx, endX);
+            g.setColour (col);
+            if (x1 - x0 < 2.0f)
+                g.fillRect (cx - 1.0f, yCentre - bh * 0.5f, 2.0f, bh); // mono: marca en el centro
+            else
+                g.fillRoundedRectangle (x0, yCentre - bh * 0.5f, x1 - x0, bh, bh * 0.4f);
+        };
+
+        const juce::Colour mixCol (0xffc792ff);
+        const juce::Colour refCol = juce::Colour (0xff6cc0e0).withAlpha (0.55f);
+        for (int b = 0; b < n; ++b)
+        {
+            const bool hasM = src->mixBal != nullptr && src->mixWid != nullptr
+                           && src->mixHas != nullptr && src->mixHas[b];
+            const bool hasR = src->refBal != nullptr && src->refWid != nullptr
+                           && src->refHas != nullptr && src->refHas[b];
+            if (! hasM && ! hasR)
+                continue;
+            const float yC = plot.getBottom() - (float (b) + 0.5f) * rowH; // banda 0 (grave) abajo
+            if (hasM && hasR)
+            {
+                drawBar (src->refBal[b], src->refWid[b], yC - rowH * 0.24f, 0.58f, refCol);
+                drawBar (src->mixBal[b], src->mixWid[b], yC + rowH * 0.24f, 0.58f, mixCol);
+            }
+            else if (hasM)
+                drawBar (src->mixBal[b], src->mixWid[b], yC, 1.0f, mixCol);
+            else
+                drawBar (src->refBal[b], src->refWid[b], yC, 1.0f, refCol);
+        }
+    }
+
+private:
+    const StereoImageData* src = nullptr;
 };

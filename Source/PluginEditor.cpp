@@ -575,6 +575,16 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // v0.42: pestanas de visualizacion y modo oscuro (preferencia guardada).
     addAndMakeVisible (vizTabBar);
     for (auto* c : vizPanelPtrs()) addChildComponent (*c);
+    {   // Stereo Image: fuente de datos del panel (arrays fijos, direcciones estables)
+        stereoData.mixBal = widthMixBal.data();
+        stereoData.refBal = widthRefBal.data();
+        stereoData.mixWid = widthMixBand.data();
+        stereoData.refWid = widthRefBand.data();
+        stereoData.mixHas = widthMixValid.data();
+        stereoData.refHas = widthRefValid.data();
+        stereoData.bandHz = widthBandHz.data();
+        stereoPanel.setSource (&stereoData);
+    }
     vizTabBar.onSelect = [this] (VizTab t) { toggleModule (t); }; // v0.69: cada icono muestra/oculta su modulo
     vizTabBar.onCollapseToggle = [this] (bool c) { processor.setUiSetting ("vizTabsCollapsed", c); resized(); }; // v0.84: al minimizar, los modulos ganan el alto
     vizTabBar.setCollapsed (bool (processor.getUiSetting ("vizTabsCollapsed", false))); // v0.84
@@ -658,14 +668,14 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     syncSubBarLabels();
     for (auto& sp : modSplitters)
         addAndMakeVisible (sp); // v0.69: divisores entre modulos, arriba de los paneles
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 5; ++i)
     {
         const int idx = i;
         modSplitters[i].onDrag = [this, idx] (int dy) { dragModuleBoundary (idx, dy); };
         modSplitters[i].onDragEnd = [this] { saveModSettings(); };
     }
     // v0.84: manijas de layout libre 2D (mover / lock / resize) por modulo.
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
     {
         const int idx = i;
         // v0.84: 8 zonas invisibles (esquinas y bordes estilo Windows).
@@ -12225,6 +12235,7 @@ void SpectrumEditor::timerCallback()
             if (modVisible[2]) mask |= SpectrumProcessor::kVizVu;
             if (modVisible[3]) mask |= SpectrumProcessor::kVizSpectrum;
             if (modVisible[4]) mask |= SpectrumProcessor::kVizSpectrogram;
+            if (modVisible[5]) mask |= SpectrumProcessor::kVizStereo;
         }
         processor.setUiVizMask (mask);
         processor.setScopeCaptureOn (scopeEnabled && windowShown); // tier B: anillo del osciloscopio solo a la vista
@@ -12716,7 +12727,9 @@ void SpectrumEditor::timerCallback()
 
             // P1 width-by-frequency: FFT 4096 Mid/Side por hop (solo display;
             // apagado por defecto y sin tocar ninguna medicion existente).
-            if (widthCurveEnabled)
+            // Stereo Image reusa este estimador (+ FFTs L/R): corre tambien
+            // con el modulo Stereo visible aunque el overlay este apagado.
+            if (widthCurveEnabled || modVisible[5])
             {
                 const int hopN = SpectrumProcessor::hop;
                 const int fftN = SpectrumProcessor::size;
@@ -12744,6 +12757,9 @@ void SpectrumEditor::timerCallback()
                     widthMapRate = srW;
                     widthMixValid.fill (false);
                     widthRefValid.fill (false);
+                    for (size_t b = 0; b < wc.size() && b < widthBandHz.size(); ++b)
+                        widthBandHz[b] = wc[b];
+                    stereoData.nBands = juce::jmin (512, int (wc.size()));
                 }
 
                 auto shiftHist = [&] (std::array<float, SpectrumProcessor::size>& hist,
@@ -12770,30 +12786,51 @@ void SpectrumEditor::timerCallback()
                     }
                 };
 
+                auto shiftHistLR = [&] (std::array<float, SpectrumProcessor::size>& hist,
+                                        const float* ch)
+                {
+                    std::copy (hist.begin() + hopN, hist.end(), hist.begin());
+                    float* tail = hist.data() + (fftN - hopN);
+                    for (int s = 0; s < hopN; ++s)
+                        tail[s] = ch[s];
+                };
+
                 shiftHist (widthHistMixMid, samplesRawL.data(), samplesRawR.data(), false);
                 shiftHist (widthHistMixSide, samplesRawL.data(), samplesRawR.data(), true);
                 accumulate (widthHistMixMid, widthPowMixMid);
                 accumulate (widthHistMixSide, widthPowMixSide);
+                shiftHistLR (widthHistMixL, samplesRawL.data());
+                shiftHistLR (widthHistMixR, samplesRawR.data());
+                accumulate (widthHistMixL, widthPowMixL);
+                accumulate (widthHistMixR, widthPowMixR);
                 if (hasReference)
                 {
                     shiftHist (widthHistRefMid, samplesRawRefL.data(), samplesRawRefR.data(), false);
                     shiftHist (widthHistRefSide, samplesRawRefL.data(), samplesRawRefR.data(), true);
                     accumulate (widthHistRefMid, widthPowRefMid);
                     accumulate (widthHistRefSide, widthPowRefSide);
+                    shiftHistLR (widthHistRefL, samplesRawRefL.data());
+                    shiftHistLR (widthHistRefR, samplesRawRefR.data());
+                    accumulate (widthHistRefL, widthPowRefL);
+                    accumulate (widthHistRefR, widthPowRefR);
                 }
 
                 const int nbW = juce::jmin (512, widthMapCount);
-                std::array<double, 512> mixMidSum {}, mixSideSum {}, refMidSum {}, refSideSum {};
+                std::array<double, 512> mixMidSum {}, mixSideSum {}, refMidSum {}, refSideSum {}, mixLSum {}, mixRSum {}, refLSum {}, refRSum {};
                 for (int k = 0; k < SpectrumProcessor::bins; ++k)
                 {
                     const int b = k < int (widthBinBand.size()) ? widthBinBand[size_t (k)] : -1;
                     if (b < 0 || b >= nbW) continue;
                     mixMidSum[size_t (b)]  += widthPowMixMid[size_t (k)];
                     mixSideSum[size_t (b)] += widthPowMixSide[size_t (k)];
+                    mixLSum[size_t (b)] += widthPowMixL[size_t (k)];
+                    mixRSum[size_t (b)] += widthPowMixR[size_t (k)];
                     if (hasReference)
                     {
                         refMidSum[size_t (b)]  += widthPowRefMid[size_t (k)];
                         refSideSum[size_t (b)] += widthPowRefSide[size_t (k)];
+                        refLSum[size_t (b)] += widthPowRefL[size_t (k)];
+                        refRSum[size_t (b)] += widthPowRefR[size_t (k)];
                     }
                 }
                 for (int b = 0; b < nbW; ++b)
@@ -12815,6 +12852,14 @@ void SpectrumEditor::timerCallback()
                     }
                     else
                         widthRefValid[size_t (b)] = false;
+
+                    // Stereo Image: balance L/R por banda desde las potencias L/R.
+                    const double totLM = mixLSum[size_t (b)] + mixRSum[size_t (b)];
+                    if (totLM > 1.0e-9)
+                        widthMixBal[size_t (b)] = juce::jlimit (-1.0f, 1.0f, float ((mixRSum[size_t (b)] - mixLSum[size_t (b)]) / totLM));
+                    const double totLR = refLSum[size_t (b)] + refRSum[size_t (b)];
+                    if (hasReference && totLR > 1.0e-9)
+                        widthRefBal[size_t (b)] = juce::jlimit (-1.0f, 1.0f, float ((refRSum[size_t (b)] - refLSum[size_t (b)]) / totLR));
                 }
             }
 
@@ -16411,7 +16456,7 @@ juce::ValueTree SpectrumEditor::captureLayoutPreset (bool withDistribution, bool
     {
         juce::ValueTree dist ("Distribution");
         dist.setProperty ("free", modFreeLayout, nullptr);
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < 6; ++i)
         {
             const juce::String suf (i);
             dist.setProperty ("vis" + suf, modVisible[size_t (i)], nullptr);
@@ -16495,7 +16540,7 @@ void SpectrumEditor::applyLayoutPreset (const juce::ValueTree& preset)
     if (auto dist = preset.getChildWithName ("Distribution"); dist.isValid())
     {
         modFreeLayout = bool (dist.getProperty ("free", modFreeLayout));
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < 6; ++i)
         {
             const juce::String suf (i);
             auto& vis = modVisible[size_t (i)];
@@ -17338,6 +17383,18 @@ void SpectrumEditor::resetWidthAnalysis()
     widthRefBand.fill (0.0f);
     widthMixValid.fill (false);
     widthRefValid.fill (false);
+    widthHistMixL.fill (0.0f);
+    widthHistMixR.fill (0.0f);
+    widthHistRefL.fill (0.0f);
+    widthHistRefR.fill (0.0f);
+    widthPowMixL.fill (0.0);
+    widthPowMixR.fill (0.0);
+    widthPowRefL.fill (0.0);
+    widthPowRefR.fill (0.0);
+    widthMixBal.fill (0.0f);
+    widthRefBal.fill (0.0f);
+    widthBandHz.fill (0.0f);
+    stereoData.nBands = 0;
     widthBinBand.clear();
     widthMapCount = 0;
     widthMapSig = -1;
@@ -17512,9 +17569,9 @@ void SpectrumEditor::referenceWindowClosed()
 
 //==============================================================================
 // v0.42: pestanas de visualizacion y modo oscuro.
-std::array<VizPanelBase*, 4> SpectrumEditor::vizPanelPtrs()
+std::array<VizPanelBase*, 5> SpectrumEditor::vizPanelPtrs()
 {
-    return { &meterPanel, &phasePanel, &vuPanel, &spectroPanel };
+    return { &meterPanel, &phasePanel, &vuPanel, &spectroPanel, &stereoPanel };
 }
 
 // v0.69: modulos simultaneos tipo Metering (ver VU + Espectro a la vez).
@@ -17526,18 +17583,20 @@ void SpectrumEditor::applyModVisibility()
     panels[1]->setVisible (modVisible[1]);
     panels[2]->setVisible (modVisible[2]);
     panels[3]->setVisible (modVisible[4]);
+    panels[4]->setVisible (modVisible[5]); // Stereo Image
     // Tier B: los timers de paneles ocultos se paran (no despiertan en vacio).
     panels[0]->setPanelTimerActive (modVisible[0]);
     panels[1]->setPanelTimerActive (modVisible[1]);
     panels[2]->setPanelTimerActive (modVisible[2]);
     panels[3]->setPanelTimerActive (modVisible[4]);
+    panels[4]->setPanelTimerActive (modVisible[5]); // Tier B
     vizTabBar.setShownState (modVisible);
 
     // v0.84: con mas de un modulo visible se quitan los textos de titulo de
     // los paneles (p. ej. "VU Meter", "Spectrum Analyzer") y los nombres de
     // la tab bar; en solitario se mantienen.
     int visCount = 0;
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
         visCount += modVisible[i] ? 1 : 0;
     const bool multiMod = visCount > 1;
     for (auto* panel : panels)
@@ -17546,7 +17605,7 @@ void SpectrumEditor::applyModVisibility()
 
     // vizTab legacy (compatibilidad): primer modulo visible
     int firstVis = 3;
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
         if (modVisible[i]) { firstVis = i; break; }
     vizTab = static_cast<VizTab> (firstVis);
     processor.vizTab.store (firstVis, std::memory_order_relaxed);
@@ -17563,7 +17622,7 @@ void SpectrumEditor::applyModVisibility()
 void SpectrumEditor::toggleModule (VizTab t)
 {
     const int idx = (int) t;
-    if (idx < 0 || idx > 4)
+    if (idx < 0 || idx > 5)
         return;
 
     // v0.84: se puede deseleccionar todo (el area muestra el selector de layout).
@@ -17595,7 +17654,7 @@ void SpectrumEditor::dragModuleBoundary (int which, int dy)
 
 void SpectrumEditor::saveModSettings()
 {
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
     {
         processor.setUiSetting (juce::String ("vizModVis") + juce::String (i), modVisible[i]);
         processor.setUiSetting (juce::String ("vizModH") + juce::String (i), modHeights[i]);
@@ -17619,14 +17678,14 @@ void SpectrumEditor::restoreModSettings()
     {
         // Migracion v0.68: se guardaba una sola pestana ("vizTab")
         const int oldTab = juce::jlimit (0, 4, int (processor.getUiSetting ("vizTab", 3)));
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < 6; ++i)
             modVisible[i] = (i == oldTab);
         defaultModuleRects(); // v0.84: pila clasica como layout libre inicial
         return;
     }
 
     bool any = false;
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
     {
         modVisible[i] = bool (processor.getUiSetting (juce::String ("vizModVis") + juce::String (i), false));
         const double h = double (processor.getUiSetting (juce::String ("vizModH") + juce::String (i), modHeights[i]));
@@ -17645,9 +17704,9 @@ void SpectrumEditor::restoreModSettings()
         // v0.84 (auditoria): validar lo restaurado. Un estado viejo/corrupto
         // (NaN, tamanos <= 0, fuera de rango) dejaba modulos invisibles o
         // con rects imposibles; ante cualquier duda, pila default.
-        std::array<juce::Rectangle<float>, 5> restored;
+        std::array<juce::Rectangle<float>, 6> restored;
         bool rectsOk = true;
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < 6; ++i)
         {
             const juce::String suf = juce::String (i);
             const double vx = double (processor.getUiSetting (juce::String ("vizModX") + suf, double (modRectsNorm[i].getX())));
@@ -17663,7 +17722,7 @@ void SpectrumEditor::restoreModSettings()
         }
         if (rectsOk)
         {
-            for (int i = 0; i < 5; ++i)
+            for (int i = 0; i < 6; ++i)
                 modRectsNorm[i] = restored[size_t (i)];
         }
         else
@@ -17685,7 +17744,7 @@ void SpectrumEditor::restoreModSettings()
 // (VU/PPM/RMS/LINK) dentro de su propio panel.
 float SpectrumEditor::submenuHeightFor (int modIdx) const
 {
-    if (modIdx < 0 || modIdx > 4 || ! modVisible[modIdx])
+    if (modIdx < 0 || modIdx > 5 || ! modVisible[modIdx])
         return 0.0f;
     if (modIdx == 0 || modIdx == 1 || modIdx == 4)
         return 26.0f;
@@ -17697,7 +17756,7 @@ float SpectrumEditor::submenuHeightFor (int modIdx) const
 float SpectrumEditor::reservedSubmenuHeight() const
 {
     float h = 0.0f;
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
         h += submenuHeightFor (i);
     return h;
 }
@@ -17885,7 +17944,7 @@ void SpectrumEditor::setModuleRectNorm (int idx, juce::Rectangle<float> px)
 
 void SpectrumEditor::resizeModuleBy (int idx, int dwPx, int dhPx, int mask)
 {
-    if (idx < 0 || idx > 4 || ! modFreeLayout || lastVizArea.isEmpty())
+    if (idx < 0 || idx > 5 || ! modFreeLayout || lastVizArea.isEmpty())
         return;
 
     const auto& a = lastVizArea;
@@ -17895,7 +17954,7 @@ void SpectrumEditor::resizeModuleBy (int idx, int dwPx, int dhPx, int mask)
     // Minimos escalados igual que en el resolver (sin saltos a 190/140 px
     // en areas chicas).
     float sumMinW = 0.0f, sumMinH = 0.0f;
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
     {
         if (! modVisible[i] && i != idx) continue;
         const float rw = i == 3 ? 190.0f : 110.0f;
@@ -17941,7 +18000,7 @@ void SpectrumEditor::resizeModuleBy (int idx, int dwPx, int dhPx, int mask)
 
     // 3) snap magnetico de los bordes movidos (area y vecinos)
     std::vector<float> candX { a.getX(), a.getRight() }, candY { a.getY(), a.getBottom() };
-    for (int j = 0; j < 5; ++j)
+    for (int j = 0; j < 6; ++j)
     {
         if (j == idx || ! modVisible[j]) continue;
         const auto o = rects[size_t (j)];
@@ -17999,7 +18058,7 @@ void SpectrumEditor::resizeModuleBy (int idx, int dwPx, int dhPx, int mask)
         const float areaHi = borde <= 1 ? a.getRight() : a.getBottom();
 
         float allowed = d; // fase A: cuanto puede moverse el divisor
-        for (int j = 0; j < 5; ++j)
+        for (int j = 0; j < 6; ++j)
         {
             if (j == idx || ! modVisible[j]) continue;
             const auto& o = rects[size_t (j)];
@@ -18030,7 +18089,7 @@ void SpectrumEditor::resizeModuleBy (int idx, int dwPx, int dhPx, int mask)
             else r.setY (r.getY() - (d - allowed));
             d = allowed;
         }
-        for (int j = 0; j < 5; ++j) // fase C: mover a los vecinos desbloqueados
+        for (int j = 0; j < 6; ++j) // fase C: mover a los vecinos desbloqueados
         {
             if (j == idx || ! modVisible[j]) continue;
             auto& o = rects[size_t (j)];
@@ -18055,7 +18114,7 @@ void SpectrumEditor::resizeModuleBy (int idx, int dwPx, int dhPx, int mask)
 
     // 5) guardar protagonista y seguidores; encaje final sin solapes
     rects[size_t (idx)] = r;
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
         if (modVisible[i])
             setModuleRectNorm (i, rects[size_t (i)]);
     resolveModuleOverlaps (idx);
@@ -18069,7 +18128,7 @@ void SpectrumEditor::placeModuleInFreeArea (int idx)
     // v0.84 fix: busca el rectangulo vacio mas grande del area de visualizacion
     // (restando los rects resueltos de los modulos ya visibles) y ubica ahi el
     // modulo que se esta encendiendo, con su tamano guardado clampeado al hueco.
-    if (idx < 0 || idx > 4 || ! modFreeLayout || lastVizArea.isEmpty())
+    if (idx < 0 || idx > 5 || ! modFreeLayout || lastVizArea.isEmpty())
         return;
 
     const auto& a = lastVizArea;
@@ -18077,7 +18136,7 @@ void SpectrumEditor::placeModuleInFreeArea (int idx)
         return;
 
     int visCount = 0;
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
         if (modVisible[i] && i != idx)
             ++visCount;
     if (visCount == 0)
@@ -18088,7 +18147,7 @@ void SpectrumEditor::placeModuleInFreeArea (int idx)
     // Minimos escalados igual que el resolver (para que el hueco elegido
     // siempre sea realizable sin solapes).
     float sumMinW = 0.0f, sumMinH = 0.0f;
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
     {
         if (! modVisible[i] && i != idx) continue;
         sumMinW += i == 3 ? 190.0f : 110.0f;
@@ -18125,7 +18184,7 @@ void SpectrumEditor::placeModuleInFreeArea (int idx)
         }
         rects.swap (out);
     };
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
         if (modVisible[i] && i != idx)
             subtractRect (freeRects, disp[size_t (i)]);
 
@@ -18164,10 +18223,10 @@ void SpectrumEditor::placeModuleInFreeArea (int idx)
     setModuleRectNorm (idx, { best.getX(), best.getY(), w, h });
 }
 
-std::array<juce::Rectangle<float>, 5> SpectrumEditor::resolvedModuleRects (int protagonist)
+std::array<juce::Rectangle<float>, 6> SpectrumEditor::resolvedModuleRects (int protagonist)
 {
-    std::array<juce::Rectangle<float>, 5> rects;
-    for (int i = 0; i < 5; ++i)
+    std::array<juce::Rectangle<float>, 6> rects;
+    for (int i = 0; i < 6; ++i)
         rects[size_t (i)] = moduleRectPx (i);
 
     if (lastVizArea.isEmpty())
@@ -18181,14 +18240,14 @@ std::array<juce::Rectangle<float>, 5> SpectrumEditor::resolvedModuleRects (int p
     // geometricamente inevitable (el resolver se rendia en silencio).
     // Escalando proporcionalmente, la suma de minimos siempre entra.
     float sumMinW = 0.0f, sumMinH = 0.0f;
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
         if (modVisible[i]) { sumMinW += rawMinW (i); sumMinH += rawMinH (i); }
     const float scaleW = (sumMinW > a.getWidth() && sumMinW > 0.0f) ? a.getWidth() / sumMinW : 1.0f;
     const float scaleH = (sumMinH > a.getHeight() && sumMinH > 0.0f) ? a.getHeight() / sumMinH : 1.0f;
     auto minWOf = [&] (int i) { return juce::jmin (rawMinW (i) * scaleW, a.getWidth()); };
     auto minHOf = [&] (int i) { return juce::jmin (rawMinH (i) * scaleH, a.getHeight()); };
 
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
     {
         auto r = rects[size_t (i)];
         // v0.84 (auditoria): rect corrupto (NaN/inf desde un estado viejo)
@@ -18256,10 +18315,10 @@ std::array<juce::Rectangle<float>, 5> SpectrumEditor::resolvedModuleRects (int p
     for (int pass = 0; pass < 16; ++pass)
     {
         bool changed = false;
-        for (int p = 0; p < 5; ++p)
+        for (int p = 0; p < 6; ++p)
         {
             if (! modVisible[p]) continue;
-            for (int q = p + 1; q < 5; ++q)
+            for (int q = p + 1; q < 6; ++q)
             {
                 if (! modVisible[q]) continue;
                 auto& rp = rects[size_t (p)];
@@ -18340,10 +18399,10 @@ std::array<juce::Rectangle<float>, 5> SpectrumEditor::resolvedModuleRects (int p
     // resolver de arriba ya separo todo sin tocar el acomodo 2D.
     {
         bool anyOverlap = false;
-        for (int p = 0; p < 5 && ! anyOverlap; ++p)
+        for (int p = 0; p < 6 && ! anyOverlap; ++p)
         {
             if (! modVisible[p]) continue;
-            for (int q = p + 1; q < 5; ++q)
+            for (int q = p + 1; q < 6; ++q)
                 if (modVisible[q] && overlaps (rects[size_t (p)], rects[size_t (q)]))
                     { anyOverlap = true; break; }
         }
@@ -18375,11 +18434,11 @@ std::array<juce::Rectangle<float>, 5> SpectrumEditor::resolvedModuleRects (int p
                 }
                 if (bestArea > 0.0f)
                 {
-                    int stripOf[5] = { -1, -1, -1, -1, -1 };
+                    int stripOf[6] = { -1, -1, -1, -1, -1, -1 };
                     int stripCount[4] = { 0, 0, 0, 0 };
                     int stripPlaced[4] = { 0, 0, 0, 0 };
                     float stripDesH[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-                    for (int i = 0; i < 5; ++i)
+                    for (int i = 0; i < 6; ++i)
                     {
                         if (i == kSpectroMod || ! modVisible[i]) continue;
                         const auto c = rects[size_t (i)].getCentre();
@@ -18395,7 +18454,7 @@ std::array<juce::Rectangle<float>, 5> SpectrumEditor::resolvedModuleRects (int p
                         stripDesH[si] += rects[size_t (i)].getHeight();
                     }
                     float placedY[4] = { strips[0].getY(), strips[1].getY(), strips[2].getY(), strips[3].getY() };
-                    for (int i = 0; i < 5; ++i)
+                    for (int i = 0; i < 6; ++i)
                     {
                         const int si = stripOf[i];
                         if (si < 0) continue;
@@ -18418,7 +18477,7 @@ std::array<juce::Rectangle<float>, 5> SpectrumEditor::resolvedModuleRects (int p
             if (! pinned)
             {
 float sumBase = 0.0f, sumExtra = 0.0f;
-            for (int i = 0; i < 5; ++i)
+            for (int i = 0; i < 6; ++i)
                 if (modVisible[i])
                 {
                     sumBase += minHOf (i);
@@ -18427,9 +18486,9 @@ float sumBase = 0.0f, sumExtra = 0.0f;
             const float frac = sumExtra > 0.0f ? juce::jmax (0.0f, a.getHeight() - sumBase) / sumExtra : 0.0f;
             float yy = a.getY();
             int lastVis = -1;
-            for (int i = 0; i < 5; ++i)
+            for (int i = 0; i < 6; ++i)
                 if (modVisible[i]) lastVis = i;
-            for (int i = 0; i < 5; ++i)
+            for (int i = 0; i < 6; ++i)
             {
                 if (! modVisible[i]) continue;
                 float hh = minHOf (i) + juce::jmax (0.0f, rects[size_t (i)].getHeight() - minHOf (i)) * frac;
@@ -18450,7 +18509,7 @@ void SpectrumEditor::resolveModuleOverlaps (int protagonist)
     if (lastVizArea.isEmpty())
         return;
     const auto rects = resolvedModuleRects (protagonist);
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
         if (modVisible[i] && rects[size_t (i)] != moduleRectPx (i))
             setModuleRectNorm (i, rects[size_t (i)]);
 }
@@ -18459,7 +18518,7 @@ void SpectrumEditor::setHoveredModule (int idx, bool entered)
 {
     auto apply = [this] (int m, bool on)
     {
-        if (m < 0 || m > 4)
+        if (m < 0 || m > 5)
             return;
         for (auto& zh : modResizeZones[size_t (m)])
         {
@@ -18495,14 +18554,14 @@ void SpectrumEditor::defaultModuleRects()
     // Pila vertical clasica sobre los modulos visibles (punto de partida y
     // reset): alturas proporcionales a modHeights, ancho completo.
     double sum = 0.0;
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
         if (modVisible[i])
             sum += modHeights[i];
     if (sum <= 0.0)
         return;
 
     float y = 0.0f;
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
     {
         if (! modVisible[i]) continue;
         const float hh = float (modHeights[i] / sum);
@@ -18522,39 +18581,40 @@ const std::array<LayoutTemplateDef, 6>& SpectrumEditor::layoutTemplateDefs() con
         auto R = [] (float x, float y, float w, float h) { return juce::Rectangle<float> (x, y, w, h); };
 
         d[0].name = "Espectro solo";
-        d[0].vis = { false, false, false, true, false };
+        d[0].vis = { false, false, false, true, false, false };
         d[0].rects[3] = R (0.0f, 0.0f, 1.0f, 1.0f);
 
         d[1].name = "Espectro + VU";
-        d[1].vis = { false, false, true, true, false };
+        d[1].vis = { false, false, true, true, false, false };
         d[1].rects[3] = R (0.0f, 0.0f, 1.0f, 0.66f);
         d[1].rects[2] = R (0.0f, 0.66f, 1.0f, 0.34f);
 
         d[2].name = "Espectro | VU";
-        d[2].vis = { false, false, true, true, false };
+        d[2].vis = { false, false, true, true, false, false };
         d[2].rects[3] = R (0.0f, 0.0f, 0.62f, 1.0f);
         d[2].rects[2] = R (0.62f, 0.0f, 0.38f, 1.0f);
 
         d[3].name = "Espectro + Meter + VU";
-        d[3].vis = { true, false, true, true, false };
+        d[3].vis = { true, false, true, true, false, false };
         d[3].rects[3] = R (0.0f, 0.0f, 1.0f, 0.54f);
         d[3].rects[0] = R (0.0f, 0.54f, 1.0f, 0.19f);
         d[3].rects[2] = R (0.0f, 0.73f, 1.0f, 0.27f);
 
         d[4].name = "Espectro + columna";
-        d[4].vis = { true, true, true, true, false };
+        d[4].vis = { true, true, true, true, false, false };
         d[4].rects[3] = R (0.0f, 0.0f, 0.6f, 1.0f);
         d[4].rects[0] = R (0.6f, 0.0f, 0.4f, 0.33f);
         d[4].rects[2] = R (0.6f, 0.33f, 0.4f, 0.34f);
         d[4].rects[1] = R (0.6f, 0.67f, 0.4f, 0.33f);
 
         d[5].name = "Todos (pila)";
-        d[5].vis = { true, true, true, true, true };
-        d[5].rects[0] = R (0.0f, 0.0f, 1.0f, 0.18f);
-        d[5].rects[1] = R (0.0f, 0.18f, 1.0f, 0.18f);
-        d[5].rects[2] = R (0.0f, 0.36f, 1.0f, 0.27f);
-        d[5].rects[4] = R (0.0f, 0.63f, 1.0f, 0.17f);
-        d[5].rects[3] = R (0.0f, 0.80f, 1.0f, 0.20f);
+        d[5].vis = { true, true, true, true, true, true };
+        d[5].rects[0] = R (0.0f, 0.0f, 1.0f, 0.15f);
+        d[5].rects[1] = R (0.0f, 0.15f, 1.0f, 0.15f);
+        d[5].rects[2] = R (0.0f, 0.30f, 1.0f, 0.24f);
+        d[5].rects[4] = R (0.0f, 0.54f, 1.0f, 0.13f);
+        d[5].rects[5] = R (0.0f, 0.67f, 1.0f, 0.15f);
+        d[5].rects[3] = R (0.0f, 0.82f, 1.0f, 0.18f);
 
         return d;
     }();
@@ -18569,7 +18629,7 @@ void SpectrumEditor::applyLayoutTemplate (int t)
 
     const auto& d = defs[size_t (t)];
     modFreeLayout = true; // las plantillas son posiciones libres
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
     {
         modVisible[i] = d.vis[size_t (i)];
         if (d.vis[size_t (i)])
@@ -18583,7 +18643,7 @@ void SpectrumEditor::applyLayoutTemplate (int t)
 
 void SpectrumEditor::showLayoutChooser()
 {
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
         modVisible[i] = false;
     saveModSettings();
     applyModVisibility();
@@ -18594,7 +18654,7 @@ void SpectrumEditor::showLayoutChooser()
 juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> area)
 {
     const auto panels = vizPanelPtrs(); // meter, phase, vu, spectro
-    const int panelOfMod[5] = { 0, 1, 2, -1, 3 }; // Spectrum(3) = rect del grafico
+    const int panelOfMod[6] = { 0, 1, 2, -1, 3, 4 }; // Spectrum(3) = rect del grafico
 
     // v0.80: las franjas de sub-menu se reubican en cada layout.
     meterSubBar.setVisible (false);
@@ -18606,7 +18666,7 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
 
     {
         int visCountAll = 0;
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < 6; ++i)
             visCountAll += modVisible[i] ? 1 : 0;
         layoutChooser.setVisible (visCountAll == 0); // v0.84: selector estilo Snap
         if (visCountAll == 0)
@@ -18634,7 +18694,7 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
         // usuario (resize de modulo, plantillas, toggles via resolver).
         const auto dispRects = resolvedModuleRects (-1);
 
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < 6; ++i)
         {
             for (auto& zh : modResizeZones[size_t (i)])
                 zh.setVisible (false);
@@ -18718,14 +18778,14 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
         return spectrumGraph.isEmpty() ? spectrumGraph : spectrumGraph.withTrimmedBottom (26.0f);
     }
 
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
     {
         for (auto& zh : modResizeZones[size_t (i)])
             zh.setVisible (false);
     }
 
     double sumH = 0.0;
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
         if (modVisible[i])
             sumH += modHeights[i];
 
@@ -18738,7 +18798,7 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
     float y = area.getY();
     int prevVis = -1, splitIdx = 0;
 
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 6; ++i)
     {
         if (! modVisible[i])
             continue;
@@ -18758,7 +18818,7 @@ juce::Rectangle<float> SpectrumEditor::layoutModules (juce::Rectangle<float> are
         else
             spectrumRect = r;
 
-        if (prevVis >= 0 && splitIdx < 4)
+        if (prevVis >= 0 && splitIdx < 5)
         {
             splitTop[splitIdx] = prevVis;
             splitBot[splitIdx] = i;

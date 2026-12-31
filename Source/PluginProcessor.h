@@ -549,7 +549,7 @@ public:
     // ---- v0.42: visualizaciones (pestanas del editor) ----
     // El editor escribe vizTab/vizPpm; el audio publica los atomicos o, para
     // phase (muestras por FIFO) y espectrograma (FIFO + hilo de consumo).
-    std::atomic<int>   vizTab { 3 };      // 0 meter, 1 phase, 2 vu, 3 spectrum, 4 spectrogram
+    std::atomic<int>   vizTab { 3 };      // 0 meter, 1 phase, 2 vu, 3 spectrum, 4 spectrogram, 5 stereo
     // v0.84 opt CPU: mascara de visibilidad de la UI (la escribe el editor
     // desde su timer; 0 = nada a la vista / sin editor). El hilo de audio
     // saltea los calculos de las pestanas no visibles y resetea cada
@@ -559,6 +559,7 @@ public:
     static constexpr int kVizVu          = 1 << 2;
     static constexpr int kVizSpectrum    = 1 << 3;
     static constexpr int kVizSpectrogram = 1 << 4;
+    static constexpr int kVizStereo      = 1 << 5; // Stereo Image: mismos hops crudos que Spectrum
     void setUiVizMask (int mask) noexcept { uiVizMask.store (mask, std::memory_order_relaxed); }
     int  getUiVizMask() const noexcept    { return uiVizMask.load (std::memory_order_relaxed); }
     bool spectrogramUiActive() const noexcept
