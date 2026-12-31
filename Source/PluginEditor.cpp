@@ -504,7 +504,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         else if (k == "eqCopy")       copyEqSuggestToClipboard();
     };
     refOpacityMul = juce::jlimit (0.1f, 1.6f, float (int (processor.getUiSetting ("refOpacity", 100))) * 0.01f); // v0.84: Ajustes > Analyzer (defecto 100 %, maximo 160 %)
-    { static const float menuSizes[] = { 15.0f, 17.0f, 20.0f }; menuLookAndFeel.itemFontSize = menuSizes[juce::jlimit (0, 2, int (processor.getUiSetting ("menuTextSizeIdx", 0)))]; } // v0.84: Ajustes > General
+    { static const float menuSizes[] = { 17.0f, 20.0f, 23.0f, 26.0f }; menuLookAndFeel.itemFontSize = menuSizes[juce::jlimit (0, 3, int (processor.getUiSetting ("menuTextSizeIdx", 1)))]; } // v0.84: Ajustes > General (defecto Grande 20 px: la letra era poco legible)
     settingsPanel.customComboState = [this] (const juce::String& key) -> int
     {
         if (key == "eqAvg")     return eqAvgIdx; // v0.81
@@ -529,7 +529,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
             if (pct >= 120) return 2;
             return juce::jlimit (3, 12, 3 + (100 - pct) / 10);
         }
-        if (key == "menuText") return juce::jlimit (0, 2, int (processor.getUiSetting ("menuTextSizeIdx", 0))); // v0.84: Ajustes > General
+        if (key == "menuText") return juce::jlimit (0, 3, int (processor.getUiSetting ("menuTextSizeIdx", 1))); // v0.84: Ajustes > General
         return 0;
     };
     settingsPanel.onCustomCombo = [this] (const juce::String& key, int v)
@@ -556,8 +556,8 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         }
         else if (key == "menuText") // v0.84: Ajustes > General, tamano del texto de menus
         {
-            static const float menuSizes[] = { 15.0f, 17.0f, 20.0f };
-            const int idx = juce::jlimit (0, 2, v);
+            static const float menuSizes[] = { 17.0f, 20.0f, 23.0f, 26.0f };
+            const int idx = juce::jlimit (0, 3, v);
             processor.setUiSetting ("menuTextSizeIdx", idx);
             menuLookAndFeel.itemFontSize = menuSizes[idx];
         }
@@ -8239,18 +8239,21 @@ SpectrumEditor::PresetLibraryPanel::PresetLibraryPanel (SpectrumEditor& ownerRef
     search.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff232323));
     search.setColour (juce::TextEditor::textColourId,       juce::Colour (0xffececec));
     search.setColour (juce::TextEditor::outlineColourId,    juce::Colour (0xff3a3a3a));
+    search.setFont (juce::Font (15.0f)); // v0.84: letra mas grande en la biblioteca
     search.onTextChange = [this] { rebuildRows(); };
     addAndMakeVisible (search);
 
     originFilter.addItem (scUtf8 ("Todos"), 1);
-    originFilter.addItem (scUtf8 ("Integradas"), 2);
-    originFilter.addItem (scUtf8 ("Mias"), 3);
+    originFilter.addItem ("factory", 2); // v0.84: origen en la biblioteca = factory/user
+    originFilter.addItem ("user", 3);
     originFilter.setSelectedId (1, juce::dontSendNotification);
     originFilter.onChange = [this] { rebuildRows(); };
     addAndMakeVisible (originFilter);
     genreFilter.onChange = [this] { rebuildRows(); };
     addAndMakeVisible (genreFilter);
-    for (auto* b : { &genreFilter, &originFilter })
+    artistFilter.onChange = [this] { rebuildRows(); };
+    addAndMakeVisible (artistFilter);
+    for (auto* b : { &genreFilter, &artistFilter, &originFilter })
     {
         b->setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff232323));
         b->setColour (juce::ComboBox::outlineColourId,    juce::Colour (0xff3a3a3a));
@@ -8262,6 +8265,7 @@ SpectrumEditor::PresetLibraryPanel::PresetLibraryPanel (SpectrumEditor& ownerRef
     list.setColour (juce::ListBox::backgroundColourId, juce::Colour (0xff242424));
     list.setColour (juce::ListBox::outlineColourId,    juce::Colour (0xff3a3a3a));
     list.setMultipleSelectionEnabled (false);
+    list.setRowHeight (26); // v0.84: fila mas alta para la letra grande
     addAndMakeVisible (list);
 
     loadButton.setButtonText (scUtf8 ("Cargar preset"));
@@ -8275,6 +8279,7 @@ SpectrumEditor::PresetLibraryPanel::PresetLibraryPanel (SpectrumEditor& ownerRef
     addAndMakeVisible (attachButton);
 
     statusLabel.setColour (juce::Label::textColourId, juce::Colour (0xff9c9c9c));
+    statusLabel.setFont (juce::Font (14.0f)); // v0.84
     addAndMakeVisible (statusLabel);
 
     refreshLibrary();
@@ -8320,10 +8325,71 @@ void SpectrumEditor::PresetLibraryPanel::rebuildRows()
         if (genreFilter.getItemText (i).equalsIgnoreCase (prevGenre)) { prevId = genreFilter.getItemId (i); break; }
     genreFilter.setSelectedId (prevId, juce::dontSendNotification);
 
+    // v0.84: titulo y artista separados. Integradas: "Artista — “Titulo”";
+    // personales: artista guardado en el preset o en PresetMeta.json.
+    auto splitName = [] (const juce::String& full, juce::String& artistOut, juce::String& titleOut)
+    {
+        const juce::String dash = juce::String::fromUTF8 (" \xe2\x80\x94 ");
+        int pos = full.indexOf (dash);
+        if (pos > 0)
+        {
+            artistOut = full.substring (0, pos).trim();
+            titleOut = full.substring (pos + dash.length()).trim();
+        }
+        else if ((pos = full.indexOf (" - ")) > 0)
+        {
+            artistOut = full.substring (0, pos).trim();
+            titleOut = full.substring (pos + 3).trim();
+        }
+        else
+        {
+            artistOut.clear();
+            titleOut = full;
+        }
+    };
+
+    juce::StringArray artists;
+    auto addArtist = [&artists] (juce::String a)
+    {
+        a = a.trim();
+        bool dup = false;
+        for (const auto& e : artists)
+            if (e.equalsIgnoreCase (a)) { dup = true; break; }
+        if (a.isNotEmpty() && ! dup)
+            artists.add (a);
+    };
+    for (const auto& sp : owner.songPresets)
+    {
+        juce::String a, t;
+        splitName (sp.name, a, t);
+        addArtist (a);
+    }
+    for (int i = 0; i < owner.customPresets.size(); ++i)
+    {
+        addArtist (owner.customPresets.artistAt (i));
+        juce::String a, t;
+        splitName (owner.customPresets.get (i)["name"].toString(), a, t);
+        addArtist (a);
+    }
+    for (const auto& m : owner.presetMeta)
+        addArtist (m.artist);
+
+    const auto prevArtist = artistFilter.getText();
+    artistFilter.clear (juce::dontSendNotification);
+    artistFilter.addItem (scUtf8 ("Todos los artistas"), 1);
+    for (int i = 0; i < artists.size(); ++i)
+        artistFilter.addItem (artists[i], i + 2);
+    int prevArtistId = 1;
+    for (int i = 0; i < artistFilter.getNumItems(); ++i)
+        if (artistFilter.getItemText (i).equalsIgnoreCase (prevArtist)) { prevArtistId = artistFilter.getItemId (i); break; }
+    artistFilter.setSelectedId (prevArtistId, juce::dontSendNotification);
+
     const auto q = search.getText().trim().toLowerCase();
     const auto selGenre = genreFilter.getText();
     const bool allGenres = genreFilter.getSelectedId() == 1;
-    const int wantOrigin = originFilter.getSelectedId(); // 1 todos, 2 integradas, 3 mias
+    const auto selArtist = artistFilter.getText();
+    const bool allArtists = artistFilter.getSelectedId() == 1;
+    const int wantOrigin = originFilter.getSelectedId(); // 1 todos, 2 factory, 3 user
 
     auto metaSearchText = [this] (const juce::String& key)
     {
@@ -8336,17 +8402,19 @@ void SpectrumEditor::PresetLibraryPanel::rebuildRows()
         }
         return t;
     };
-    auto passes = [&] (const juce::String& name, const juce::String& genre, const juce::String& key)
+    auto passes = [&] (const juce::String& name, const juce::String& artist, const juce::String& genre, const juce::String& key)
     {
         if (! allGenres && ! genre.equalsIgnoreCase (selGenre))
             return false;
+        if (! allArtists && ! artist.equalsIgnoreCase (selArtist))
+            return false;
         if (q.isEmpty())
             return true;
-        return (name + " " + genre + " " + metaSearchText (key)).toLowerCase().contains (q);
+        return (name + " " + artist + " " + genre + " " + metaSearchText (key)).toLowerCase().contains (q);
     };
 
     rows.clear();
-    if (wantOrigin == 1 && (q.isEmpty() || juce::String ("sin preset").contains (q)))
+    if (wantOrigin == 1 && allArtists && (q.isEmpty() || juce::String ("sin preset").contains (q)))
     {
         Row r;
         r.key = "none"; r.name = scUtf8 ("Sin preset"); r.genre = "-"; r.origin = "-"; r.comboId = 1;
@@ -8359,8 +8427,14 @@ void SpectrumEditor::PresetLibraryPanel::rebuildRows()
             const auto& sp = owner.songPresets[size_t (i)];
             const auto genre = sp.genre.isNotEmpty() ? sp.genre : juce::String ("General");
             const auto key = "b:" + juce::String (i);
-            if (passes (sp.name, genre, key))
-                rows.push_back ({ key, sp.name, genre, scUtf8 ("Integrada"), i + 2, -1, false });
+            juce::String parsedArtist, parsedTitle;
+            splitName (sp.name, parsedArtist, parsedTitle);
+            const int mi = owner.presetMetaIndex (key);
+            const juce::String artist = (mi >= 0 && owner.presetMeta[size_t (mi)].artist.isNotEmpty())
+                                      ? owner.presetMeta[size_t (mi)].artist : parsedArtist;
+            const juce::String title = parsedArtist.isNotEmpty() ? parsedTitle : sp.name;
+            if (passes (title, artist, genre, key))
+                rows.push_back ({ key, title, artist, genre, "factory", i + 2, -1, false });
         }
     }
     if (wantOrigin != 2)
@@ -8370,8 +8444,17 @@ void SpectrumEditor::PresetLibraryPanel::rebuildRows()
             const auto name = owner.customPresets.get (i)["name"].toString(); // nameAt es privado; mismo acceso que el menu de presets
             const auto genre = owner.customPresets.genreAt (i);
             const auto key = "c:" + genre + "/" + name;
-            if (passes (name, genre, key))
-                rows.push_back ({ key, name, genre, scUtf8 ("Mia"), 10000 + i, i,
+            juce::String parsedArtist, parsedTitle;
+            splitName (name, parsedArtist, parsedTitle);
+            const int mi = owner.presetMetaIndex (key);
+            juce::String artist = (mi >= 0 && owner.presetMeta[size_t (mi)].artist.isNotEmpty())
+                                ? owner.presetMeta[size_t (mi)].artist
+                                : owner.customPresets.artistAt (i);
+            if (artist.isEmpty())
+                artist = parsedArtist;
+            const juce::String title = parsedArtist.isNotEmpty() ? parsedTitle : name;
+            if (passes (title, artist, genre, key))
+                rows.push_back ({ key, title, artist, genre, "user", 10000 + i, i,
                                    owner.customPresets.isFavoriteAt (i) });
         }
     }
@@ -8457,7 +8540,7 @@ void SpectrumEditor::PresetLibraryPanel::listBoxItemClicked (int row, const juce
 {
     if (! juce::isPositiveAndBelow (row, int (rows.size())))
         return;
-    const int ratingX = int (0.85f * float (list.getWidth())); // v0.84: click en las estrellas cicla 1..5 -> 0
+    const int ratingX = int (0.87f * float (list.getWidth())); // v0.84: click en las estrellas cicla 1..5 -> 0
     if (e.x >= ratingX)
     {
         auto& m = owner.getOrCreatePresetMeta (rows[size_t (row)].key);
@@ -8487,7 +8570,7 @@ void SpectrumEditor::PresetLibraryPanel::paintListBoxItem (int rowNumber, juce::
     const int mi = owner.presetMetaIndex (r.key);
     const PresetMetaEntry* m = mi >= 0 ? &owner.presetMeta[size_t (mi)] : nullptr;
 
-    static const float fr[] = { 0.0f, 0.30f, 0.45f, 0.55f, 0.62f, 0.69f, 0.77f, 0.85f, 1.0f };
+    static const float fr[] = { 0.0f, 0.24f, 0.38f, 0.50f, 0.58f, 0.65f, 0.71f, 0.79f, 0.87f, 1.0f }; // v0.84: PRESET/ARTISTA/GENERO/ORIGEN/BPM/KEY/LUFS/RMS/VALORACION
     auto colRect = [&width, &height] (int c)
     {
         const int x0 = juce::roundToInt (fr[c] * float (width));
@@ -8495,7 +8578,7 @@ void SpectrumEditor::PresetLibraryPanel::paintListBoxItem (int rowNumber, juce::
         return juce::Rectangle<int> (x0, 0, juce::jmax (0, x1 - x0), height);
     };
 
-    g.setFont (juce::FontOptions (13.0f));
+    g.setFont (juce::FontOptions (15.0f)); // v0.84: letra mas grande, legible
     auto drawCol = [&] (int c, const juce::String& t, juce::Colour col)
     {
         g.setColour (col);
@@ -8504,17 +8587,18 @@ void SpectrumEditor::PresetLibraryPanel::paintListBoxItem (int rowNumber, juce::
 
     const auto star = juce::String::fromUTF8 ("\xe2\x98\x85");
     drawCol (0, (r.favourite ? star + " " : juce::String()) + r.name, juce::Colour (0xffececec));
-    drawCol (1, (m != nullptr && m->genre.isNotEmpty()) ? m->genre : r.genre, juce::Colour (0xffbdbdbd));
-    drawCol (2, r.origin, juce::Colour (0xff9c9c9c));
-    drawCol (3, (m != nullptr && m->bpm > 0.0f) ? juce::String (m->bpm, 1) : juce::String ("-"), juce::Colour (0xffececec));
-    drawCol (4, (m != nullptr && m->keyText.isNotEmpty()) ? m->keyText : juce::String ("-"), juce::Colour (0xffececec));
-    drawCol (5, (m != nullptr && m->lufsDb > -119.0f) ? juce::String (m->lufsDb, 1) + " dB" : juce::String ("-"), juce::Colour (0xffececec));
-    drawCol (6, (m != nullptr && m->rmsDb > -119.0f) ? juce::String (m->rmsDb, 1) + " dB" : juce::String ("-"), juce::Colour (0xffececec));
+    drawCol (1, r.artist.isNotEmpty() ? r.artist : juce::String ("-"), juce::Colour (0xffececec)); // v0.84: artista separado del titulo
+    drawCol (2, (m != nullptr && m->genre.isNotEmpty()) ? m->genre : r.genre, juce::Colour (0xffbdbdbd));
+    drawCol (3, r.origin, juce::Colour (0xff9c9c9c));
+    drawCol (4, (m != nullptr && m->bpm > 0.0f) ? juce::String (m->bpm, 1) : juce::String ("-"), juce::Colour (0xffececec));
+    drawCol (5, (m != nullptr && m->keyText.isNotEmpty()) ? m->keyText : juce::String ("-"), juce::Colour (0xffececec));
+    drawCol (6, (m != nullptr && m->lufsDb > -119.0f) ? juce::String (m->lufsDb, 1) + " dB" : juce::String ("-"), juce::Colour (0xffececec));
+    drawCol (7, (m != nullptr && m->rmsDb > -119.0f) ? juce::String (m->rmsDb, 1) + " dB" : juce::String ("-"), juce::Colour (0xffececec));
 
     juce::String stars;
     for (int i = 1; i <= 5; ++i)
         stars << juce::String::fromUTF8 (m != nullptr && i <= m->rating ? "\xe2\x98\x85" : "\xe2\x98\x86");
-    drawCol (7, stars, (m != nullptr && m->rating > 0) ? juce::Colour (0xffffc857) : juce::Colour (0xff777777));
+    drawCol (8, stars, (m != nullptr && m->rating > 0) ? juce::Colour (0xffffc857) : juce::Colour (0xff777777));
 
     g.setColour (juce::Colour (0xff333333));
     g.drawHorizontalLine (height - 1, 0.0f, float (width));
@@ -8525,31 +8609,33 @@ void SpectrumEditor::PresetLibraryPanel::paint (juce::Graphics& g)
     g.fillAll (juce::Colour (0xff1c1c1c));
 
     // Titulos de columna sobre la lista (mismas fracciones que paintListBoxItem)
-    static const char* titles[] = { "PRESET", "GENERO", "ORIGEN", "BPM", "KEY", "LUFS", "RMS", "VALORACION (click)" };
-    static const float fr[] = { 0.0f, 0.30f, 0.45f, 0.55f, 0.62f, 0.69f, 0.77f, 0.85f, 1.0f };
+    static const char* titles[] = { "PRESET", "ARTISTA", "GENERO", "ORIGEN", "BPM", "KEY", "LUFS", "RMS", "VALORACION (click)" };
+    static const float fr[] = { 0.0f, 0.24f, 0.38f, 0.50f, 0.58f, 0.65f, 0.71f, 0.79f, 0.87f, 1.0f };
     const auto listBounds = list.getBounds();
-    const int ty = juce::jmax (2, listBounds.getY() - 18);
-    g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+    const int ty = juce::jmax (2, listBounds.getY() - 22);
+    g.setFont (juce::FontOptions (13.0f, juce::Font::bold)); // v0.84: letra mas grande
     g.setColour (juce::Colour (0xff8f8f8f));
-    for (int c = 0; c < 8; ++c)
+    for (int c = 0; c < 9; ++c)
     {
         const int x = listBounds.getX() + juce::roundToInt (fr[c] * float (listBounds.getWidth())) + 6;
         const int w = juce::roundToInt (fr[c + 1] * float (listBounds.getWidth()))
                     - juce::roundToInt (fr[c] * float (listBounds.getWidth())) - 8;
-        g.drawText (scUtf8 (titles[c]), x, ty, juce::jmax (0, w), 14, juce::Justification::centredLeft, true);
+        g.drawText (scUtf8 (titles[c]), x, ty, juce::jmax (0, w), 16, juce::Justification::centredLeft, true);
     }
 }
 
 void SpectrumEditor::PresetLibraryPanel::resized()
 {
     auto r = getLocalBounds();
-    auto top = r.removeFromTop (34).reduced (4, 4);
-    search.setBounds (top.removeFromLeft (300));
+    auto top = r.removeFromTop (38).reduced (4, 4);
+    search.setBounds (top.removeFromLeft (250));
     top.removeFromLeft (8);
-    genreFilter.setBounds (top.removeFromLeft (200));
+    genreFilter.setBounds (top.removeFromLeft (165));
     top.removeFromLeft (8);
-    originFilter.setBounds (top.removeFromLeft (160));
-    r.removeFromTop (18); // v0.84: fila de titulos de columna (la dibuja paint())
+    artistFilter.setBounds (top.removeFromLeft (175)); // v0.84: filtro por artista
+    top.removeFromLeft (8);
+    originFilter.setBounds (top.removeFromLeft (110));
+    r.removeFromTop (22); // v0.84: fila de titulos de columna (la dibuja paint())
     auto bottom = r.removeFromBottom (38).reduced (4, 4);
     loadButton.setBounds (bottom.removeFromLeft (140));
     bottom.removeFromLeft (8);
@@ -15160,7 +15246,7 @@ bool SpectrumEditor::applyBuilderBubbles (const std::vector<PresetBuilderSpec>& 
     return true;
 }
 
-void SpectrumEditor::promptPresetMetadata (bool editSelected)
+void SpectrumEditor::promptPresetMetadata (bool editSelected, bool captureContent)
 {
     if (! customLibraryReady)
         return;
@@ -15170,16 +15256,30 @@ void SpectrumEditor::promptPresetMetadata (bool editSelected)
     const bool editing = editSelected
                       && juce::isPositiveAndBelow (index, customPresets.size());
 
-    if (editing && ! editMode)
+    // v0.84: al Guardar se piden TODOS los datos (Song/Artist/Genre/Album/
+    // BPM/Key/Valoracion) para que el preset quede lo mas completo posible
+    // en la biblioteca, sin depender del audio adjunto (LUFS/RMS se suman
+    // despues desde "Adjuntar audio" de la biblioteca de presets).
+    juce::String oldKey, exAlbum, exKeyText;
+    float exBpm = 0.0f;
+    int exRating = 0;
+    if (editing)
     {
-        status.setText (scUtf8 ("Activa Edit para modificar un preset guardado"),
-                        juce::dontSendNotification);
-        return;
+        oldKey = "c:" + customPresets.genreAt (index) + "/"
+               + customPresets.get (index)["name"].toString();
+        const int mi = presetMetaIndex (oldKey);
+        if (mi >= 0)
+        {
+            exAlbum = presetMeta[size_t (mi)].album;
+            exKeyText = presetMeta[size_t (mi)].keyText;
+            exBpm = presetMeta[size_t (mi)].bpm;
+            exRating = presetMeta[size_t (mi)].rating;
+        }
     }
 
     auto* dialog = new juce::AlertWindow (editing ? "Editar preset personal"
                                                   : "Crear preset personal",
-                                          scUtf8 ("Song, Artist y Genre. El preset se archiva en la carpeta del género elegido."),
+                                          scUtf8 ("Song, Artist, Genre, Album, BPM, Key y valoración: completa todo lo que puedas. El preset se archiva en la carpeta del género elegido."),
                                           juce::MessageBoxIconType::NoIcon);
     dialog->addTextEditor ("name",
                            editing ? customPresets.get (index)["name"].toString() : juce::String(),
@@ -15205,13 +15305,21 @@ void SpectrumEditor::promptPresetMetadata (bool editSelected)
                            juce::dontSendNotification);
     }
 
+    dialog->addTextEditor ("album", editing ? exAlbum : juce::String(), "Album");
+    dialog->addTextEditor ("bpm", editing && exBpm > 0.0f ? juce::String (exBpm, 1) : juce::String(), "BPM (opcional)");
+    dialog->addTextEditor ("key", editing ? exKeyText : juce::String(), "Key (ej. 8A, Am, F#m)");
+    dialog->addComboBox ("rating", { "Sin valorar", "1 estrella", "2 estrellas",
+                                     "3 estrellas", "4 estrellas", "5 estrellas" }, "Valoracion");
+    if (auto* ratingBox = dialog->getComboBoxComponent ("rating"))
+        ratingBox->setSelectedId (1 + juce::jlimit (0, 5, exRating), juce::dontSendNotification);
+
     dialog->addButton ("Guardar", 1, juce::KeyPress (juce::KeyPress::returnKey));
     dialog->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
 
     juce::Component::SafePointer<SpectrumEditor> safe (this);
     juce::Component::SafePointer<juce::AlertWindow> safeDialog (dialog);
     dialog->enterModalState (true, juce::ModalCallbackFunction::create (
-        [safe, safeDialog, editing, index] (int result)
+        [safe, safeDialog, editing, captureContent, index, oldKey] (int result)
     {
         if (result != 1 || ! safe || ! safeDialog)
             return;
@@ -15234,6 +15342,15 @@ void SpectrumEditor::promptPresetMetadata (bool editSelected)
             safe->reportPresetResult (response);
             return;
         }
+        if (editing && captureContent) // v0.84: Guardar recaptura el contenido actual
+        {
+            response = safe->customPresets.overwrite (index, safe->captureUserPreset());
+            if (response.failed())
+            {
+                safe->reportPresetResult (response);
+                return;
+            }
+        }
 
         int targetIndex = editing ? index : safe->customPresets.indexOfName (name);
         if (targetIndex < 0)
@@ -15241,6 +15358,33 @@ void SpectrumEditor::promptPresetMetadata (bool editSelected)
         const int id = 10000 + targetIndex;
         safe->refreshCustomPresets (id);
         safe->processor.setUiSetting ("songs", id);
+        {   // v0.84: Album/BPM/Key/Valoracion (+Artist) a PresetMeta.json con
+            // la clave final (genero/nombre ya guardados en el preset)
+            const auto newKey = "c:" + safe->customPresets.genreAt (targetIndex) + "/"
+                              + safe->customPresets.get (targetIndex)["name"].toString();
+            if (editing && oldKey.isNotEmpty() && oldKey != newKey)
+            {
+                const int oi = safe->presetMetaIndex (oldKey);
+                if (oi >= 0)
+                {
+                    auto moved = safe->presetMeta[size_t (oi)];
+                    moved.key = newKey;
+                    safe->presetMeta.erase (safe->presetMeta.begin() + oi);
+                    if (safe->presetMetaIndex (newKey) < 0)
+                        safe->presetMeta.push_back (moved);
+                }
+            }
+            auto& m = safe->getOrCreatePresetMeta (newKey);
+            m.artist = artist;
+            m.album = safeDialog->getTextEditorContents ("album").trim();
+            m.keyText = safeDialog->getTextEditorContents ("key").trim();
+            const float bpmValue = safeDialog->getTextEditorContents ("bpm").getFloatValue();
+            m.bpm = (bpmValue > 0.0f && bpmValue <= 400.0f) ? bpmValue : 0.0f;
+            m.rating = 0;
+            if (auto* ratingBox = safeDialog->getComboBoxComponent ("rating"))
+                m.rating = juce::jlimit (0, 5, ratingBox->getSelectedId() - 1);
+            safe->savePresetMeta();
+        }
         safe->status.setText (editing ? scUtf8 ("Preset actualizado y archivado en su género")
                                       : "Preset creado en la carpeta " + folder,
                               juce::dontSendNotification);
@@ -15457,15 +15601,13 @@ void SpectrumEditor::quickSavePreset()
     const int index = id - 10000;
     if (juce::isPositiveAndBelow (index, customPresets.size()))
     {
-        // Explicit save: overwrite the selected personal preset and refresh the
-        // library/selection so the action can be repeated.
-        if (overwriteSelectedPreset())
-            status.setText (scUtf8 ("Preset personal actualizado"), juce::dontSendNotification);
+        // v0.84: Guardar pide TODOS los datos y recaptura el contenido.
+        promptPresetMetadata (true, true);
         return;
     }
 
-    // No personal preset selected: behave like "Crear preset personal".
-    promptPresetName (false);
+    // No personal preset selected: create with the full metadata dialog.
+    promptPresetMetadata (false);
 }
 
 bool SpectrumEditor::overwriteSelectedPreset()

@@ -1132,7 +1132,7 @@ private:
 class ScMenuLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
-    float itemFontSize = 15.0f; // v0.84: Ajustes > General ("menuText"); antes fijo en 13
+    float itemFontSize = 17.0f; // v0.84: defecto Grande (20) al abrir; ver menuTextSizeIdx // v0.84: Ajustes > General ("menuText"); antes fijo en 13
 
     void drawPopupMenuBackground (juce::Graphics& g, int width, int height) override
     {
@@ -1901,7 +1901,7 @@ private:
     private:
         struct Row
         {
-            juce::String key, name, genre, origin;
+            juce::String key, name, artist, genre, origin; // v0.84: titulo y artista separados
             int comboId = 1;
             int customIndex = -1;
             bool favourite = false;
@@ -1910,7 +1910,7 @@ private:
         SpectrumEditor& owner;
         juce::ListBox list;
         juce::TextEditor search;
-        juce::ComboBox genreFilter, originFilter;
+        juce::ComboBox genreFilter, artistFilter, originFilter; // v0.84: filtro por artista
         juce::TextButton loadButton, attachButton;
         juce::Label statusLabel;
         std::vector<Row> rows;
@@ -2057,7 +2057,7 @@ public:
     void importPresetFromTxt();
     bool applyBuilderBubbles (const std::vector<PresetBuilderSpec>& specs);
     void promptPresetName (bool rename);
-    void promptPresetMetadata (bool editSelected = false);
+    void promptPresetMetadata (bool editSelected = false, bool captureContent = false); // v0.84: captureContent = recapturar burbujas al Guardar
     void quickSavePreset();
     // Overwrites the selected personal preset with the current workspace while
     // keeping Edit mode and the selection intact, so it can be repeated.
