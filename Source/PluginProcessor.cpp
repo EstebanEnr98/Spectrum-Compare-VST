@@ -1311,259 +1311,20 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     int refN = 0;
     int refScratchFrames = 0;   // v0.23 fix: frames de ref para ebur128 vivo
 
-    // True peak / LUFS metering (chunked to avoid stack overflow)
+    // True peak / LUFS metering. Tier B (#12): los acumuladores QC y la
+    // alimentacion a ebur128 viven en la pasada principal de mezcla/ref
+    // (mismos cortes de 512); el cierre y las queries van despues del loop.
     double blockTrue = 0;
     constexpr int chunkSize = 512;
     float interleaved[chunkSize * 2];
     float monoL[chunkSize], monoR[chunkSize]; // v0.78: LUFS por canal (estados mono)
+    int qcChunkPos = 0; // tier B #12: posicion dentro del chunk de alimentacion
     const double measSr = juce::jmax (1.0, blockSr);
     // v0.24: la ganancia de A (mixGainDb) entra tambien en el analisis
     // (espectro, LUFS, peak/RMS/width), simetrico con refTrim en B, para
     // que el Match se vea igual de los dos lados. La salida no la re-aplica.
     const float aStreamGain = juce::Decibels::decibelsToGain (mixGainDbValue.load());
 
-    for (int start = 0; start < numSamples; start += chunkSize)
-    {
-        int num = std::min (chunkSize, numSamples - start);
-        for (int i = 0; i < num; ++i)
-        {
-            float lv = l[start + i] * aStreamGain;
-            float rv = r[start + i] * aStreamGain;
-            interleaved[i * loudnessChannels] = lv;
-            if (loudnessChannels > 1)
-                interleaved[i * 2 + 1] = rv;
-            if (editorVisibleOn) // v0.84 opt: LUFS por canal solo a la vista
-            {
-                monoL[i] = lv;
-                monoR[i] = rv;
-            }
-
-            // v0.78: acumuladores QC/medicion (desde el ultimo reset):
-            // pico/RMS por canal, media DC, silencios y clicks de 1 muestra.
-            ++measSamples;
-            measSqL += double (lv) * double (lv);
-            measSqR += double (rv) * double (rv);
-            measSumL += double (lv);
-            measSumR += double (rv);
-            measPeakL = juce::jmax (measPeakL, std::fabs (lv));
-            measPeakR = juce::jmax (measPeakR, std::fabs (rv));
-            {
-                const float aMax = juce::jmax (std::fabs (lv), std::fabs (rv));
-                if (aMax < 1.0e-4f)
-                {
-                    ++silenceRunSamples;
-                    if (silenceRunSamples > longestSilenceSamples)
-                        longestSilenceSamples = silenceRunSamples;
-                    if (! silenceCounted && silenceRunSamples >= (unsigned long long) std::ceil (measSr))
-                    {
-                        silenceCounted = true;
-                        ++silenceGapCount;
-                    }
-                }
-                else
-                {
-                    silenceRunSamples = 0;
-                    silenceCounted = false;
-                }
-            }
-            if (measSamples > 2)
-            {
-                auto updClick = [&] (float cur, float& p1, float& p2, int& cnt)
-                {
-                    const float a1 = std::fabs (p1);
-                    if (a1 > 0.30f && std::fabs (p2) < 0.30f * a1 && std::fabs (cur) < 0.30f * a1
-                        && std::fabs (p2) < 0.08f && std::fabs (cur) < 0.08f)
-                    {
-                        ++cnt;
-                        clickMaxLin = juce::jmax (clickMaxLin, a1);
-                        lastClickSec = double (measSamples - 2) / measSr;
-                    }
-                    p2 = p1;
-                    p1 = cur;
-                };
-                updClick (lv, detPrev1L, detPrev2L, clickCountL);
-                updClick (rv, detPrev1R, detPrev2R, clickCountR);
-            }
-            else
-            {
-                detPrev2L = detPrev1L; detPrev1L = lv;
-                detPrev2R = detPrev1R; detPrev1R = rv;
-            }
-
-            double power = (double (lv) * lv + double (rv) * rv) * 0.5;
-            if (!rmsHistory.empty())
-            {
-                rmsSum -= rmsHistory[rmsIndex];
-                rmsHistory[rmsIndex] = float (power);
-                rmsSum += rmsHistory[rmsIndex];
-                if (++rmsIndex >= rmsHistory.size()) rmsIndex = 0; // tier A: rmsIndex < size siempre (prepare lo deja < size y esto lo mantiene)
-                rmsCount = std::min (rmsCount + 1, rmsHistory.size());
-            }
-        }
-
-        if (loudnessState
-            && ebur128_add_frames_float (loudnessState, interleaved, size_t (num)) == EBUR128_SUCCESS)
-        {
-            for (unsigned c = 0; c < unsigned (loudnessChannels); ++c)
-            {
-                double v = 0;
-                if (ebur128_prev_true_peak (loudnessState, c, &v) == EBUR128_SUCCESS)
-                    blockTrue = std::max (blockTrue, v);
-            }
-        }
-        if (loudnessStateL && editorVisibleOn)
-            ebur128_add_frames_float (loudnessStateL, monoL, size_t (num));
-        if (loudnessStateR && editorVisibleOn)
-            ebur128_add_frames_float (loudnessStateR, monoR, size_t (num));
-    }
-
-    // v0.78: maximo true-peak de la medicion + conteo sobre el techo elegido.
-    measTruePeakLin = juce::jmax (measTruePeakLin, float (blockTrue));
-    {
-        const float ceilLin = juce::Decibels::decibelsToGain (param (ParamIDs::loudnessTruePeakCeiling));
-        if (blockTrue > double (ceilLin)) ++tpOverCeilingCount;
-        if (blockTrue > 1.0) ++tpOver0Count;
-    }
-    // El Match "To LUFS" lee el atomico: seguir al parametro (target v0.78).
-    loudnessTargetLufsValue.store (param (ParamIDs::loudnessTargetLufs), std::memory_order_relaxed);
-
-    loudnessSamples = std::min (loudnessSamples + size_t (numSamples),
-                                size_t (std::ceil (blockSr * 3.0)));
-
-    meterRms.store (rmsCount ? float (std::sqrt (std::max (0.0, rmsSum) / rmsCount)) : 0.0f);
-
-    // ---- v0.30: cadencia de queries loudness (loudnessUpdateBlocks) -----
-    // Por defecto cada 8 bloques (~85 ms): entre queries los atomics
-    // mantienen el ultimo valor (zero-order hold). add_frames, true peak,
-    // RMS y barras siguen por bloque; ningun consumidor de audio lee
-    // estos atomics (solo display/Match en el editor). El cruce del
-    // warmup consulta siempre para que el primer valor aparezca enseguida.
-    const int loudnessN = 1 << juce::jlimit (0, 5, choice (ParamIDs::loudnessUpdateBlocks));
-    const size_t loudWarmM = size_t (std::ceil (blockSr * 0.4)); // tier A: mismos valores, una vez por bloque
-    const size_t loudWarmS = size_t (std::ceil (blockSr * 3.0));
-    const bool warmMReady = loudnessState != nullptr && loudnessSamples >= loudWarmM;
-    const bool warmSReady = loudnessState != nullptr && loudnessSamples >= loudWarmS;
-    const bool warmCrossed = (warmMReady && !loudnessWarmMSeen)
-                           || (warmSReady && !loudnessWarmSSeen);
-    loudnessWarmMSeen = loudnessWarmMSeen || warmMReady;
-    loudnessWarmSSeen = loudnessWarmSSeen || warmSReady;
-    const bool loudReopened = editorVisibleOn && ! loudEditorPrevOn; // tier B: forzar query al reabrir
-    loudEditorPrevOn = editorVisibleOn;
-    const bool loudnessDoQuery = editorVisibleOn
-        && (warmCrossed || loudReopened
-            || (loudnessQueryCounter & uint32_t (loudnessN - 1)) == 0u); // tier B: editor cerrado => sin queries (el feed sigue)
-    ++loudnessQueryCounter;
-
-    if (loudnessState == nullptr)
-    {
-        meterLufs.store (-120.0f);
-        meterLufsShort.store (-120.0f);
-        meterLufsIntegrated.store (-120.0f);
-    }
-    else if (loudnessDoQuery)
-    {
-        double lufs = -120;
-        if (loudnessState
-            && loudnessSamples >= loudWarmM
-            && ebur128_loudness_momentary (loudnessState, &lufs) == EBUR128_SUCCESS
-            && std::isfinite (lufs))
-            meterLufs.store (float (lufs));
-        else
-            meterLufs.store (-120.0f);
-
-        double shortLufs = -120;
-        if (loudnessState
-            && loudnessSamples >= loudWarmS
-            && ebur128_loudness_shortterm (loudnessState, &shortLufs) == EBUR128_SUCCESS
-            && std::isfinite (shortLufs))
-            meterLufsShort.store (float (shortLufs));
-        else
-            meterLufsShort.store (-120.0f);
-
-        // Session Integrated LUFS of the mix (gated BS.1770). Used by the Match
-        // menu so reference and mix are compared on the same loudness scale.
-        double integratedLufs = -120;
-        if (loudnessState
-            && loudnessSamples >= loudWarmM
-            && ebur128_loudness_global (loudnessState, &integratedLufs) == EBUR128_SUCCESS
-            && std::isfinite (integratedLufs))
-            meterLufsIntegrated.store (float (integratedLufs));
-        else
-            meterLufsIntegrated.store (-120.0f);
-
-        // v0.78: LRA (EBU 3342), maximos M/S con su tiempo, LUFS por canal y
-        // estadisticas de medicion/QC. Todo en la misma cadencia de query.
-        const double elapsedSec = measSr > 0.0 ? double (measSamples) / measSr : 0.0;
-        loudnessElapsedSec.store (elapsedSec, std::memory_order_relaxed);
-
-        double lra = -120.0;
-        if (loudnessState
-            && loudnessSamples >= loudWarmS
-            && ebur128_loudness_range (loudnessState, &lra) == EBUR128_SUCCESS
-            && std::isfinite (lra))
-            meterLra.store (float (lra), std::memory_order_relaxed);
-        else
-            meterLra.store (-120.0f, std::memory_order_relaxed);
-
-        if (lufs > -119.0 && float (lufs) > lufsMomentaryMax.load (std::memory_order_relaxed))
-        {
-            lufsMomentaryMax.store (float (lufs), std::memory_order_relaxed);
-            lufsMomentaryMaxSec.store (float (elapsedSec), std::memory_order_relaxed);
-        }
-        if (shortLufs > -119.0 && float (shortLufs) > lufsShortMax.load (std::memory_order_relaxed))
-        {
-            lufsShortMax.store (float (shortLufs), std::memory_order_relaxed);
-            lufsShortMaxSec.store (float (elapsedSec), std::memory_order_relaxed);
-        }
-
-        double lufsL = -120.0, lufsR = -120.0;
-        if (measSamples >= (unsigned long long) std::ceil (measSr * 0.4))
-        {
-            if (loudnessStateL
-                && ebur128_loudness_global (loudnessStateL, &lufsL) == EBUR128_SUCCESS
-                && std::isfinite (lufsL))
-                meterLufsL.store (float (lufsL), std::memory_order_relaxed);
-            if (loudnessStateR
-                && ebur128_loudness_global (loudnessStateR, &lufsR) == EBUR128_SUCCESS
-                && std::isfinite (lufsR))
-                meterLufsR.store (float (lufsR), std::memory_order_relaxed);
-        }
-
-        if (measSamples > 0)
-        {
-            const double nMeas = double (measSamples);
-            const float pkDbL = juce::Decibels::gainToDecibels (measPeakL, -120.0f);
-            const float pkDbR = juce::Decibels::gainToDecibels (measPeakR, -120.0f);
-            const float rmsDbL = juce::Decibels::gainToDecibels (float (std::sqrt (measSqL / nMeas)), -120.0f);
-            const float rmsDbR = juce::Decibels::gainToDecibels (float (std::sqrt (measSqR / nMeas)), -120.0f);
-            measPeakDbL.store (pkDbL, std::memory_order_relaxed);
-            measPeakDbR.store (pkDbR, std::memory_order_relaxed);
-            measRmsDbL.store (rmsDbL, std::memory_order_relaxed);
-            measRmsDbR.store (rmsDbR, std::memory_order_relaxed);
-            measCrestDbL.store (measSqL > 0.0 ? pkDbL - rmsDbL : -120.0f, std::memory_order_relaxed);
-            measCrestDbR.store (measSqR > 0.0 ? pkDbR - rmsDbR : -120.0f, std::memory_order_relaxed);
-            measTruePeakDb.store (juce::Decibels::gainToDecibels (measTruePeakLin, -120.0f),
-                                  std::memory_order_relaxed);
-            measTruePeakOverCeiling.store (tpOverCeilingCount, std::memory_order_relaxed);
-            measTruePeakOver0.store (tpOver0Count, std::memory_order_relaxed);
-
-            const double dcL = measSumL / nMeas, dcR = measSumR / nMeas;
-            qcDcLinL.store (dcL, std::memory_order_relaxed);
-            qcDcLinR.store (dcR, std::memory_order_relaxed);
-            qcDcDbL.store (juce::Decibels::gainToDecibels (float (std::abs (dcL)), -120.0f),
-                           std::memory_order_relaxed);
-            qcDcDbR.store (juce::Decibels::gainToDecibels (float (std::abs (dcR)), -120.0f),
-                           std::memory_order_relaxed);
-        }
-        qcLongestSilenceSec.store (measSr > 0.0 ? double (longestSilenceSamples) / measSr : 0.0,
-                                   std::memory_order_relaxed);
-        qcSilenceGaps.store (silenceGapCount, std::memory_order_relaxed);
-        qcClicksL.store (clickCountL, std::memory_order_relaxed);
-        qcClicksR.store (clickCountR, std::memory_order_relaxed);
-        qcClickMaxDb.store (juce::Decibels::gainToDecibels (clickMaxLin, -120.0f),
-                            std::memory_order_relaxed);
-        qcLastClickSec.store (lastClickSec, std::memory_order_relaxed);
-    }
 
     // ---- Reference Track & Analysis FIFO ---------------------------------
     const juce::ScopedTryLock lock (refsLock);
@@ -1924,6 +1685,94 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     {
         float lv = l[i] * aStreamGain;
         float rv = r[i] * aStreamGain;
+        // Tier B (#12): acumuladores QC/medicion + alimentacion ebur128 en los
+        // mismos cortes de 512 del antiguo loop por chunks (mismo orden).
+        interleaved[qcChunkPos * loudnessChannels] = lv;
+        if (loudnessChannels > 1)
+            interleaved[qcChunkPos * 2 + 1] = rv;
+        if (editorVisibleOn) // v0.84 opt: LUFS por canal solo a la vista
+        {
+            monoL[qcChunkPos] = lv;
+            monoR[qcChunkPos] = rv;
+        }
+        ++measSamples;
+        measSqL += double (lv) * double (lv);
+        measSqR += double (rv) * double (rv);
+        measSumL += double (lv);
+        measSumR += double (rv);
+        measPeakL = juce::jmax (measPeakL, std::fabs (lv));
+        measPeakR = juce::jmax (measPeakR, std::fabs (rv));
+        {
+            const float aMax = juce::jmax (std::fabs (lv), std::fabs (rv));
+            if (aMax < 1.0e-4f)
+            {
+                ++silenceRunSamples;
+                if (silenceRunSamples > longestSilenceSamples)
+                    longestSilenceSamples = silenceRunSamples;
+                if (! silenceCounted && silenceRunSamples >= (unsigned long long) std::ceil (measSr))
+                {
+                    silenceCounted = true;
+                    ++silenceGapCount;
+                }
+            }
+            else
+            {
+                silenceRunSamples = 0;
+                silenceCounted = false;
+            }
+        }
+        if (measSamples > 2)
+        {
+            auto updClick = [&] (float cur, float& p1, float& p2, int& cnt)
+            {
+                const float a1 = std::fabs (p1);
+                if (a1 > 0.30f && std::fabs (p2) < 0.30f * a1 && std::fabs (cur) < 0.30f * a1
+                    && std::fabs (p2) < 0.08f && std::fabs (cur) < 0.08f)
+                {
+                    ++cnt;
+                    clickMaxLin = juce::jmax (clickMaxLin, a1);
+                    lastClickSec = double (measSamples - 2) / measSr;
+                }
+                p2 = p1;
+                p1 = cur;
+            };
+            updClick (lv, detPrev1L, detPrev2L, clickCountL);
+            updClick (rv, detPrev1R, detPrev2R, clickCountR);
+        }
+        else
+        {
+            detPrev2L = detPrev1L; detPrev1L = lv;
+            detPrev2R = detPrev1R; detPrev1R = rv;
+        }
+        {
+            double power = (double (lv) * lv + double (rv) * rv) * 0.5;
+            if (! rmsHistory.empty())
+            {
+                rmsSum -= rmsHistory[rmsIndex];
+                rmsHistory[rmsIndex] = float (power);
+                rmsSum += rmsHistory[rmsIndex];
+                if (++rmsIndex >= rmsHistory.size()) rmsIndex = 0; // tier A: rmsIndex < size siempre
+                rmsCount = std::min (rmsCount + 1, rmsHistory.size());
+            }
+        }
+        if (++qcChunkPos == chunkSize || i == numSamples - 1)
+        {
+            if (loudnessState
+                && ebur128_add_frames_float (loudnessState, interleaved, size_t (qcChunkPos)) == EBUR128_SUCCESS)
+            {
+                for (unsigned c = 0; c < unsigned (loudnessChannels); ++c)
+                {
+                    double v = 0;
+                    if (ebur128_prev_true_peak (loudnessState, c, &v) == EBUR128_SUCCESS)
+                        blockTrue = std::max (blockTrue, v);
+                }
+            }
+            if (loudnessStateL && editorVisibleOn)
+                ebur128_add_frames_float (loudnessStateL, monoL, size_t (qcChunkPos));
+            if (loudnessStateR && editorVisibleOn)
+                ebur128_add_frames_float (loudnessStateR, monoR, size_t (qcChunkPos));
+            qcChunkPos = 0;
+        }
         // Metering accumulators (former separate pass over the buffer).
         pk = std::max (pk, std::max (std::abs (lv), std::abs (rv)));
         pkL = std::max (pkL, std::abs (lv));
@@ -2335,6 +2184,156 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         if (monHpOn) runFirs (monFirHp);
         if (monLpOn) runFirs (monFirLp);
         if (monBpOn) runFirs (monFirBp);
+    }
+
+    // Tier B (#12): cierre QC + queries LUFS tras la pasada principal (los
+    // acumuladores ya estan completos; mismo resultado que con loop separado).
+    // v0.78: maximo true-peak de la medicion + conteo sobre el techo elegido.
+    measTruePeakLin = juce::jmax (measTruePeakLin, float (blockTrue));
+    {
+        const float ceilLin = juce::Decibels::decibelsToGain (param (ParamIDs::loudnessTruePeakCeiling));
+        if (blockTrue > double (ceilLin)) ++tpOverCeilingCount;
+        if (blockTrue > 1.0) ++tpOver0Count;
+    }
+    // El Match "To LUFS" lee el atomico: seguir al parametro (target v0.78).
+    loudnessTargetLufsValue.store (param (ParamIDs::loudnessTargetLufs), std::memory_order_relaxed);
+
+    loudnessSamples = std::min (loudnessSamples + size_t (numSamples),
+                                size_t (std::ceil (blockSr * 3.0)));
+
+    meterRms.store (rmsCount ? float (std::sqrt (std::max (0.0, rmsSum) / rmsCount)) : 0.0f);
+
+    // ---- v0.30: cadencia de queries loudness (loudnessUpdateBlocks) -----
+    // Por defecto cada 8 bloques (~85 ms): entre queries los atomics
+    // mantienen el ultimo valor (zero-order hold). add_frames, true peak,
+    // RMS y barras siguen por bloque; ningun consumidor de audio lee
+    // estos atomics (solo display/Match en el editor). El cruce del
+    // warmup consulta siempre para que el primer valor aparezca enseguida.
+    const int loudnessN = 1 << juce::jlimit (0, 5, choice (ParamIDs::loudnessUpdateBlocks));
+    const size_t loudWarmM = size_t (std::ceil (blockSr * 0.4)); // tier A: mismos valores, una vez por bloque
+    const size_t loudWarmS = size_t (std::ceil (blockSr * 3.0));
+    const bool warmMReady = loudnessState != nullptr && loudnessSamples >= loudWarmM;
+    const bool warmSReady = loudnessState != nullptr && loudnessSamples >= loudWarmS;
+    const bool warmCrossed = (warmMReady && !loudnessWarmMSeen)
+                           || (warmSReady && !loudnessWarmSSeen);
+    loudnessWarmMSeen = loudnessWarmMSeen || warmMReady;
+    loudnessWarmSSeen = loudnessWarmSSeen || warmSReady;
+    const bool loudReopened = editorVisibleOn && ! loudEditorPrevOn; // tier B: forzar query al reabrir
+    loudEditorPrevOn = editorVisibleOn;
+    const bool loudnessDoQuery = editorVisibleOn
+        && (warmCrossed || loudReopened
+            || (loudnessQueryCounter & uint32_t (loudnessN - 1)) == 0u); // tier B: editor cerrado => sin queries (el feed sigue)
+    ++loudnessQueryCounter;
+
+    if (loudnessState == nullptr)
+    {
+        meterLufs.store (-120.0f);
+        meterLufsShort.store (-120.0f);
+        meterLufsIntegrated.store (-120.0f);
+    }
+    else if (loudnessDoQuery)
+    {
+        double lufs = -120;
+        if (loudnessState
+            && loudnessSamples >= loudWarmM
+            && ebur128_loudness_momentary (loudnessState, &lufs) == EBUR128_SUCCESS
+            && std::isfinite (lufs))
+            meterLufs.store (float (lufs));
+        else
+            meterLufs.store (-120.0f);
+
+        double shortLufs = -120;
+        if (loudnessState
+            && loudnessSamples >= loudWarmS
+            && ebur128_loudness_shortterm (loudnessState, &shortLufs) == EBUR128_SUCCESS
+            && std::isfinite (shortLufs))
+            meterLufsShort.store (float (shortLufs));
+        else
+            meterLufsShort.store (-120.0f);
+
+        // Session Integrated LUFS of the mix (gated BS.1770). Used by the Match
+        // menu so reference and mix are compared on the same loudness scale.
+        double integratedLufs = -120;
+        if (loudnessState
+            && loudnessSamples >= loudWarmM
+            && ebur128_loudness_global (loudnessState, &integratedLufs) == EBUR128_SUCCESS
+            && std::isfinite (integratedLufs))
+            meterLufsIntegrated.store (float (integratedLufs));
+        else
+            meterLufsIntegrated.store (-120.0f);
+
+        // v0.78: LRA (EBU 3342), maximos M/S con su tiempo, LUFS por canal y
+        // estadisticas de medicion/QC. Todo en la misma cadencia de query.
+        const double elapsedSec = measSr > 0.0 ? double (measSamples) / measSr : 0.0;
+        loudnessElapsedSec.store (elapsedSec, std::memory_order_relaxed);
+
+        double lra = -120.0;
+        if (loudnessState
+            && loudnessSamples >= loudWarmS
+            && ebur128_loudness_range (loudnessState, &lra) == EBUR128_SUCCESS
+            && std::isfinite (lra))
+            meterLra.store (float (lra), std::memory_order_relaxed);
+        else
+            meterLra.store (-120.0f, std::memory_order_relaxed);
+
+        if (lufs > -119.0 && float (lufs) > lufsMomentaryMax.load (std::memory_order_relaxed))
+        {
+            lufsMomentaryMax.store (float (lufs), std::memory_order_relaxed);
+            lufsMomentaryMaxSec.store (float (elapsedSec), std::memory_order_relaxed);
+        }
+        if (shortLufs > -119.0 && float (shortLufs) > lufsShortMax.load (std::memory_order_relaxed))
+        {
+            lufsShortMax.store (float (shortLufs), std::memory_order_relaxed);
+            lufsShortMaxSec.store (float (elapsedSec), std::memory_order_relaxed);
+        }
+
+        double lufsL = -120.0, lufsR = -120.0;
+        if (measSamples >= (unsigned long long) std::ceil (measSr * 0.4))
+        {
+            if (loudnessStateL
+                && ebur128_loudness_global (loudnessStateL, &lufsL) == EBUR128_SUCCESS
+                && std::isfinite (lufsL))
+                meterLufsL.store (float (lufsL), std::memory_order_relaxed);
+            if (loudnessStateR
+                && ebur128_loudness_global (loudnessStateR, &lufsR) == EBUR128_SUCCESS
+                && std::isfinite (lufsR))
+                meterLufsR.store (float (lufsR), std::memory_order_relaxed);
+        }
+
+        if (measSamples > 0)
+        {
+            const double nMeas = double (measSamples);
+            const float pkDbL = juce::Decibels::gainToDecibels (measPeakL, -120.0f);
+            const float pkDbR = juce::Decibels::gainToDecibels (measPeakR, -120.0f);
+            const float rmsDbL = juce::Decibels::gainToDecibels (float (std::sqrt (measSqL / nMeas)), -120.0f);
+            const float rmsDbR = juce::Decibels::gainToDecibels (float (std::sqrt (measSqR / nMeas)), -120.0f);
+            measPeakDbL.store (pkDbL, std::memory_order_relaxed);
+            measPeakDbR.store (pkDbR, std::memory_order_relaxed);
+            measRmsDbL.store (rmsDbL, std::memory_order_relaxed);
+            measRmsDbR.store (rmsDbR, std::memory_order_relaxed);
+            measCrestDbL.store (measSqL > 0.0 ? pkDbL - rmsDbL : -120.0f, std::memory_order_relaxed);
+            measCrestDbR.store (measSqR > 0.0 ? pkDbR - rmsDbR : -120.0f, std::memory_order_relaxed);
+            measTruePeakDb.store (juce::Decibels::gainToDecibels (measTruePeakLin, -120.0f),
+                                  std::memory_order_relaxed);
+            measTruePeakOverCeiling.store (tpOverCeilingCount, std::memory_order_relaxed);
+            measTruePeakOver0.store (tpOver0Count, std::memory_order_relaxed);
+
+            const double dcL = measSumL / nMeas, dcR = measSumR / nMeas;
+            qcDcLinL.store (dcL, std::memory_order_relaxed);
+            qcDcLinR.store (dcR, std::memory_order_relaxed);
+            qcDcDbL.store (juce::Decibels::gainToDecibels (float (std::abs (dcL)), -120.0f),
+                           std::memory_order_relaxed);
+            qcDcDbR.store (juce::Decibels::gainToDecibels (float (std::abs (dcR)), -120.0f),
+                           std::memory_order_relaxed);
+        }
+        qcLongestSilenceSec.store (measSr > 0.0 ? double (longestSilenceSamples) / measSr : 0.0,
+                                   std::memory_order_relaxed);
+        qcSilenceGaps.store (silenceGapCount, std::memory_order_relaxed);
+        qcClicksL.store (clickCountL, std::memory_order_relaxed);
+        qcClicksR.store (clickCountR, std::memory_order_relaxed);
+        qcClickMaxDb.store (juce::Decibels::gainToDecibels (clickMaxLin, -120.0f),
+                            std::memory_order_relaxed);
+        qcLastClickSec.store (lastClickSec, std::memory_order_relaxed);
     }
 
     // Metering results (accumulated in the mix loop above) and peak publishing.
