@@ -3040,8 +3040,8 @@ void SpectrumEditor::updateVisibility()
     // v0.78: mono de audio + HP/LP + tonal (acceso rapido en ambas vistas).
     hpFilterBtn.setVisible (!graphView || showGraphPanel); // v0.81
     lpFilterBtn.setVisible (!graphView || showGraphPanel); // v0.81
-    bpFilterBtn.setVisible (!graphView || showGraphPanel);   // v0.83
-    filterBoxBtn.setVisible (!graphView || showGraphPanel);  // v0.83
+    bpFilterBtn.setVisible (showGraphPanel);   // v0.84 fix: solo sección FILTROS del panel expandido (en vista normal no tiene bounds y quedaba flotando)
+    filterBoxBtn.setVisible (showGraphPanel);  // v0.84 fix: idem BP
     tonalButton.setVisible (!graphView || showGraphPanel);
     tonalOnlyButton.setVisible (!graphView || showGraphPanel); // v0.81
     eqButton.setVisible (!graphView || showGraphPanel);       // v0.79
@@ -8086,7 +8086,7 @@ void SpectrumEditor::paint (juce::Graphics& g)
         return;
     }
     g.drawImageAt (staticLayer, 0, 0);
-    if (graphMenuExpanded && modVisible[3])
+    if (graphView && graphMenuExpanded && modVisible[3]) // v0.84 fix: en vista normal los rects de sección son viejos (de pantalla completa) y se montaban sobre la franja inferior
     {
         if (! spectrumBarRect.isEmpty()) // v0.84: fondo opaco (overlay en libre 2D)
         {
