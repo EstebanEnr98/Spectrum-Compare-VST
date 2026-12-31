@@ -260,6 +260,7 @@ private:
     juce::ComboBox trackBox;
     juce::TextButton prevTrackButton {"<"}, nextTrackButton {">"};
     juce::TextButton referenceMenuButton {"Referencias"};
+    juce::TextButton libraryButton {"Biblioteca"}; // v0.84: acceso directo visible a la biblioteca
 
     juce::ComboBox modeBox;
     juce::TextButton playButton {"Play"}, stopButton {"Stop"},

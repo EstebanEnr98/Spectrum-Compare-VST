@@ -7975,16 +7975,36 @@ void SpectrumEditor::ReferenceLibraryPanel::FilterModel::selectedRowsChanged (in
 //==============================================================================
 // Ventana de la biblioteca
 
+// v0.84: barra de titulo propia oscura para las ventanas del plugin; con la
+// barra nativa de Windows salia blanca y no combinaba con la interfaz.
+class DarkTitleLookAndFeel : public juce::LookAndFeel_V4
+{
+public:
+    void drawDocumentWindowTitleBar (juce::DocumentWindow& window, juce::Graphics& g,
+                                     int w, int h, int titleX, int titleW,
+                                     const juce::Image*, bool) override
+    {
+        g.fillAll (juce::Colour (0xff202020));
+        g.setColour (juce::Colour (0xff3a3a3a));
+        g.drawHorizontalLine (h - 1, 0.0f, float (w));
+        g.setColour (juce::Colour (0xffc9c9c9));
+        g.setFont (juce::FontOptions (float (h) * 0.52f));
+        g.drawText (window.getName(), titleX, 0, titleW, h, juce::Justification::centredLeft);
+    }
+};
+
 class RefLibraryWindow : public juce::DocumentWindow
 {
 public:
     RefLibraryWindow (SpectrumEditor& o, juce::Component& panel)
         : DocumentWindow (scUtf8 ("Biblioteca de referencias — Ultimate Reference"),
-                          juce::Colour (0xff1c1c1c),
+                          juce::Colour (0xff1a1a1a),
                           DocumentWindow::closeButton),
           owner (o)
     {
-        setUsingNativeTitleBar (true);
+        setLookAndFeel (&titleLookAndFeel);
+        setUsingNativeTitleBar (false); // v0.84: sin barra blanca nativa de Windows
+        setTitleBarHeight (26);
         setContentNonOwned (&panel, false);
         setResizable (true, true);
         setResizeLimits (740, 420, 2400, 1600);
@@ -7994,6 +8014,7 @@ public:
     void closeButtonPressed() override { owner.refLibraryWindowClosed(); }
 
 private:
+    DarkTitleLookAndFeel titleLookAndFeel;
     SpectrumEditor& owner;
 };
 
@@ -15655,11 +15676,13 @@ class SettingsWindow : public juce::DocumentWindow
 public:
     SettingsWindow (SpectrumEditor& o, MeteringSettingsPanel& panel)
         : DocumentWindow ("Ajustes de Ultimate Reference  v" + juce::String (SpectrumEditor::kReleaseVersion),
-                          juce::Colour (0xff1f1e1e),
+                          juce::Colour (0xff1a1a1a),
                           DocumentWindow::closeButton),
           owner (o)
     {
-        setUsingNativeTitleBar (true);
+        setLookAndFeel (&titleLookAndFeel);
+        setUsingNativeTitleBar (false); // v0.84: sin barra blanca nativa de Windows
+        setTitleBarHeight (26);
         setContentNonOwned (&panel, false);
         setResizable (true, false);
         setResizeLimits (360, 380, 760, 1400);
@@ -15669,6 +15692,7 @@ public:
     void closeButtonPressed() override { owner.settingsWindowClosed(); }
 
 private:
+    DarkTitleLookAndFeel titleLookAndFeel;
     SpectrumEditor& owner;
 };
 
@@ -15710,11 +15734,13 @@ class ReferenceWindow : public juce::DocumentWindow
 public:
     ReferenceWindow (SpectrumEditor& o, ReferencePanel& panel)
         : DocumentWindow ("Referencia - Ultimate Reference",
-                          juce::Colour (0xff15212c),
+                          juce::Colour (0xff1a1a1a),
                           DocumentWindow::closeButton),
           owner (o)
     {
-        setUsingNativeTitleBar (true);
+        setLookAndFeel (&titleLookAndFeel);
+        setUsingNativeTitleBar (false); // v0.84: sin barra blanca nativa de Windows
+        setTitleBarHeight (26);
         setContentNonOwned (&panel, false);
         setResizable (true, true);
         setResizeLimits (860, 430, 1700, 980);
@@ -15724,6 +15750,7 @@ public:
     void closeButtonPressed() override { owner.referenceWindowClosed(); }
 
 private:
+    DarkTitleLookAndFeel titleLookAndFeel;
     SpectrumEditor& owner;
 };
 

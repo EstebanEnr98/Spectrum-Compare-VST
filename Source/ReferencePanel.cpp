@@ -8,12 +8,13 @@
 
 namespace
 {
-    const juce::Colour refBg      { 0xff111b24 };
-    const juce::Colour refPanel   { 0xff1b2a37 };
-    const juce::Colour refPanel2  { 0xff223443 };
-    const juce::Colour refLine    { 0xff344c60 };
-    const juce::Colour refText    { 0xffe2eef5 };
-    const juce::Colour refDim     { 0xff8fa6b6 };
+    // v0.84: paleta actual de la interfaz (neutra estilo C); antes azulada vieja.
+    const juce::Colour refBg      { 0xff1a1a1a };
+    const juce::Colour refPanel   { 0xff222222 };
+    const juce::Colour refPanel2  { 0xff2b2b2b };
+    const juce::Colour refLine    { 0xff3a3a3a };
+    const juce::Colour refText    { 0xffe6e6e6 };
+    const juce::Colour refDim     { 0xff9c9c9c };
     const juce::Colour refAccent  { 0xffeaa63a };
     const juce::Colour refWave    { 0xff6cc0e0 };
     const juce::Colour refRegion  { 0x5549c7ff };
@@ -70,7 +71,7 @@ namespace
     void styleButton (juce::TextButton& b)
     {
         b.setColour (juce::TextButton::buttonColourId, refPanel2);
-        b.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff3f6d8c));
+        b.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff3d3d3d));
         b.setColour (juce::TextButton::textColourOffId, refText);
         b.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
     }
@@ -1067,7 +1068,7 @@ void ReferenceWaveform::paint (juce::Graphics& g)
 
         const auto bar = cueLoopBarBounds (i);
         const bool active = i == selectedCue;
-        g.setColour (active ? refAccent.withAlpha (0.55f) : juce::Colour (0xff3f6d8c).withAlpha (0.45f));
+        g.setColour (active ? refAccent.withAlpha (0.55f) : juce::Colour (0xff3d3d3d).withAlpha (0.45f));
         g.fillRoundedRectangle (bar, 2.0f);
         g.setColour (active ? refAccent : refLine.brighter (0.3f));
         g.drawRoundedRectangle (bar, 2.0f, 1.0f);
@@ -1577,6 +1578,7 @@ ReferencePanel::ReferencePanel (SpectrumProcessor& p)
     addAndMakeVisible (prevTrackButton);
     addAndMakeVisible (nextTrackButton);
     addAndMakeVisible (referenceMenuButton);
+    addAndMakeVisible (libraryButton); // v0.84
     addAndMakeVisible (modeBox);
 
     for (auto* b : { &playButton, &stopButton, &prevCueButton, &nextCueButton,
@@ -1677,6 +1679,9 @@ ReferencePanel::ReferencePanel (SpectrumProcessor& p)
     styleButton (referenceMenuButton);
     referenceMenuButton.setTooltip (u8 ("Menu de referencias: marcar cues, definir loops, sync y nivel"));
     referenceMenuButton.onClick = [this] { showReferenceMenu(); };
+    styleButton (libraryButton); // v0.84: la biblioteca tiene boton propio visible (antes solo en el menu Referencias, item 971)
+    libraryButton.setTooltip (u8 ("Biblioteca de referencias: generos, carpetas, BPM, key, LUFS/RMS, valoracion y tags"));
+    libraryButton.onClick = [this] { if (onLibraryRequested != nullptr) onLibraryRequested(); };
 
     playButton.setTooltip (u8 ("Reproducir o pausar la referencia"));
     stopButton.setTooltip (u8 ("Detener y volver al inicio del loop"));
@@ -2921,6 +2926,7 @@ void ReferencePanel::resized()
     closeButton.setBounds (header.removeFromRight (32).reduced (3, 8));
     title.setBounds (header.removeFromLeft (110).reduced (8, 10));
     referenceMenuButton.setBounds (header.removeFromLeft (96).reduced (2, 7));
+    libraryButton.setBounds (header.removeFromLeft (96).reduced (2, 7)); // v0.84
     header.removeFromLeft (4);
 
     trackLabel.setBounds (header.removeFromLeft (44).reduced (4, 10));
@@ -3253,7 +3259,7 @@ void ReferencePanel::updateControls()
         cueButtons[i].setColour (juce::TextButton::buttonColourId,
                                  isSelected ? refCueSel : refPanel2);
         cueButtons[i].setColour (juce::TextButton::buttonOnColourId,
-                                 isSelected ? refCueSel : juce::Colour (0xff3f6d8c));
+                                 isSelected ? refCueSel : juce::Colour (0xff3d3d3d));
         cueButtons[i].setColour (juce::TextButton::textColourOffId,
                                  isSelected ? juce::Colours::black
                                             : (active ? refText : refDim));
