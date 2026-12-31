@@ -929,7 +929,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     channel.addItem ("R", 3);
     channel.addItem (scUtf8 ("Estéreo (potencia L/R)"), 4);
     channel.addItem (scUtf8 ("Side mono (L-R)/2"), 6); // v0.84 fix: el Side mono es el definitivo; la variante matriz antifase (id 5) se elimino (id 6 conservado para no renumerar sesiones)
-    channel.setSelectedId (1);
+    channel.setSelectedId (4); // v0.84: default Stereo (antes Mono: arrancaba el audio en mono)
 
     // v0.78/v0.81/v0.83: toggles HP/BP/LP de monitor (solo escucha). La
     // frecuencia se mueve arrastrando el nodo de la curva (o escribiendo en
@@ -1495,8 +1495,19 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
 
     analyzerProfile.setSelectedId (savedProfile == 1 || savedProfile == 2 ? savedProfile : (newInstance ? 2 : 0), juce::dontSendNotification);
 
-    if (int (processor.getUiSetting ("channel", 1)) == 5)
+    if (int (processor.getUiSetting ("channel", 4)) == 5)
         processor.setUiSetting ("channel", 6); // v0.84 fix: migracion Side matriz -> Side mono
+
+    // v0.84: migracion unica del default — el perfil inicial guardaba
+    // canal=Mono(1) en instalaciones existentes aunque el usuario nunca lo
+    // hubiera elegido. Una sola vez pasa a Stereo(4); despues manda lo
+    // guardado (si elegis Mono de nuevo, queda Mono).
+    if (! bool (processor.getUiSetting ("channelStereoDefaultMigrated", false)))
+    {
+        processor.setUiSetting ("channelStereoDefaultMigrated", true);
+        if (int (processor.getUiSetting ("channel", 4)) == 1)
+            processor.setUiSetting ("channel", 4);
+    }
 
     // v0.84: migración de elementos duplicados eliminados de la lista.
     {
@@ -1742,25 +1753,25 @@ void SpectrumEditor::applyAnalyzerProfile (int profileId)
         // identical ballistics; only the colour palette and the X-axis
         // labels differ.
         apply (detail, "detail", 3);
-        apply (channel, "channel", 1);
+        apply (channel, "channel", 4); // v0.84: los perfiles ya no fuerzan Mono al arrancar
         apply (hold, "hold", 1);
         apply (rate, "rate", 7);
         apply (top, "top", 3);
         apply (range, "range", 5);
         apply (axis, "axis", 1);
-        status.setText ("Logic: 1/6, L+R, Peak, hold off, 1000 ms", juce::dontSendNotification);
+        status.setText ("Logic: 1/6, Stereo, Peak, hold off, 1000 ms", juce::dontSendNotification);
         axis.setSelectedId (1, juce::dontSendNotification);
     }
     else // T-Racks
     {
         apply (detail, "detail", 3);
-        apply (channel, "channel", 1);
+        apply (channel, "channel", 4); // v0.84: los perfiles ya no fuerzan Mono al arrancar
         apply (hold, "hold", 1);
         apply (rate, "rate", 7);
         apply (top, "top", 3);
         apply (range, "range", 5);
         apply (axis, "axis", 2);
-        status.setText ("T-Racks: 1/6, L+R, Peak, hold off, 1000 ms", juce::dontSendNotification);
+        status.setText ("T-Racks: 1/6, Stereo, Peak, hold off, 1000 ms", juce::dontSendNotification);
         axis.setSelectedId (2, juce::dontSendNotification);
     }
 
