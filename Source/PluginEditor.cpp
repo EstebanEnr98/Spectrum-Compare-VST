@@ -3415,23 +3415,13 @@ int SpectrumEditor::monitorSlopeIndex() const // v0.83
 
 void SpectrumEditor::filterNodeScreenPos (int kind, float& px, float& py) const // v0.83: kind 0=HP 1=LP 2=BP
 {
-    const float secHpLp = float (monitorSlopeIndex() + 1);
-    if (kind == 2)
-    {
-        const float fc = processor.uiFloat (ParamIDs::monitorBpFreq);
-        const float qi = processor.uiFloat (ParamIDs::monitorBpQ) * 0.70710678f;
-        px = xForHz (fc);
-        py = yForDb (kFilterDrawOffsetDb + 2.0f * secHpLp * bandPassResponseDb (fc, qi, fc));
-        return;
-    }
-    const bool isHighPass = kind == 0;
-    const float f = isHighPass ? processor.uiFloat (ParamIDs::monitorHpFreq)
-                               : processor.uiFloat (ParamIDs::monitorLpFreq);
-    const float q = isHighPass ? processor.uiFloat (ParamIDs::monitorHpQ)
-                               : processor.uiFloat (ParamIDs::monitorLpQ);
-    px = xForHz (f); // v0.81: xForHz/yForDb ya son coordenadas del editor
-    const float cutoffDb = monitorFilterResponseDb (isHighPass, f, q, f);
-    py = yForDb (kFilterDrawOffsetDb + secHpLp * cutoffDb);
+    // v0.84: manija inferior arrastrable sobre el borde de la region (sin
+    // curva dibujada). hitFilterNode usa esta misma posicion para agarrar.
+    const float f = kind == 0 ? processor.uiFloat (ParamIDs::monitorHpFreq)
+                  : kind == 1 ? processor.uiFloat (ParamIDs::monitorLpFreq)
+                              : processor.uiFloat (ParamIDs::monitorBpFreq);
+    px = xForHz (f);
+    py = float (graph.getBottom()) - 11.0f;
 }
 
 bool SpectrumEditor::hitFilterNode (juce::Point<float> pt, int& kind) const // v0.83
@@ -3472,16 +3462,46 @@ void SpectrumEditor::updateFilterFromDrag (int kind, juce::Point<float> pt) // v
     repaint();
 }
 
+// v0.84: seccion de escucha activa segun los parametros actuales (-1 si
+// ninguna). Tocar la misma seccion la desactiva (equivaente a Restablecer).
+static int activeListenPresetIndex (const SpectrumProcessor& proc)
+{
+    if (proc.uiFlag (ParamIDs::monitorBpEnabled))
+        return -1; // las secciones predefinidas nunca usan BP
+    const bool hp = proc.uiFlag (ParamIDs::monitorHpEnabled);
+    const bool lp = proc.uiFlag (ParamIDs::monitorLpEnabled);
+    const float hf = proc.uiFloat (ParamIDs::monitorHpFreq);
+    const float lf = proc.uiFloat (ParamIDs::monitorLpFreq);
+    auto close = [] (float a, float b) { return std::abs (a - b) <= std::max (1.0f, 0.02f * b); };
+    if (! hp &&  lp && close (lf, 120.0f)) return 0;
+    if ( hp &&  lp && close (hf, 25.0f) && close (lf, 250.0f)) return 1;
+    if ( hp &&  lp && close (hf, 200.0f) && close (lf, 600.0f)) return 2;
+    if ( hp &&  lp && close (hf, 600.0f) && close (lf, 4000.0f)) return 3;
+    if ( hp && !lp && close (hf, 6000.0f)) return 4;
+    return -1;
+}
+
 void SpectrumEditor::refreshMonitorFilterButtons() // v0.83
 {
     hpFilterBtn.setToggleState (processor.uiFlag (ParamIDs::monitorHpEnabled), juce::dontSendNotification);
     bpFilterBtn.setToggleState (processor.uiFlag (ParamIDs::monitorBpEnabled), juce::dontSendNotification);
     lpFilterBtn.setToggleState (processor.uiFlag (ParamIDs::monitorLpEnabled), juce::dontSendNotification);
+    {   // v0.84: seccion de escucha activa con texto blanco (toggle state)
+        const int active = activeListenPresetIndex (processor);
+        for (int i = 0; i < 5; ++i)
+            listenPresetBtns[i].setToggleState (i == active, juce::dontSendNotification);
+        listenPresetBtns[5].setToggleState (! processor.uiFlag (ParamIDs::monitorHpEnabled)
+                                            && ! processor.uiFlag (ParamIDs::monitorLpEnabled)
+                                            && ! processor.uiFlag (ParamIDs::monitorBpEnabled),
+                                            juce::dontSendNotification);
+    }
 }
 
 // v0.84: mismas secciones predefinidas que el panel Filtros, desde la caja principal
 void SpectrumEditor::applyListenPreset (int idx)
 {
+    if (idx >= 0 && idx <= 4 && activeListenPresetIndex (processor) == idx)
+        idx = 5; // v0.84: tocar la seccion activa la desactiva (Restablecer)
     auto setEn = [this] (const char* id, bool v) { processor.uiSetBool (id, v); };
     auto setF = [this] (int kind, float f) { monSetFreqByKind (processor, kind, f, false); };
     switch (idx)
@@ -3785,11 +3805,19 @@ private:
         linkBtn.setToggleState (linkOn(), juce::dontSendNotification);
         slopeBox.setSelectedId (slopeIndexNow() + 1, juce::dontSendNotification);
         phaseBox.setSelectedId (phaseIndexNow() + 1, juce::dontSendNotification); // v0.84
+        {   // v0.84: seccion activa resaltada (misma deteccion que la tira)
+            const int active = activeListenPresetIndex (proc);
+            for (int i = 0; i < 5; ++i)
+                presetBtns[i].setToggleState (i == active, juce::dontSendNotification);
+            presetBtns[5].setToggleState (! on[0] && ! on[1] && ! on[2], juce::dontSendNotification);
+        }
         refreshEditors();
     }
 
     void applyPreset (int idx)
     {
+        if (idx >= 0 && idx <= 4 && activeListenPresetIndex (proc) == idx)
+            idx = 5; // v0.84: tocar la seccion activa la desactiva
         auto setEn = [this] (const char* id, bool v) { proc.uiSetBool (id, v); };
         auto setF = [this] (int kind, float f) { monSetFreqByKind (proc, kind, f, false); };
         switch (idx)
@@ -4039,171 +4067,82 @@ void SpectrumEditor::drawSpectrumSections (juce::Graphics& g)
 
 void SpectrumEditor::drawMonitorFilterResponses (juce::Graphics& g)
 {
-    // v0.82: curvas con forma de filtro real (relleno degradado bajo la curva
-    // tipo FabFilter + oscurecimiento de lo que queda fuera de la banda
-    // audible). Antes la respuesta dibujada era una recta (bug de evaluacion).
-    // Se dibuja tambien el band-pass de la audicion por banda cuando esta activa.
+    // v0.84: estilo imagen de referencia — nada de curvas dibujadas. La zona
+    // de frecuencias que dejan pasar los filtros de escucha (o la audicion
+    // por banda) se aclara sobre el grafico, con bordes finos y manijas
+    // inferiores arrastrables; afuera de la zona el espectro se ve igual.
     if (! graphView || graph.isEmpty())
         return;
     const bool panelOn = modVisible[3];
-    const float secHpLp = float (monitorSlopeIndex() + 1); // v0.83: 1=12dB, 2=24dB
     const float left = float (graph.getX()), right = float (graph.getRight());
     const float topY = float (graph.getY()), botY = float (graph.getBottom());
 
-    auto fmtFreq = [] (float f)
+    auto drawRegion = [&] (float loHz, float hiHz, juce::Colour edgeColour)
     {
-        return f >= 1000.0f ? juce::String (f / 1000.0f, 2) + " kHz"
-                            : juce::String (int (f + 0.5f)) + " Hz";
-    };
-
-    auto drawShaped = [&] (auto&& dbAtHz, juce::Colour col, float nodeX, float nodeY,
-                           const juce::String& label)
-    {
-        struct Pt { float x, y, db; };
-        std::vector<Pt> pts;
-        pts.reserve (161);
-        juce::Path curve;
-        for (int i = 0; i <= 160; ++i)
-        {
-            const float sx = float (graph.getX()) + float (graph.getWidth()) * float (i) / 160.0f;
-            const float hz = hzForX (sx);
-            const float db = juce::jlimit (-60.0f, 18.0f, dbAtHz (hz));
-            const float y = yForDb (kFilterDrawOffsetDb + db);
-            pts.push_back ({ sx, y, db });
-            if (i == 0)
-                curve.startNewSubPath (sx, y);
-            else
-                curve.lineTo (sx, y);
-        }
-
+        const float x0 = juce::jlimit (left, right, xForHz (juce::jmax (0.1f, loHz)));
+        const float x1 = juce::jlimit (left, right, xForHz (juce::jmax (0.1f, hiHz)));
+        if (x1 <= x0 + 1.0f)
+            return;
         g.saveState();
         g.reduceClipRegion (graph.toType<int>());
-
-        // Relleno suave bajo toda la curva (degradado vertical del color).
-        juce::Path fill = curve;
-        fill.lineTo (right, botY);
-        fill.lineTo (left, botY);
-        fill.closeSubPath();
-        g.setGradientFill (juce::ColourGradient (col.withAlpha (0.30f), left, topY,
-                                                 col.withAlpha (0.03f), left, botY, false));
-        g.fillPath (fill);
-
-        // Feedback fuera de banda: oscurecer el area bajo la curva donde la
-        // respuesta cae mas de 0.5 dB (lo que el filtro deja inaudible).
-        juce::Path lobes;
-        bool inLobe = false;
-        float lobeStartX = 0.0f;
-        for (const auto& pt : pts)
-        {
-            if (pt.db < -0.5f)
-            {
-                if (! inLobe)
-                {
-                    lobes.startNewSubPath (pt.x, pt.y);
-                    lobeStartX = pt.x;
-                    inLobe = true;
-                }
-                else
-                {
-                    lobes.lineTo (pt.x, pt.y);
-                }
-            }
-            else if (inLobe)
-            {
-                lobes.lineTo (pt.x, botY);
-                lobes.lineTo (lobeStartX, botY);
-                lobes.closeSubPath();
-                inLobe = false;
-            }
-        }
-        if (inLobe)
-        {
-            lobes.lineTo (right, botY);
-            lobes.lineTo (lobeStartX, botY);
-            lobes.closeSubPath();
-        }
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0x000000).withAlpha (0.52f), left, topY,
-                                                 juce::Colour (0x000000).withAlpha (0.16f), left, botY, false));
-        g.fillPath (lobes);
-
-        g.setColour (col.withAlpha (0.95f));
-        g.strokePath (curve, juce::PathStrokeType (2.0f));
+        g.setColour (juce::Colours::white.withAlpha (0.055f));
+        g.fillRect (x0, topY, x1 - x0, botY - topY);
+        g.setColour (edgeColour.withAlpha (0.5f));
+        if (x0 > left + 1.0f)
+            g.drawVerticalLine (int (x0), topY, botY);
+        if (x1 < right - 1.0f)
+            g.drawVerticalLine (int (x1), topY, botY);
         g.restoreState();
-
-        // Nodo (como en la captura de referencia: anillo + punto brillante).
-        juce::Path ring;
-        ring.addEllipse (nodeX - 7.0f, nodeY - 7.0f, 14.0f, 14.0f);
-        g.setColour (col.withAlpha (0.28f));
-        g.fillPath (ring);
-        g.setColour (col);
-        g.strokePath (ring, juce::PathStrokeType (1.6f));
-        juce::Path dot;
-        dot.addEllipse (nodeX - 3.0f, nodeY - 3.0f, 6.0f, 6.0f);
-        g.setColour (col.brighter (0.4f));
-        g.fillPath (dot);
-
-        // Etiqueta del nodo: tipo + frecuencia + Q corrientes.
-        g.setFont (11.0f);
-        const float tw = g.getCurrentFont().getStringWidth (label);
-        const float lx = juce::jlimit (float (graph.getX()) + 2.0f, float (graph.getRight()) - tw - 4.0f, nodeX - tw * 0.5f);
-        const float ly = juce::jlimit (float (graph.getY()) + 2.0f, float (graph.getBottom()) - 14.0f, nodeY - 22.0f);
-        g.setColour (juce::Colour (0xdd0d141b));
-        g.fillRect (juce::Rectangle<float> (lx - 4.0f, ly - 1.0f, tw + 8.0f, 15.0f));
-        g.setColour (col);
-        g.drawText (label, juce::Rectangle<float> (lx, ly, tw, 13.0f), juce::Justification::centredLeft);
     };
 
-    if (panelOn && processor.uiFlag (ParamIDs::monitorHpEnabled))
+    auto drawHandle = [&] (int kind)
     {
-        const float f0 = processor.uiFloat (ParamIDs::monitorHpFreq);
-        const float q = processor.uiFloat (ParamIDs::monitorHpQ);
         float nx, ny;
-        filterNodeScreenPos (0, nx, ny);
-        drawShaped ([&] (float hz) { return secHpLp * monitorFilterResponseDb (true, f0, q, hz); },
-                    juce::Colour (0xffffb84d), nx, ny,
-                    "HP " + fmtFreq (f0) + "  Q " + juce::String (q, 2));
+        filterNodeScreenPos (kind, nx, ny);
+        g.setColour (juce::Colour (0xff3d3d3d));
+        g.fillEllipse (nx - 6.0f, ny - 6.0f, 12.0f, 12.0f);
+        g.setColour (juce::Colour (0xff9c9c9c));
+        g.drawEllipse (nx - 6.0f, ny - 6.0f, 12.0f, 12.0f, 1.0f);
+    };
+
+    if (panelOn)
+    {
+        const bool hpOn = processor.uiFlag (ParamIDs::monitorHpEnabled);
+        const bool lpOn = processor.uiFlag (ParamIDs::monitorLpEnabled);
+        const bool bpOn = processor.uiFlag (ParamIDs::monitorBpEnabled);
+        if (hpOn || lpOn || bpOn)
+        {
+            float lo = hzForX (left), hi = hzForX (right);
+            if (hpOn) lo = processor.uiFloat (ParamIDs::monitorHpFreq);
+            if (lpOn) hi = processor.uiFloat (ParamIDs::monitorLpFreq);
+            if (bpOn)
+            {
+                // Bordes a -3 dB del BP de monitor (mismo calculo que el audio).
+                const float fc = processor.uiFloat (ParamIDs::monitorBpFreq);
+                const float q = processor.uiFloat (ParamIDs::monitorBpQ) * 0.70710678f;
+                const float secBp = 2.0f * float (monitorSlopeIndex() + 1);
+                float blo = 0.0f, bhi = 0.0f;
+                for (int i = 0; i <= 200; ++i)
+                {
+                    const float hz = hzForX (left + float (graph.getWidth()) * float (i) / 200.0f);
+                    if (secBp * bandPassResponseDb (fc, q, hz) >= -3.0f)
+                    {
+                        if (blo == 0.0f) blo = hz;
+                        bhi = hz;
+                    }
+                }
+                if (bhi > blo) { lo = juce::jmax (lo, blo); hi = juce::jmin (hi, bhi); }
+            }
+            drawRegion (lo, hi, juce::Colours::white);
+            if (hpOn) drawHandle (0);
+            if (lpOn) drawHandle (1);
+            if (bpOn) drawHandle (2);
+        }
     }
 
-    if (panelOn && processor.uiFlag (ParamIDs::monitorLpEnabled))
+    if (bandAuditionActive() && ! soloFromKeyboard) // v0.84: con 1-9 tampoco se dibuja la region
     {
-        const float f0 = processor.uiFloat (ParamIDs::monitorLpFreq);
-        const float q = processor.uiFloat (ParamIDs::monitorLpQ);
-        float nx, ny;
-        filterNodeScreenPos (1, nx, ny);
-        drawShaped ([&] (float hz) { return secHpLp * monitorFilterResponseDb (false, f0, q, hz); },
-                    juce::Colour (0xff4dd2ff), nx, ny,
-                    "LP " + fmtFreq (f0) + "  Q " + juce::String (q, 2));
-    }
-
-    // v0.83: band-pass de MONITOR (verde, arrastrable). Mismas secciones que
-    // el audio: 2 en cascada a 12 dB/oct, 4 a 24 dB/oct.
-    if (panelOn && processor.uiFlag (ParamIDs::monitorBpEnabled))
-    {
-        const float fc = processor.uiFloat (ParamIDs::monitorBpFreq);
-        const float qd = processor.uiFloat (ParamIDs::monitorBpQ);
-        const float qi = qd * 0.70710678f;
-        const float secBp = 2.0f * secHpLp;
-        float nx, ny;
-        filterNodeScreenPos (2, nx, ny);
-        drawShaped ([&] (float hz) { return secBp * bandPassResponseDb (fc, qi, hz); },
-                    juce::Colour (0xff63d68a), nx, ny,
-                    "BP " + fmtFreq (fc) + "  Q " + juce::String (qd, 2));
-    }
-
-    // v0.82: band-pass de la audicion por banda (dos secciones en cascada en
-    // el procesador -> respuesta doble en dB). fc/Q derivados de los bordes
-    // exactamente igual que en rebuildBandAuditionFilters().
-    if (bandAuditionActive() && ! soloFromKeyboard) // v0.84: con las teclas 1-9 no se dibuja el BP grande
-    {
-        const float lo = processor.bandAuditionLow();
-        const float hi = processor.bandAuditionHigh();
-        const float fc = std::sqrt (juce::jmax (1.0f, lo * hi));
-        const float q = juce::jlimit (0.20f, 8.0f, fc / juce::jmax (1.0f, hi - lo) * 0.7071f);
-        const float nx = xForHz (fc);
-        const float ny = yForDb (kFilterDrawOffsetDb + 2.0f * bandPassResponseDb (fc, q, fc));
-        drawShaped ([&] (float hz) { return 2.0f * bandPassResponseDb (fc, q, hz); },
-                    juce::Colour (0xffd67aff), nx, ny,
-                    "BP " + fmtFreq (fc) + "  Q " + juce::String (q, 2));
+        drawRegion (processor.bandAuditionLow(), processor.bandAuditionHigh(), juce::Colour (0xffd67aff));
     }
 }
 
@@ -10343,29 +10282,8 @@ void SpectrumEditor::paint (juce::Graphics& g)
         drawSnapshots (g);
     if (tonalEnabled)
         drawTonalBalance (g);
-    {
-        auto drawFilterMarker = [&] (bool on, float freq, const char* label)
-        {
-            if (! on || freq <= 0.0f) return;
-            const float x = xForHz (freq);
-            if (x < graph.getX() || x > graph.getRight()) return;
-            g.setColour (juce::Colour (0xffe8a52e).withAlpha (0.85f));
-            g.drawVerticalLine (int (x), graph.getY(), graph.getBottom());
-            g.setFont (10.0f);
-            const juce::String txt (label);
-            g.setColour (juce::Colour (0xdd1f1e1e));
-            g.fillRoundedRectangle (x - 18.0f, graph.getY() + 2.0f, 38.0f, 14.0f, 3.0f);
-            g.setColour (juce::Colour (0xffe8a52e));
-            g.drawText (txt, juce::Rectangle<float> (x - 18.0f, graph.getY() + 2.0f, 38.0f, 14.0f),
-                        juce::Justification::centred, false);
-        };
-        drawFilterMarker (processor.uiFlag (ParamIDs::monitorHpEnabled),
-                          processor.uiFloat (ParamIDs::monitorHpFreq), "HP");
-        drawFilterMarker (processor.uiFlag (ParamIDs::monitorLpEnabled),
-                          processor.uiFloat (ParamIDs::monitorLpFreq), "LP");
-        drawFilterMarker (processor.uiFlag (ParamIDs::monitorBpEnabled),
-                          processor.uiFloat (ParamIDs::monitorBpFreq), "BP"); // v0.83
-    }
+    // v0.84: sin marcadores HP/LP/BP arriba; la region sombreada los reemplaza.
+
 
     // v0.79: barras de EQ sugerida (abajo del grafo, arriba del carril delta).
     if (eqSuggestEnabled)
