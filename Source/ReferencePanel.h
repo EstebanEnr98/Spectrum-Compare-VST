@@ -341,29 +341,3 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ReferencePanel)
 };
 
-//==============================================================================
-// Small range chooser kept for compatibility and quick range picking tests.
-class ReferenceRangePanel : public juce::Component
-{
-public:
-    explicit ReferenceRangePanel (SpectrumProcessor& p);
-
-    std::function<void (double, double)> onAccept;
-    std::function<void()> onCancel;
-
-    void refresh();
-    void paint (juce::Graphics&) override;
-    void resized() override;
-
-private:
-    void updateLabels();
-
-    SpectrumProcessor& processor;
-    ReferenceWaveform wave { processor };
-    juce::Label title, rangeLabel, hint;
-    juce::Slider startSlider, endSlider;
-    juce::Label startLabel, endLabel;
-    juce::TextButton useAll {"Usar todo"}, useRange {"Usar tramo"}, cancel {"Cancelar"};
-    double duration = 0.0;
-    bool updating = false;
-};

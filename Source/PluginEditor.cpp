@@ -1320,24 +1320,6 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
 
     referencePanel.onCloseRequested = [this] { showReferencePane (false); };
 
-    rangePanel.onAccept = [this] (double start, double end)
-    {
-        processor.setReferenceRegion (start, end);
-        processor.setReferencePosition (start);
-        processor.setUiSetting ("refRegionStart", start);
-        processor.setUiSetting ("refRegionEnd", end);
-        if (rangeWindow != nullptr)
-            rangeWindow->setVisible (false);
-        showReferencePane (true);
-    };
-
-    rangePanel.onCancel = [this]
-    {
-        if (rangeWindow != nullptr)
-            rangeWindow->setVisible (false);
-        showReferencePane (true);
-    };
-
     ab.onClick = [this]
     {
         if (! processor.hasLoadedReference())
@@ -7572,7 +7554,8 @@ void SpectrumEditor::resized()
             menuGainTrack.setBounds (gx, gainRow.getY() + 5, gW, 24);
             menuGainA.toFront (false); menuGainB.toFront (false); menuGainTrack.toFront (false); // v0.84: sobre las zonas de resize
 
-            referenceSlots.setBounds (panel.removeFromBottom (30).reduced (25, 2));
+            // v0.84: ranuras pegadas bajo las ganancias (sin hueco muerto)
+            referenceSlots.setBounds (panel.removeFromTop (30).reduced (25, 2));
             referenceSlots.toFront (false); // v0.84: sobre las zonas de resize
         }
         else
@@ -14692,27 +14675,6 @@ private:
     SpectrumEditor& owner;
 };
 
-class RangeWindow : public juce::DocumentWindow
-{
-public:
-    RangeWindow (SpectrumEditor& o, ReferenceRangePanel& panel)
-        : DocumentWindow ("Tramo de referencia",
-                          juce::Colour (0xff15212c),
-                          DocumentWindow::closeButton),
-          owner (o)
-    {
-        setUsingNativeTitleBar (true);
-        setContentNonOwned (&panel, false);
-        setResizable (true, false);
-        setResizeLimits (600, 300, 1300, 620);
-        setSize (760, 350);
-    }
-
-    void closeButtonPressed() override { owner.rangeWindowClosed(); }
-
-private:
-    SpectrumEditor& owner;
-};
 
 bool SpectrumEditor::loadReferenceFile (const juce::File& file, int slotIndex)
 {
@@ -14736,8 +14698,7 @@ bool SpectrumEditor::loadReferenceFile (const juce::File& file, int slotIndex)
     rebuildReferenceSelector();
     referencePanel.refreshFromProcessor();
     referenceSlots.refresh();
-    status.setText (scUtf8 ("Referencia cargada: ") + file.getFileName()
-                        + scUtf8 (" - elige el tramo para analizar y comparar"),
+    status.setText (scUtf8 ("Referencia cargada: ") + file.getFileName(),
                     juce::dontSendNotification);
     return true;
 }
@@ -14815,8 +14776,10 @@ void SpectrumEditor::chooseReferenceFile (int slotIndex)
         auto file = c.getResult();
         if (!file.existsAsFile()) return;
 
+        // v0.84: sin ventana de tramo al cargar; entra completa (como al
+        // arrastrar) y se abre directamente el panel de referencia.
         if (safe->loadReferenceFile (file, slotIndex))
-            safe->openRangeChooser();
+            safe->showReferencePane (true);
     });
 }
 
@@ -15123,42 +15086,6 @@ void SpectrumEditor::referenceWindowClosed()
     referencePaneOpen = false;
     referenceSlots.setPaneOpen (false);
     repaint();
-}
-
-void SpectrumEditor::openRangeChooser()
-{
-    if (getPeer() == nullptr)
-    {
-        showReferencePane (true);
-        return;
-    }
-
-    rangePanel.refresh();
-
-    if (rangeWindow == nullptr)
-        createRangeWindow();
-
-    if (rangeWindow != nullptr)
-    {
-        rangeWindow->centreWithSize (rangeWindow->getWidth(), rangeWindow->getHeight());
-        rangeWindow->setVisible (true);
-        rangeWindow->toFront (true);
-    }
-}
-
-void SpectrumEditor::createRangeWindow()
-{
-    rangeWindow = std::make_unique<RangeWindow> (*this, rangePanel);
-    rangeWindow->centreWithSize (rangeWindow->getWidth(), rangeWindow->getHeight());
-}
-
-void SpectrumEditor::rangeWindowClosed()
-{
-    if (rangeWindow != nullptr)
-        rangeWindow->setVisible (false);
-
-    // Closing the chooser keeps the full file as the active region.
-    showReferencePane (true);
 }
 
 //==============================================================================

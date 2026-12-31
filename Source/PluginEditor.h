@@ -1507,7 +1507,7 @@ class SpectrumEditor : public juce::AudioProcessorEditor,
 public:
     static constexpr const char* kReleaseVersion = "0.84"; // v0.84
     static constexpr int kAllInstrumentsId = 100;
-    static constexpr int kGraphPanelHeight = 190; // v0.81: panel en 3 secciones + ganancias + slots
+    static constexpr int kGraphPanelHeight = 176; // v0.84: alto exacto del panel (18+94+34+30): sin hueco
     // Reffrey reference adaptation: compensate the display slope of the
     // source analyzer (SPAN-like, 4.5 dB/oct by default) when projecting its
     // transcribed marks onto Ultimate Reference's RTA scale. This is a display
@@ -2201,17 +2201,11 @@ public:
     std::unique_ptr<juce::DocumentWindow> referenceWindow;
     bool referencePaneOpen = false;
 
-    // Range chooser shown right after loading a reference.
-    ReferenceRangePanel rangePanel { processor };
-    std::unique_ptr<juce::DocumentWindow> rangeWindow;
     int lastReferenceRevision = -1;
 
     void showReferencePane (bool shouldShow);
     void createReferenceWindow();
     void referenceWindowClosed();
-    void openRangeChooser();
-    void createRangeWindow();
-    void rangeWindowClosed();
 
     // Loads into a specific BluPrint-style slot (-1 appends) and refreshes the
     // selector, the slot strip and the pane.
