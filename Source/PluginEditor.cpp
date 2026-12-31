@@ -3298,9 +3298,9 @@ void SpectrumEditor::setReferenceAverageEnabled (bool shouldShow)
 static float monFilterFreqClamp (int kind, float freq)
 {
     if (kind == 0)
-        return juce::jlimit (10.0f, 2000.0f, freq);
+        return juce::jlimit (10.0f, 10000.0f, freq); // v0.84: High usa HP 4 kHz
     if (kind == 1)
-        return juce::jlimit (100.0f, 20000.0f, freq);
+        return juce::jlimit (30.0f, 22050.0f, freq); // v0.84: Sub 60 Hz / High 22050
     return juce::jlimit (20.0f, 18000.0f, freq);
 }
 
@@ -3462,6 +3462,31 @@ void SpectrumEditor::updateFilterFromDrag (int kind, juce::Point<float> pt) // v
     repaint();
 }
 
+// v0.84: formato compacto de frecuencia para botones ("250", "4k", "22.05k")
+// y completo para etiquetas del grafico ("250 Hz", "22.05 kHz").
+static juce::String monFreqCompact (float f)
+{
+    if (f >= 1000.0f && (f >= 10000.0f || std::fmod (f, 1000.0f) != 0.0f))
+    {
+        auto s = juce::String (f / 1000.0f, 2);
+        while (s.endsWithChar ('0')) s = s.dropLastCharacters (1);
+        if (s.endsWithChar ('.')) s = s.dropLastCharacters (1);
+        return s + "k";
+    }
+    return f >= 1000.0f ? juce::String (int (f / 1000.0f)) + "k"
+                        : juce::String (int (f + 0.5f));
+}
+
+static juce::String monFreqText (float f)
+{
+    if (f < 1000.0f)
+        return juce::String (int (f + 0.5f)) + " Hz";
+    auto s = juce::String (f / 1000.0f, 2);
+    while (s.endsWithChar ('0')) s = s.dropLastCharacters (1);
+    if (s.endsWithChar ('.')) s = s.dropLastCharacters (1);
+    return s + " kHz";
+}
+
 // v0.84: seccion de escucha activa segun los parametros actuales (-1 si
 // ninguna). Tocar la misma seccion la desactiva (equivaente a Restablecer).
 static int activeListenPresetIndex (const SpectrumProcessor& proc)
@@ -3473,16 +3498,20 @@ static int activeListenPresetIndex (const SpectrumProcessor& proc)
     const float hf = proc.uiFloat (ParamIDs::monitorHpFreq);
     const float lf = proc.uiFloat (ParamIDs::monitorLpFreq);
     auto close = [] (float a, float b) { return std::abs (a - b) <= std::max (1.0f, 0.02f * b); };
-    if (! hp &&  lp && close (lf, 120.0f)) return 0;
-    if ( hp &&  lp && close (hf, 25.0f) && close (lf, 250.0f)) return 1;
-    if ( hp &&  lp && close (hf, 200.0f) && close (lf, 600.0f)) return 2;
-    if ( hp &&  lp && close (hf, 600.0f) && close (lf, 4000.0f)) return 3;
-    if ( hp && !lp && close (hf, 6000.0f)) return 4;
+    if ( hp &&  lp && close (hf, 10.0f) && close (lf, 60.0f)) return 0;
+    if ( hp &&  lp && close (hf, 10.0f) && close (lf, 250.0f)) return 1;
+    if ( hp &&  lp && close (hf, 250.0f) && close (lf, 800.0f)) return 2;
+    if ( hp &&  lp && close (hf, 800.0f) && close (lf, 4000.0f)) return 3;
+    if ( hp &&  lp && close (hf, 4000.0f) && close (lf, 22050.0f)) return 4;
     return -1;
 }
 
 void SpectrumEditor::refreshMonitorFilterButtons() // v0.83
 {
+    // v0.84: frecuencia ocupada visible en el boton, sin abrir submenus
+    hpFilterBtn.setButtonText ("HP " + monFreqCompact (processor.uiFloat (ParamIDs::monitorHpFreq)));
+    bpFilterBtn.setButtonText ("BP " + monFreqCompact (processor.uiFloat (ParamIDs::monitorBpFreq)));
+    lpFilterBtn.setButtonText ("LP " + monFreqCompact (processor.uiFloat (ParamIDs::monitorLpFreq)));
     hpFilterBtn.setToggleState (processor.uiFlag (ParamIDs::monitorHpEnabled), juce::dontSendNotification);
     bpFilterBtn.setToggleState (processor.uiFlag (ParamIDs::monitorBpEnabled), juce::dontSendNotification);
     lpFilterBtn.setToggleState (processor.uiFlag (ParamIDs::monitorLpEnabled), juce::dontSendNotification);
@@ -3506,38 +3535,40 @@ void SpectrumEditor::applyListenPreset (int idx)
     auto setF = [this] (int kind, float f) { monSetFreqByKind (processor, kind, f, false); };
     switch (idx)
     {
-        case 0: // Sub: solo graves hasta 120 Hz
-            setEn (ParamIDs::monitorHpEnabled, false);
-            setEn (ParamIDs::monitorLpEnabled, true);
-            setEn (ParamIDs::monitorBpEnabled, false);
-            setF (1, 120.0f);
-            break;
-        case 1: // Bass: 25-250 Hz
+        case 0: // Sub: 10-60 Hz
             setEn (ParamIDs::monitorHpEnabled, true);
             setEn (ParamIDs::monitorLpEnabled, true);
             setEn (ParamIDs::monitorBpEnabled, false);
-            setF (0, 25.0f);
+            setF (0, 10.0f);
+            setF (1, 60.0f);
+            break;
+        case 1: // Bass: 10-250 Hz
+            setEn (ParamIDs::monitorHpEnabled, true);
+            setEn (ParamIDs::monitorLpEnabled, true);
+            setEn (ParamIDs::monitorBpEnabled, false);
+            setF (0, 10.0f);
             setF (1, 250.0f);
             break;
-        case 2: // Low Mid: 200-600 Hz
+        case 2: // Low Mid: 250-800 Hz
             setEn (ParamIDs::monitorHpEnabled, true);
             setEn (ParamIDs::monitorLpEnabled, true);
             setEn (ParamIDs::monitorBpEnabled, false);
-            setF (0, 200.0f);
-            setF (1, 600.0f);
+            setF (0, 250.0f);
+            setF (1, 800.0f);
             break;
-        case 3: // Mid: 600 Hz-4 kHz
+        case 3: // Mid: 800 Hz-4 kHz
             setEn (ParamIDs::monitorHpEnabled, true);
             setEn (ParamIDs::monitorLpEnabled, true);
             setEn (ParamIDs::monitorBpEnabled, false);
-            setF (0, 600.0f);
+            setF (0, 800.0f);
             setF (1, 4000.0f);
             break;
-        case 4: // High: desde 6 kHz
+        case 4: // High: 4 kHz-22050 Hz
             setEn (ParamIDs::monitorHpEnabled, true);
-            setEn (ParamIDs::monitorLpEnabled, false);
+            setEn (ParamIDs::monitorLpEnabled, true);
             setEn (ParamIDs::monitorBpEnabled, false);
-            setF (0, 6000.0f);
+            setF (0, 4000.0f);
+            setF (1, 22050.0f);
             break;
         default: // Restablecer: todo apagado
             setEn (ParamIDs::monitorHpEnabled, false);
@@ -3614,8 +3645,8 @@ public:
         setupEditor (lpE, 1, juce::Colour (0xff4dd2ff));
         setupEditor (bpE, 2, juce::Colour (0xff63d68a));
 
-        rangeHints[0].setText ("10 Hz - 2 kHz", juce::dontSendNotification);
-        rangeHints[1].setText ("100 Hz - 20 kHz", juce::dontSendNotification);
+        rangeHints[0].setText ("10 Hz - 10 kHz", juce::dontSendNotification);
+        rangeHints[1].setText ("30 Hz - 22050 Hz", juce::dontSendNotification);
         rangeHints[2].setText ("20 Hz - 18 kHz (centro)", juce::dontSendNotification);
         for (auto& h : rangeHints)
         {
@@ -3822,38 +3853,40 @@ private:
         auto setF = [this] (int kind, float f) { monSetFreqByKind (proc, kind, f, false); };
         switch (idx)
         {
-            case 0: // Sub: solo graves hasta 120 Hz
-                setEn (ParamIDs::monitorHpEnabled, false);
-                setEn (ParamIDs::monitorLpEnabled, true);
-                setEn (ParamIDs::monitorBpEnabled, false);
-                setF (1, 120.0f);
-                break;
-            case 1: // Bass: 25-250 Hz
+            case 0: // Sub: 10-60 Hz
                 setEn (ParamIDs::monitorHpEnabled, true);
                 setEn (ParamIDs::monitorLpEnabled, true);
                 setEn (ParamIDs::monitorBpEnabled, false);
-                setF (0, 25.0f);
+                setF (0, 10.0f);
+                setF (1, 60.0f);
+                break;
+            case 1: // Bass: 10-250 Hz
+                setEn (ParamIDs::monitorHpEnabled, true);
+                setEn (ParamIDs::monitorLpEnabled, true);
+                setEn (ParamIDs::monitorBpEnabled, false);
+                setF (0, 10.0f);
                 setF (1, 250.0f);
                 break;
-            case 2: // Low Mid: 200-600 Hz
+            case 2: // Low Mid: 250-800 Hz
                 setEn (ParamIDs::monitorHpEnabled, true);
                 setEn (ParamIDs::monitorLpEnabled, true);
                 setEn (ParamIDs::monitorBpEnabled, false);
-                setF (0, 200.0f);
-                setF (1, 600.0f);
+                setF (0, 250.0f);
+                setF (1, 800.0f);
                 break;
-            case 3: // Mid: 600 Hz-4 kHz
+            case 3: // Mid: 800 Hz-4 kHz
                 setEn (ParamIDs::monitorHpEnabled, true);
                 setEn (ParamIDs::monitorLpEnabled, true);
                 setEn (ParamIDs::monitorBpEnabled, false);
-                setF (0, 600.0f);
+                setF (0, 800.0f);
                 setF (1, 4000.0f);
                 break;
-            case 4: // High: desde 6 kHz
+            case 4: // High: 4 kHz-22050 Hz
                 setEn (ParamIDs::monitorHpEnabled, true);
-                setEn (ParamIDs::monitorLpEnabled, false);
+                setEn (ParamIDs::monitorLpEnabled, true);
                 setEn (ParamIDs::monitorBpEnabled, false);
-                setF (0, 6000.0f);
+                setF (0, 4000.0f);
+                setF (1, 22050.0f);
                 break;
             default: // Restablecer: todo apagado
                 setEn (ParamIDs::monitorHpEnabled, false);
@@ -4103,6 +4136,19 @@ void SpectrumEditor::drawMonitorFilterResponses (juce::Graphics& g)
         g.fillEllipse (nx - 6.0f, ny - 6.0f, 12.0f, 12.0f);
         g.setColour (juce::Colour (0xff9c9c9c));
         g.drawEllipse (nx - 6.0f, ny - 6.0f, 12.0f, 12.0f, 1.0f);
+        // v0.84: frecuencia ocupada visible sobre la manija, sin abrir menus
+        const float f = kind == 0 ? processor.uiFloat (ParamIDs::monitorHpFreq)
+                      : kind == 1 ? processor.uiFloat (ParamIDs::monitorLpFreq)
+                                  : processor.uiFloat (ParamIDs::monitorBpFreq);
+        const juce::String txt = monFreqText (f);
+        g.setFont (10.0f);
+        const float tw = g.getCurrentFont().getStringWidth (txt);
+        const float tx = juce::jlimit (left + 2.0f, right - tw - 2.0f, nx - tw * 0.5f);
+        const float ty = ny - 27.0f;
+        g.setColour (juce::Colour (0xdd1a1a1a));
+        g.fillRoundedRectangle (tx - 3.0f, ty - 1.0f, tw + 6.0f, 13.0f, 3.0f);
+        g.setColour (juce::Colour (0xffececec));
+        g.drawText (txt, juce::Rectangle<float> (tx, ty, tw, 11.0f), juce::Justification::centredLeft);
     };
 
     if (panelOn)

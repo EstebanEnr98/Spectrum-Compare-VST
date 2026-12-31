@@ -22,6 +22,7 @@ struct Biquad
     // audition helpers. v0.82: Q ajustable (default 1.0; antes Butterworth 0.7071).
     static Biquad lowPass (float fc, float sr, float q = 1.0f) noexcept
     {
+        fc = fc < 1.0f ? 1.0f : (fc > 0.49f * sr ? 0.49f * sr : fc); // v0.84: estabilidad lejos de Nyquist
         Biquad b;
         const float w0 = 2.0f * 3.14159265358979323846f * fc / sr;
         const float cosw = std::cos (w0);
@@ -37,6 +38,7 @@ struct Biquad
 
     static Biquad highPass (float fc, float sr, float q = 1.0f) noexcept
     {
+        fc = fc < 1.0f ? 1.0f : (fc > 0.49f * sr ? 0.49f * sr : fc); // v0.84: estabilidad lejos de Nyquist
         Biquad b;
         const float w0 = 2.0f * 3.14159265358979323846f * fc / sr;
         const float cosw = std::cos (w0);

@@ -41,15 +41,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     params.push_back (floatSync   (ParamIDs::loudnessTruePeakCeiling, -6.0f, 6.0f, -1.0f, 0.1f)); // v0.84: hasta +6 (el TP en vivo de B puede superar 0 sin limiting)
     // v0.78: monitor HP/LP (escucha).
     params.push_back (booleanSync (ParamIDs::monitorHpEnabled, false));
-    params.push_back (floatSync   (ParamIDs::monitorHpFreq, 10.0f, 2000.0f, 30.0f, 1.0f)); // v0.81: rango amplio (arrastre en el grafico)
+    params.push_back (floatSync   (ParamIDs::monitorHpFreq, 10.0f, 10000.0f, 30.0f, 1.0f)); // v0.81: rango amplio (arrastre en el grafico); v0.84: hasta 10 kHz (seccion High)
     params.push_back (floatSync   (ParamIDs::monitorHpQ, 0.3f, 8.0f, 1.0f, 0.01f)); // v0.82: Q por defecto 1.0 (antes 0.707)
     params.push_back (booleanSync (ParamIDs::monitorLpEnabled, false));
-    params.push_back (floatSync   (ParamIDs::monitorLpFreq, 100.0f, 20000.0f, 16000.0f, 10.0f)); // v0.81
+    params.push_back (floatSync   (ParamIDs::monitorLpFreq, 30.0f, 22050.0f, 16000.0f, 10.0f)); // v0.81; v0.84: 30 Hz..22050 (Sub 60 Hz / High)
     params.push_back (floatSync   (ParamIDs::monitorLpQ, 0.3f, 8.0f, 1.0f, 0.01f)); // v0.82: Q por defecto 1.0 (antes 0.707)
     params.push_back (booleanSync (ParamIDs::monitorBpEnabled, false)); // v0.83
     params.push_back (floatSync   (ParamIDs::monitorBpFreq, 20.0f, 18000.0f, 1000.0f, 1.0f)); // v0.83
     params.push_back (floatSync   (ParamIDs::monitorBpQ, 0.3f, 8.0f, 1.0f, 0.01f)); // v0.83: Q mostrada (1.0 = real)
-    params.push_back (choiceSync  (ParamIDs::monitorSlope, { "12 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct", "60 dB/oct", "72 dB/oct", "84 dB/oct", "96 dB/oct" }, 0)); // v0.83, v0.84: hasta 96
+    params.push_back (choiceSync  (ParamIDs::monitorSlope, { "12 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct", "60 dB/oct", "72 dB/oct", "84 dB/oct", "96 dB/oct" }, 3)); // v0.83, v0.84: hasta 96; v0.84: defecto 48 dB/oct
     params.push_back (choiceSync  (ParamIDs::monitorPhase, { "Minimum phase", "Linear phase" }, 0)); // v0.84: escucha
     // v0.78: test del medidor VU (interno, sin audio).
     params.push_back (choiceSync  (ParamIDs::vuTestMode, { "Apagado", "Tono 1 kHz", "Rafagas 1 kHz (100 ms)", "Tono 50 Hz" }, 0));
