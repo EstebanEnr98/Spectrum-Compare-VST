@@ -1802,6 +1802,7 @@ private:
     static void bankReadFlacTags (const juce::File&, juce::StringPairArray& out);
     static juce::String bankMetaValue (const juce::StringPairArray& tags, const char* key);
     void editBankEntry (int bankIndex); // v0.82
+    void editBankEntryData (int bankIndex); // v0.84: edicion completa (click derecho en la biblioteca)
     void computeEqSuggest();
     void drawEqSuggest (juce::Graphics&);
     void captureSnapshot();
@@ -1957,6 +1958,7 @@ private:
         ~ReferenceLibraryPanel() override = default;
 
         void refreshLibrary();
+        void refreshAfterEdit(); // v0.84: tras editar datos con click derecho (filtros + lista, conserva seleccion)
         void paint (juce::Graphics&) override;
         void resized() override;
 
@@ -1996,6 +1998,7 @@ private:
         void updateCountLabel();
         void drawRow (RowComponent&, juce::Graphics&);
         void rowClicked (RowComponent&, const juce::MouseEvent&, bool doubleClick);
+        void showRowContextMenu (RowComponent&, const juce::MouseEvent&); // v0.84: menu contextual (click derecho)
 
         SpectrumEditor& owner;
         juce::ListBox genreList, folderList, keyList, ratingList, mainList;

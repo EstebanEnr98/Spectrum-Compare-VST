@@ -4091,7 +4091,7 @@ void SpectrumEditor::drawMonitorFilterResponses (juce::Graphics& g)
     // v0.84: estilo imagen de referencia — nada de curvas dibujadas. La zona
     // de frecuencias que dejan pasar los filtros de escucha (o la audicion
     // por banda) se aclara sobre el grafico, con bordes finos y manijas
-    // inferiores arrastrables; afuera de la zona el espectro se ve igual.
+    // inferiores arrastrables; afuera de la zona el espectro se atenua un poco.
     if (! graphView || graph.isEmpty())
         return;
     const bool panelOn = modVisible[3];
@@ -4108,6 +4108,14 @@ void SpectrumEditor::drawMonitorFilterResponses (juce::Graphics& g)
         g.reduceClipRegion (graph.toType<int>());
         g.setColour (juce::Colours::white.withAlpha (0.055f));
         g.fillRect (x0, topY, x1 - x0, botY - topY);
+        // v0.84: con un filtro activo, el resto de las zonas se atenua un poco
+        // para que la banda que pasa se lea como foco; vale para HP/LP/BP,
+        // secciones de escucha y la audicion por banda (todas usan drawRegion).
+        g.setColour (juce::Colours::black.withAlpha (0.30f));
+        if (x0 > left + 0.5f)
+            g.fillRect (left, topY, x0 - left, botY - topY);
+        if (x1 < right - 0.5f)
+            g.fillRect (x1, topY, right - x1, botY - topY);
         g.setColour (edgeColour.withAlpha (0.5f));
         if (x0 > left + 1.0f)
             g.drawVerticalLine (int (x0), topY, botY);
@@ -7337,6 +7345,125 @@ void SpectrumEditor::editBankEntry (int bankIndex) // v0.82 metadatos: correccio
         }));
 }
 
+void SpectrumEditor::editBankEntryData (int bankIndex) // v0.84: edicion completa desde la biblioteca
+{
+    if (bankIndex < 0 || bankIndex >= int (refBank.size()))
+        return;
+
+    const auto& e0 = refBank[size_t (bankIndex)];
+
+    juce::StringArray knownGenres;
+    for (const auto& e : refBank)
+        if (e.genre.isNotEmpty() && ! knownGenres.contains (e.genre))
+            knownGenres.add (e.genre);
+    if (knownGenres.isEmpty())
+        knownGenres.add (scUtf8 ("(sin genero)"));
+
+    auto* dialog = new juce::AlertWindow (scUtf8 ("Banco de referencias - editar datos"),
+                                          e0.name + "\n\n" + scUtf8 ("Nombre, artista, album, genero, año, tags, valoracion, Key y BPM. "
+                                                                      "Se guarda en la biblioteca del plugin (no modifica el archivo de audio). "
+                                                                      "Key vacia o BPM 0 quitan el dato; lo escrito queda como [manual]."),
+                                          juce::MessageBoxIconType::NoIcon);
+    dialog->addTextEditor ("name", e0.name, scUtf8 ("Nombre"));
+    dialog->addTextEditor ("artist", e0.artist, scUtf8 ("Artista"));
+    dialog->addTextEditor ("album", e0.album, scUtf8 ("Album"));
+    dialog->addComboBox ("genre", knownGenres, scUtf8 ("Genero"));
+    if (auto* genreBox = dialog->getComboBoxComponent ("genre"))
+    {
+        genreBox->setEditableText (true);
+        genreBox->setScrollWheelEnabled (true);
+        genreBox->setText (e0.genre, juce::dontSendNotification);
+    }
+    dialog->addTextEditor ("year", e0.year > 0 ? juce::String (e0.year) : juce::String(),
+                           scUtf8 ("Año"));
+    dialog->addTextEditor ("tags", e0.tags, "Tags");
+    dialog->addComboBox ("rating", { "Sin valorar", "1 estrella", "2 estrellas",
+                                     "3 estrellas", "4 estrellas", "5 estrellas" },
+                         scUtf8 ("Valoracion"));
+    if (auto* ratingBox = dialog->getComboBoxComponent ("rating"))
+    {
+        ratingBox->setScrollWheelEnabled (true);
+        ratingBox->setSelectedId (1 + juce::jlimit (0, 5, e0.rating), juce::dontSendNotification);
+    }
+    dialog->addTextEditor ("key", e0.keyTonic >= 0 ? bankKeyName (e0.keyTonic, e0.keyMode) : juce::String(),
+                           scUtf8 ("Key (ej. Am, F#, 8A)"));
+    dialog->addTextEditor ("bpm", e0.bpm > 1.0f ? juce::String (e0.bpm, 1) : juce::String ("0"), "BPM");
+    dialog->addButton (scUtf8 ("Guardar"), 1, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton (scUtf8 ("Cancelar"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    juce::Component::SafePointer<juce::AlertWindow> safeDialog (dialog);
+    dialog->enterModalState (true,
+        juce::ModalCallbackFunction::create ([safe, safeDialog, bankIndex] (int result)
+        {
+            if (result != 1 || ! safe || ! safeDialog)
+                return;
+            if (bankIndex < 0 || bankIndex >= int (safe->refBank.size()))
+                return;
+
+            const juce::String keyText = safeDialog->getTextEditorContents ("key").trim();
+            int tonic = -1, mode = -1;
+            if (keyText.isNotEmpty() && ! bankParseKeyText (keyText, tonic, mode))
+            {
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                        scUtf8 ("Banco de referencias"),
+                                                        scUtf8 ("No pude interpretar esa Key. Ejemplos validos: C, Am, F#, F#m, 8A, 11B. No se guardo nada."));
+                return;
+            }
+
+            auto& e = safe->refBank[size_t (bankIndex)];
+            const juce::String newName = safeDialog->getTextEditorContents ("name").trim();
+            if (newName.isNotEmpty())
+                e.name = newName;
+            e.artist = safeDialog->getTextEditorContents ("artist").trim();
+            e.album = safeDialog->getTextEditorContents ("album").trim();
+            juce::String genreText;
+            if (auto* genreBox = safeDialog->getComboBoxComponent ("genre"))
+                genreText = genreBox->getText().trim();
+            e.genre = (genreText == scUtf8 ("(sin genero)")) ? juce::String() : genreText;
+            e.year = juce::jlimit (0, 9999, safeDialog->getTextEditorContents ("year").trim().getIntValue());
+            e.tags = safeDialog->getTextEditorContents ("tags").trim();
+            if (auto* ratingBox = safeDialog->getComboBoxComponent ("rating"))
+                e.rating = juce::jlimit (0, 5, ratingBox->getSelectedId() - 1);
+
+            if (keyText.isEmpty())
+            {
+                e.keyTonic = -1;
+                e.keyMode = -1;
+                e.keyConfidence = 0.0f;
+                e.keySrc = BankEntry::srcNone;
+            }
+            else
+            {
+                e.keyTonic = tonic;
+                e.keyMode = mode;
+                e.keyConfidence = 1.0f;
+                e.keySrc = BankEntry::srcManual;
+            }
+
+            const float newBpm = bankParseBpmText (safeDialog->getTextEditorContents ("bpm").trim());
+            if (newBpm > 0.0f)
+            {
+                e.bpm = newBpm;
+                e.bpmConfidence = 1.0f;
+                e.bpmSrc = BankEntry::srcManual;
+            }
+            else
+            {
+                e.bpm = 0.0f;
+                e.bpmConfidence = 0.0f;
+                e.bpmSrc = BankEntry::srcNone;
+            }
+
+            safe->saveRefBank();
+            safe->status.setText (scUtf8 ("Banco: datos actualizados: ") + e.name,
+                                  juce::dontSendNotification);
+            if (safe->refLibraryPanel != nullptr)
+                safe->refLibraryPanel->refreshAfterEdit();
+            safe->repaint();
+        }), true);
+}
+
 void SpectrumEditor::showRefBankTable() // v0.82
 {
     if (refBank.empty())
@@ -8096,6 +8223,12 @@ void SpectrumEditor::ReferenceLibraryPanel::rowClicked (RowComponent& rc, const 
 
     mainList.selectRow (rc.row, false, true);
 
+    if (e.mods.isRightButtonDown()) // v0.84: click derecho abre el menu de la fila
+    {
+        showRowContextMenu (rc, e);
+        return;
+    }
+
     const auto cols = refLibColumns (rc.getWidth());
     const int pitch = 21;
     const int total = pitch * 5;
@@ -8130,6 +8263,47 @@ void SpectrumEditor::ReferenceLibraryPanel::RowComponent::mouseDown (const juce:
 void SpectrumEditor::ReferenceLibraryPanel::RowComponent::mouseDoubleClick (const juce::MouseEvent& e)
 {
     panel.rowClicked (*this, e, true);
+}
+
+void SpectrumEditor::ReferenceLibraryPanel::showRowContextMenu (RowComponent& rc, const juce::MouseEvent& e)
+{
+    const int idx = rc.bankIndex;
+    if (idx < 0 || idx >= int (owner.refBank.size()))
+        return;
+    (void) e;
+
+    juce::PopupMenu menu;
+    menu.addItem (1, scUtf8 ("Editar datos\u2026"));
+    menu.addItem (2, scUtf8 ("Cargar referencia"));
+    menu.addItem (3, scUtf8 ("Quitar del banco"));
+
+    juce::Component::SafePointer<ReferenceLibraryPanel> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&rc).withMousePosition(),
+        juce::ModalCallbackFunction::create ([safe, idx] (int result)
+        {
+            if (! safe || idx < 0 || idx >= int (safe->owner.refBank.size()))
+                return;
+            if (result == 1)
+                safe->owner.editBankEntryData (idx);
+            else if (result == 2)
+                safe->owner.loadBankEntry (idx);
+            else if (result == 3)
+            {
+                const juce::String removedName = safe->owner.refBank[size_t (idx)].name;
+                safe->owner.refBank.erase (safe->owner.refBank.begin() + idx);
+                safe->owner.saveRefBank();
+                safe->owner.status.setText (scUtf8 ("Biblioteca: quitada: ") + removedName,
+                                            juce::dontSendNotification);
+                safe->rebuildFilters();
+                safe->rebuildList (false);
+            }
+        }));
+}
+
+void SpectrumEditor::ReferenceLibraryPanel::refreshAfterEdit()
+{
+    rebuildFilters();
+    rebuildList (true);
 }
 
 //------------------------------------------------------------------------------
