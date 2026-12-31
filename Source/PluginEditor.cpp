@@ -6292,7 +6292,7 @@ bool SpectrumEditor::analyseBankFile (const juce::File& file, BankEntry& out)
     juce::AudioFormatManager fm;
     fm.registerBasicFormats();
 #if JUCE_WINDOWS
-    fm.registerFormat (new MediaFoundationAudioFormat()); // v0.84: MP4/ALAC/AAC via Media Foundation
+    fm.registerFormat (new MediaFoundationAudioFormat(), false); // v0.84: MP4/ALAC/AAC via Media Foundation
 #endif
     std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
     if (! reader || reader->lengthInSamples < 2 || reader->numChannels == 0 || reader->sampleRate <= 0)

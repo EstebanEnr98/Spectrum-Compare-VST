@@ -4,6 +4,9 @@
 #include <algorithm>
 #include <vector>
 #if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
  #include <windows.h>
  #include <mfapi.h>
  #include <mfidl.h>
@@ -12,6 +15,12 @@
  #pragma comment(lib, "mfplat.lib")
  #pragma comment(lib, "mfreadwrite.lib")
  #pragma comment(lib, "mfuuid.lib")
+ #ifdef min
+  #undef min
+ #endif
+ #ifdef max
+  #undef max
+ #endif
 #endif
 
 #if JUCE_WINDOWS
@@ -45,7 +54,7 @@ public:
 
         UINT32 ch = 0, sr = 0;
         const bool gotCh = SUCCEEDED (nativeType->GetUINT32 (MF_MT_AUDIO_NUM_CHANNELS, &ch));
-        const bool gotSr = SUCCEEDED (nativeType->GetUINT32 (MF_MT_AUDIO_SAMPLES_PER_SEC, &sr));
+        const bool gotSr = SUCCEEDED (nativeType->GetUINT32 (MF_MT_AUDIO_SAMPLES_PER_SECOND, &sr));
         nativeType->Release();
         nativeType = nullptr;
         if (! gotCh || ! gotSr || ch == 0 || sr == 0)
@@ -57,7 +66,7 @@ public:
         outType->SetGUID (MF_MT_MAJOR_TYPE, MFMediaType_Audio);
         outType->SetGUID (MF_MT_SUBTYPE, MFAudioFormat_Float);
         outType->SetUINT32 (MF_MT_AUDIO_NUM_CHANNELS, ch);
-        outType->SetUINT32 (MF_MT_AUDIO_SAMPLES_PER_SEC, sr);
+        outType->SetUINT32 (MF_MT_AUDIO_SAMPLES_PER_SECOND, sr);
         outType->SetUINT32 (MF_MT_AUDIO_BITS_PER_SAMPLE, 32);
         outType->SetUINT32 (MF_MT_ALL_SAMPLES_INDEPENDENT, TRUE);
         const HRESULT hrType = reader_->SetCurrentMediaType (MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, outType);
@@ -68,11 +77,12 @@ public:
         numChannels = int (ch);
         sampleRate = double (sr);
         bitsPerSample = 32;
+        usesFloatingPointData = true;
 
         PROPVARIANT pv {};
         if (SUCCEEDED (reader_->GetPresentationAttribute (MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_PD_DURATION, &pv))
-            && pv.vt == VT_UI8 && pv.uhVal.ullVal > 0)
-            lengthInSamples = juce::int64 (pv.uhVal.ullVal) * juce::int64 (sr) / 10000000;
+            && pv.vt == VT_UI8 && pv.uhVal.QuadPart > 0)
+            lengthInSamples = juce::int64 (pv.uhVal.QuadPart) * juce::int64 (sr) / 10000000;
         PropVariantClear (&pv);
 
         usable_ = true;
@@ -88,27 +98,36 @@ public:
 
     bool isUsable() const { return usable_; }
 
-    bool readSamples (const int* const* destChannels, int numDestChannels,
-                      juce::int64 startSample, int numSamples, int numDestSamples) override
+    bool readSamples (int* const* destChannels, int numDestChannels, int startOffsetInDestBuffer,
+                      juce::int64 startSampleInFile, int numSamples) override
     {
-        (void) numSamples;
+        const int channels = juce::jmin (numDestChannels, int (numChannels));
+        auto destPtr = [&] (int ch, int done) -> float*
+        {
+            return destChannels[ch] != nullptr
+                        ? reinterpret_cast<float*> (destChannels[ch]) + startOffsetInDestBuffer + done
+                        : nullptr;
+        };
+
         if (! usable_ || reader_ == nullptr)
         {
-            for (int ch = 0; ch < numDestChannels; ++ch)
-                std::fill (destChannels[ch], destChannels[ch] + numDestSamples, 0.0f);
+            for (int ch = 0; ch < channels; ++ch)
+                if (auto* dst = destPtr (ch, 0))
+                    std::fill (dst, dst + numSamples, 0.0f);
             return false;
         }
-        if (startSample != nextSample_)
-            seekTo (startSample);
+        if (startSampleInFile != nextSample_)
+            seekTo (startSampleInFile);
 
         int done = 0;
-        while (done < numDestSamples)
+        while (done < numSamples)
         {
             if (pendingGap_ > 0)
             {
-                const int n = juce::jmin (pendingGap_, numDestSamples - done);
-                for (int ch = 0; ch < numDestChannels; ++ch)
-                    std::fill (destChannels[ch] + done, destChannels[ch] + done + n, 0.0f);
+                const int n = juce::jmin (pendingGap_, numSamples - done);
+                for (int ch = 0; ch < channels; ++ch)
+                    if (auto* dst = destPtr (ch, done))
+                        std::fill (dst, dst + n, 0.0f);
                 pendingGap_ -= n;
                 nextSample_ += n;
                 done += n;
@@ -119,27 +138,28 @@ public:
                 if (! fillBuffer())
                     break;
             }
-            const int frames = juce::jmin (bufferFrames_ - bufferOffset_, numDestSamples - done);
-            const int channels = juce::jmin (numDestChannels, numChannels);
+            const int frames = juce::jmin (bufferFrames_ - bufferOffset_, numSamples - done);
             for (int ch = 0; ch < channels; ++ch)
             {
-                float* dst = destChannels[ch] + done;
+                float* dst = destPtr (ch, done);
+                if (dst == nullptr)
+                    continue;
                 const float* src = bufferData_ + size_t (bufferOffset_) * size_t (numChannels) + size_t (ch);
                 for (int i = 0; i < frames; ++i)
                     dst[i] = src[size_t (i) * size_t (numChannels)];
             }
-            for (int ch = channels; ch < numDestChannels; ++ch)
-                std::fill (destChannels[ch] + done, destChannels[ch] + done + frames, 0.0f);
             bufferOffset_ += frames;
             nextSample_ += frames;
             done += frames;
         }
-        for (int ch = 0; ch < numDestChannels; ++ch)
-            if (done < numDestSamples)
-                std::fill (destChannels[ch] + done, destChannels[ch] + numDestSamples, 0.0f);
+        if (done < numSamples)
+        {
+            for (int ch = 0; ch < channels; ++ch)
+                if (auto* dst = destPtr (ch, done))
+                    std::fill (dst, dst + (numSamples - done), 0.0f);
+        }
         return done > 0;
     }
-
 private:
     void unlockBuffer()
     {
@@ -160,6 +180,11 @@ private:
         pendingGap_ = 0;
         nextSample_ = target;
         reader_->Flush (MF_SOURCE_READER_FIRST_AUDIO_STREAM);
+        PROPVARIANT pv {};
+        pv.vt = VT_I8;
+        pv.hVal.QuadPart = target * 10000000 / juce::int64 (sampleRate > 0.0 ? sampleRate : 1.0);
+        reader_->SetCurrentPosition (GUID_NULL, pv);
+        PropVariantClear (&pv);
     }
 
     // Lee el proximo buffer de MF; recorta por timestamp y rellena huecos.
@@ -196,7 +221,7 @@ private:
                 return false;
             }
             const juce::int64 bufStart = ts100 * juce::int64 (sampleRate) / 10000000;
-            const int frames = numChannels > 0 ? int (curLen) / (numChannels * int (sizeof (float))) : 0;
+            const int frames = numChannels > 0 ? int (curLen) / (int (numChannels) * int (sizeof (float))) : 0;
             if (frames == 0)
             {
                 contig->Unlock();
@@ -237,14 +262,18 @@ private:
 } // namespace
 
 MediaFoundationAudioFormat::MediaFoundationAudioFormat()
-    : juce::AudioFormat ("Media Foundation (MP4/ALAC/AAC)", "mediafoundation")
+    : juce::AudioFormat ("Media Foundation (MP4/ALAC/AAC)", ".m4a .mp4 .alac .aac .m4b")
 {
-    extensions.addTokens ("m4a mp4 alac aac m4b", " ", juce::String());
 }
 
-const juce::StringArray& MediaFoundationAudioFormat::getFileExtensions()
+juce::Array<int> MediaFoundationAudioFormat::getPossibleSampleRates()
 {
-    return extensions;
+    return { 8000, 11025, 12000, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000 };
+}
+
+juce::Array<int> MediaFoundationAudioFormat::getPossibleBitDepths()
+{
+    return { 16, 24, 32 };
 }
 
 bool MediaFoundationAudioFormat::canDoStereo()
@@ -273,7 +302,7 @@ juce::AudioFormatReader* MediaFoundationAudioFormat::createReaderFor (juce::Inpu
     return reader;
 }
 
-juce::AudioFormatWriter* MediaFoundationAudioFormat::createWriterFor (juce::OutputStream*, double, int, const juce::StringPairArray&, const juce::String&)
+juce::AudioFormatWriter* MediaFoundationAudioFormat::createWriterFor (juce::OutputStream*, double, unsigned int, int, const juce::StringPairArray&, int)
 {
     return nullptr;
 }
@@ -2436,7 +2465,7 @@ SpectrumProcessor::createReferenceFromFile (const juce::File& file, juce::String
     juce::AudioFormatManager fm;
     fm.registerBasicFormats();
 #if JUCE_WINDOWS
-    fm.registerFormat (new MediaFoundationAudioFormat()); // v0.84: MP4/ALAC/AAC via Media Foundation
+    fm.registerFormat (new MediaFoundationAudioFormat(), false); // v0.84: MP4/ALAC/AAC via Media Foundation
 #endif
     std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
     if (!reader)

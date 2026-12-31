@@ -49,13 +49,14 @@ class MediaFoundationAudioFormat final : public juce::AudioFormat
 public:
     MediaFoundationAudioFormat();
     ~MediaFoundationAudioFormat() override = default;
-    const juce::StringArray& getFileExtensions() override;
+    juce::Array<int> getPossibleSampleRates() override;
+    juce::Array<int> getPossibleBitDepths() override;
     bool canDoStereo() override;
     bool canDoMono() override;
     juce::AudioFormatReader* createReaderFor (juce::InputStream* input, bool ignoreError) override;
-    juce::AudioFormatWriter* createWriterFor (juce::OutputStream*, double, int, const juce::StringPairArray&, const juce::String&) override;
+    juce::AudioFormatWriter* createWriterFor (juce::OutputStream*, double, unsigned int, int, const juce::StringPairArray&, int) override;
+    using juce::AudioFormat::createWriterFor;
 private:
-    juce::StringArray extensions;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MediaFoundationAudioFormat)
 };
 #endif
