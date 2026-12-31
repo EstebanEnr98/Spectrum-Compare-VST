@@ -1176,7 +1176,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     favoriteButton.setTooltip (scUtf8 ("Marcar o quitar el preset personal de favoritos"));
     favoriteButton.onClick = [this] { toggleFavorite(); };
     favoriteButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff4b3b1f));
-    songs.buildFolders = [this] (juce::PopupMenu& menu) { buildPresetFolderMenu (menu); };
+    songs.onOpenLibrary = [this] { showPresetLibrary(); }; // v0.84: el selector de presets abre la Biblioteca (el menu de carpetas deja de aparecer)
     songs.onLibraryRequested = [this] { showReferenceLibrary(); }; // v0.84: atajo desde el menu de presets
     updateFavoriteButton();
 
@@ -1415,6 +1415,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     referenceSlots.onRecommendBank = [this] { showBankRecommendations(); }; // v0.82
     referenceSlots.onAddSlotToBank = [this] (int index) { addSlotReferenceToBank (index); }; // v0.82
     loadRefBank(); // v0.82
+    loadPresetMeta(); // v0.84: metadatos de presets (PresetMeta.json)
 
     // Restore the reference transport preferences.
     processor.setReferenceLoop (bool (processor.getUiSetting ("refLoop", true)));
@@ -6804,6 +6805,84 @@ bool SpectrumEditor::buildMixProfile (BankEntry& mix) const
     mix.bpm = float (processor.hostBpm());
     return mix.octaveValid || mix.lowPeakHz > 0.0f;
 }
+//==============================================================================
+// v0.84: metadatos de presets (PresetMeta.json junto a ReferenceBank.json).
+// Se llenan adjuntando un audio una vez en la Biblioteca de presets y quedan
+// guardados sin necesidad del archivo original.
+void SpectrumEditor::loadPresetMeta()
+{
+    presetMeta.clear();
+    const auto file = getUltimateReferenceDataDir().getChildFile ("PresetMeta.json");
+    if (! file.existsAsFile())
+        return;
+    if (auto parsed = juce::JSON::parse (file.loadFileAsString()))
+    {
+        if (auto* arr = parsed.getArray())
+        {
+            for (const auto& item : *arr)
+            {
+                if (auto* obj = item.getDynamicObject())
+                {
+                    PresetMetaEntry e;
+                    e.key = obj->getProperty ("key").toString();
+                    if (e.key.isEmpty())
+                        continue;
+                    e.genre       = obj->getProperty ("genre").toString();
+                    e.artist      = obj->getProperty ("artist").toString();
+                    e.album       = obj->getProperty ("album").toString();
+                    e.keyText     = obj->getProperty ("keyText").toString();
+                    e.sourceName  = obj->getProperty ("sourceName").toString();
+                    e.bpm         = obj->getProperty ("bpm").isVoid()        ? 0.0f     : float (double (obj->getProperty ("bpm")));
+                    e.lufsDb      = obj->getProperty ("lufsDb").isVoid()     ? -120.0f  : float (double (obj->getProperty ("lufsDb")));
+                    e.rmsDb       = obj->getProperty ("rmsDb").isVoid()      ? -120.0f  : float (double (obj->getProperty ("rmsDb")));
+                    e.rating      = obj->getProperty ("rating").isVoid()     ? 0        : int (obj->getProperty ("rating"));
+                    presetMeta.push_back (e);
+                }
+            }
+        }
+    }
+}
+
+void SpectrumEditor::savePresetMeta()
+{
+    juce::Array<juce::var> items;
+    for (const auto& e : presetMeta)
+    {
+        auto* obj = new juce::DynamicObject();
+        obj->setProperty ("key",        e.key);
+        obj->setProperty ("genre",      e.genre);
+        obj->setProperty ("artist",     e.artist);
+        obj->setProperty ("album",      e.album);
+        obj->setProperty ("keyText",    e.keyText);
+        obj->setProperty ("sourceName", e.sourceName);
+        obj->setProperty ("bpm",        e.bpm);
+        obj->setProperty ("lufsDb",     e.lufsDb);
+        obj->setProperty ("rmsDb",      e.rmsDb);
+        obj->setProperty ("rating",     e.rating);
+        items.add (juce::var (obj));
+    }
+    getUltimateReferenceDataDir().getChildFile ("PresetMeta.json")
+        .replaceWithText (juce::JSON::toString (juce::var (items), true));
+}
+
+int SpectrumEditor::presetMetaIndex (const juce::String& key) const
+{
+    for (int i = 0; i < int (presetMeta.size()); ++i)
+        if (presetMeta[size_t (i)].key == key)
+            return i;
+    return -1;
+}
+
+SpectrumEditor::PresetMetaEntry& SpectrumEditor::getOrCreatePresetMeta (const juce::String& key)
+{
+    const int idx = presetMetaIndex (key);
+    if (idx >= 0)
+        return presetMeta[size_t (idx)];
+    presetMeta.push_back ({});
+    presetMeta.back().key = key;
+    return presetMeta.back();
+}
+
 void SpectrumEditor::loadRefBank() // v0.82
 {
     refBank.clear();
@@ -8145,6 +8224,408 @@ private:
     DarkTitleLookAndFeel titleLookAndFeel;
     SpectrumEditor& owner;
 };
+
+
+//==============================================================================
+// v0.84: Biblioteca de presets (integradas + personales). Reemplaza el menu
+// desplegable de carpetas del selector de presets.
+SpectrumEditor::PresetLibraryPanel::PresetLibraryPanel (SpectrumEditor& ownerRef)
+    : owner (ownerRef)
+{
+    setOpaque (true);
+
+    search.setTextToShowWhenEmpty (scUtf8 ("Buscar preset, genero, artista, album..."), juce::Colours::grey);
+    search.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff232323));
+    search.setColour (juce::TextEditor::textColourId,       juce::Colour (0xffececec));
+    search.setColour (juce::TextEditor::outlineColourId,    juce::Colour (0xff3a3a3a));
+    search.onTextChange = [this] { rebuildRows(); };
+    addAndMakeVisible (search);
+
+    originFilter.addItem (scUtf8 ("Todos"), 1);
+    originFilter.addItem (scUtf8 ("Integradas"), 2);
+    originFilter.addItem (scUtf8 ("Mias"), 3);
+    originFilter.setSelectedId (1, juce::dontSendNotification);
+    originFilter.onChange = [this] { rebuildRows(); };
+    addAndMakeVisible (originFilter);
+    genreFilter.onChange = [this] { rebuildRows(); };
+    addAndMakeVisible (genreFilter);
+    for (auto* b : { &genreFilter, &originFilter })
+    {
+        b->setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff232323));
+        b->setColour (juce::ComboBox::outlineColourId,    juce::Colour (0xff3a3a3a));
+        b->setColour (juce::ComboBox::textColourId,       juce::Colour (0xffececec));
+        b->setColour (juce::ComboBox::arrowColourId,      juce::Colour (0xffeea63a));
+    }
+
+    list.setModel (this);
+    list.setColour (juce::ListBox::backgroundColourId, juce::Colour (0xff242424));
+    list.setColour (juce::ListBox::outlineColourId,    juce::Colour (0xff3a3a3a));
+    list.setMultipleSelectionEnabled (false);
+    addAndMakeVisible (list);
+
+    loadButton.setButtonText (scUtf8 ("Cargar preset"));
+    loadButton.setTooltip (scUtf8 ("Carga el preset seleccionado (doble click en la lista tambien)"));
+    loadButton.onClick = [this] { loadRow (selectedRow()); };
+    addAndMakeVisible (loadButton);
+
+    attachButton.setButtonText (scUtf8 ("Adjuntar audio (metadatos)..."));
+    attachButton.setTooltip (scUtf8 ("Extrae genero/artista/album/BPM/key y LUFS/RMS de un audio una sola vez y los guarda con el preset; despues no hace falta el archivo"));
+    attachButton.onClick = [this] { attachAudioToRow (selectedRow()); };
+    addAndMakeVisible (attachButton);
+
+    statusLabel.setColour (juce::Label::textColourId, juce::Colour (0xff9c9c9c));
+    addAndMakeVisible (statusLabel);
+
+    refreshLibrary();
+}
+
+void SpectrumEditor::PresetLibraryPanel::refreshLibrary()
+{
+    rebuildRows();
+}
+
+int SpectrumEditor::PresetLibraryPanel::getNumRows()
+{
+    return int (rows.size());
+}
+
+void SpectrumEditor::PresetLibraryPanel::rebuildRows()
+{
+    owner.syncCustomPresetsFromDisk();
+
+    // Filtro de generos: todos los conocidos (integradas ya traen el suyo).
+    juce::StringArray genres;
+    auto addGenre = [&genres] (juce::String g)
+    {
+        g = g.trim();
+        bool dup = false;
+        for (const auto& e : genres)
+            if (e.equalsIgnoreCase (g)) { dup = true; break; }
+        if (g.isNotEmpty() && ! dup)
+            genres.add (g);
+    };
+    for (const auto& sp : owner.songPresets)
+        addGenre (sp.genre.isNotEmpty() ? sp.genre : juce::String ("General"));
+    for (int i = 0; i < owner.customPresets.size(); ++i)
+        addGenre (owner.customPresets.genreAt (i));
+
+    const auto prevGenre = genreFilter.getText();
+    genreFilter.clear (juce::dontSendNotification);
+    genreFilter.addItem (scUtf8 ("Todos los generos"), 1);
+    for (int i = 0; i < genres.size(); ++i)
+        genreFilter.addItem (genres[i], i + 2);
+    int prevId = 1;
+    for (int i = 0; i < genreFilter.getNumItems(); ++i)
+        if (genreFilter.getItemText (i).equalsIgnoreCase (prevGenre)) { prevId = genreFilter.getItemId (i); break; }
+    genreFilter.setSelectedId (prevId, juce::dontSendNotification);
+
+    const auto q = search.getText().trim().toLowerCase();
+    const auto selGenre = genreFilter.getText();
+    const bool allGenres = genreFilter.getSelectedId() == 1;
+    const int wantOrigin = originFilter.getSelectedId(); // 1 todos, 2 integradas, 3 mias
+
+    auto metaSearchText = [this] (const juce::String& key)
+    {
+        juce::String t;
+        const int mi = owner.presetMetaIndex (key);
+        if (mi >= 0)
+        {
+            const auto& m = owner.presetMeta[size_t (mi)];
+            t = m.artist + " " + m.album + " " + m.genre + " " + m.keyText + " " + m.sourceName;
+        }
+        return t;
+    };
+    auto passes = [&] (const juce::String& name, const juce::String& genre, const juce::String& key)
+    {
+        if (! allGenres && ! genre.equalsIgnoreCase (selGenre))
+            return false;
+        if (q.isEmpty())
+            return true;
+        return (name + " " + genre + " " + metaSearchText (key)).toLowerCase().contains (q);
+    };
+
+    rows.clear();
+    if (wantOrigin == 1 && (q.isEmpty() || juce::String ("sin preset").contains (q)))
+    {
+        Row r;
+        r.key = "none"; r.name = scUtf8 ("Sin preset"); r.genre = "-"; r.origin = "-"; r.comboId = 1;
+        rows.push_back (r);
+    }
+    if (wantOrigin != 3)
+    {
+        for (int i = 0; i < int (owner.songPresets.size()); ++i)
+        {
+            const auto& sp = owner.songPresets[size_t (i)];
+            const auto genre = sp.genre.isNotEmpty() ? sp.genre : juce::String ("General");
+            const auto key = "b:" + juce::String (i);
+            if (passes (sp.name, genre, key))
+                rows.push_back ({ key, sp.name, genre, scUtf8 ("Integrada"), i + 2, -1, false });
+        }
+    }
+    if (wantOrigin != 2)
+    {
+        for (int i = 0; i < owner.customPresets.size(); ++i)
+        {
+            const auto name = owner.customPresets.get (i)["name"].toString(); // nameAt es privado; mismo acceso que el menu de presets
+            const auto genre = owner.customPresets.genreAt (i);
+            const auto key = "c:" + genre + "/" + name;
+            if (passes (name, genre, key))
+                rows.push_back ({ key, name, genre, scUtf8 ("Mia"), 10000 + i, i,
+                                   owner.customPresets.isFavoriteAt (i) });
+        }
+    }
+
+    list.updateContent();
+    for (int i = 0; i < int (rows.size()); ++i)
+        if (rows[size_t (i)].comboId == owner.songs.getSelectedId())
+        {
+            list.selectRow (i, juce::dontSendNotification);
+            break;
+        }
+    statusLabel.setText (juce::String (rows.size()) + scUtf8 (" presets"), juce::dontSendNotification);
+}
+
+int SpectrumEditor::PresetLibraryPanel::selectedRow() const
+{
+    return list.getSelectedRow();
+}
+
+void SpectrumEditor::PresetLibraryPanel::loadRow (int row)
+{
+    if (! juce::isPositiveAndBelow (row, int (rows.size())))
+        return;
+    owner.songs.setSelectedId (rows[size_t (row)].comboId, juce::sendNotificationSync);
+    owner.presetLibraryWindowClosed();
+}
+
+void SpectrumEditor::PresetLibraryPanel::attachAudioToRow (int row)
+{
+    if (! juce::isPositiveAndBelow (row, int (rows.size())))
+        return;
+    const auto key = rows[size_t (row)].key;
+    if (key == "none")
+        return;
+
+    auto chooser = std::make_shared<juce::FileChooser> (
+        scUtf8 ("Audio para extraer metadatos del preset"),
+        juce::File{},
+        "*.wav;*.aif;*.aiff;*.mp3;*.flac;*.m4a;*.ogg");
+    juce::Component::SafePointer<PresetLibraryPanel> safe (this);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode
+                            | juce::FileBrowserComponent::canSelectFiles,
+        [safe, chooser, key] (const juce::FileChooser& c)
+        {
+            if (! safe)
+                return;
+            const auto file = c.getResult();
+            if (! file.existsAsFile())
+                return;
+
+            safe->statusLabel.setText (scUtf8 ("Analizando audio para metadatos..."), juce::dontSendNotification);
+            std::thread ([safe, file, key]
+            {
+                BankEntry e;
+                const bool ok = SpectrumEditor::analyseBankFile (file, e);
+                juce::MessageManager::callAsync ([safe, file, key, e, ok]
+                {
+                    if (! safe)
+                        return;
+                    if (! ok)
+                    {
+                        safe->statusLabel.setText (scUtf8 ("No se pudo analizar el audio"), juce::dontSendNotification);
+                        return;
+                    }
+                    auto& m = safe->owner.getOrCreatePresetMeta (key);
+                    if (e.genre.isNotEmpty())  m.genre = e.genre;
+                    if (e.artist.isNotEmpty()) m.artist = e.artist;
+                    if (e.album.isNotEmpty())  m.album = e.album;
+                    if (e.bpm > 0.0f)          m.bpm = e.bpm;
+                    if (e.keyTonic >= 0)       m.keyText = SpectrumEditor::bankKeyName (e.keyTonic, e.keyMode);
+                    if (e.lufsDb > -119.0f)    m.lufsDb = e.lufsDb;
+                    if (e.rmsDb > -119.0f)     m.rmsDb = e.rmsDb;
+                    m.sourceName = file.getFileName();
+                    safe->owner.savePresetMeta();
+                    safe->rebuildRows();
+                    safe->statusLabel.setText (scUtf8 ("Metadatos guardados: ya no hace falta el audio"), juce::dontSendNotification);
+                });
+            }).detach();
+        });
+}
+
+void SpectrumEditor::PresetLibraryPanel::listBoxItemClicked (int row, const juce::MouseEvent& e)
+{
+    if (! juce::isPositiveAndBelow (row, int (rows.size())))
+        return;
+    const int ratingX = int (0.85f * float (list.getWidth())); // v0.84: click en las estrellas cicla 1..5 -> 0
+    if (e.x >= ratingX)
+    {
+        auto& m = owner.getOrCreatePresetMeta (rows[size_t (row)].key);
+        m.rating = m.rating >= 5 ? 0 : m.rating + 1;
+        owner.savePresetMeta();
+        list.repaint();
+    }
+}
+
+void SpectrumEditor::PresetLibraryPanel::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
+{
+    loadRow (row);
+}
+
+void SpectrumEditor::PresetLibraryPanel::paintListBoxItem (int rowNumber, juce::Graphics& g, int width, int height, bool rowIsSelected)
+{
+    if (! juce::isPositiveAndBelow (rowNumber, int (rows.size())))
+        return;
+    const auto& r = rows[size_t (rowNumber)];
+
+    if (rowIsSelected)
+        g.setColour (juce::Colour (0xff3d3d3d));
+    else
+        g.setColour (juce::Colour (rowNumber % 2 == 0 ? 0xff262626 : 0xff222222));
+    g.fillAll();
+
+    const int mi = owner.presetMetaIndex (r.key);
+    const PresetMetaEntry* m = mi >= 0 ? &owner.presetMeta[size_t (mi)] : nullptr;
+
+    static const float fr[] = { 0.0f, 0.30f, 0.45f, 0.55f, 0.62f, 0.69f, 0.77f, 0.85f, 1.0f };
+    auto colRect = [&width, &height] (int c)
+    {
+        const int x0 = juce::roundToInt (fr[c] * float (width));
+        const int x1 = juce::roundToInt (fr[c + 1] * float (width));
+        return juce::Rectangle<int> (x0, 0, juce::jmax (0, x1 - x0), height);
+    };
+
+    g.setFont (juce::FontOptions (13.0f));
+    auto drawCol = [&] (int c, const juce::String& t, juce::Colour col)
+    {
+        g.setColour (col);
+        g.drawText (t, colRect (c).reduced (6, 0), juce::Justification::centredLeft, true);
+    };
+
+    const auto star = juce::String::fromUTF8 ("\xe2\x98\x85");
+    drawCol (0, (r.favourite ? star + " " : juce::String()) + r.name, juce::Colour (0xffececec));
+    drawCol (1, (m != nullptr && m->genre.isNotEmpty()) ? m->genre : r.genre, juce::Colour (0xffbdbdbd));
+    drawCol (2, r.origin, juce::Colour (0xff9c9c9c));
+    drawCol (3, (m != nullptr && m->bpm > 0.0f) ? juce::String (m->bpm, 1) : juce::String ("-"), juce::Colour (0xffececec));
+    drawCol (4, (m != nullptr && m->keyText.isNotEmpty()) ? m->keyText : juce::String ("-"), juce::Colour (0xffececec));
+    drawCol (5, (m != nullptr && m->lufsDb > -119.0f) ? juce::String (m->lufsDb, 1) + " dB" : juce::String ("-"), juce::Colour (0xffececec));
+    drawCol (6, (m != nullptr && m->rmsDb > -119.0f) ? juce::String (m->rmsDb, 1) + " dB" : juce::String ("-"), juce::Colour (0xffececec));
+
+    juce::String stars;
+    for (int i = 1; i <= 5; ++i)
+        stars << juce::String::fromUTF8 (m != nullptr && i <= m->rating ? "\xe2\x98\x85" : "\xe2\x98\x86");
+    drawCol (7, stars, (m != nullptr && m->rating > 0) ? juce::Colour (0xffffc857) : juce::Colour (0xff777777));
+
+    g.setColour (juce::Colour (0xff333333));
+    g.drawHorizontalLine (height - 1, 0.0f, float (width));
+}
+
+void SpectrumEditor::PresetLibraryPanel::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colour (0xff1c1c1c));
+
+    // Titulos de columna sobre la lista (mismas fracciones que paintListBoxItem)
+    static const char* titles[] = { "PRESET", "GENERO", "ORIGEN", "BPM", "KEY", "LUFS", "RMS", "VALORACION (click)" };
+    static const float fr[] = { 0.0f, 0.30f, 0.45f, 0.55f, 0.62f, 0.69f, 0.77f, 0.85f, 1.0f };
+    const auto listBounds = list.getBounds();
+    const int ty = juce::jmax (2, listBounds.getY() - 18);
+    g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+    g.setColour (juce::Colour (0xff8f8f8f));
+    for (int c = 0; c < 8; ++c)
+    {
+        const int x = listBounds.getX() + juce::roundToInt (fr[c] * float (listBounds.getWidth())) + 6;
+        const int w = juce::roundToInt (fr[c + 1] * float (listBounds.getWidth()))
+                    - juce::roundToInt (fr[c] * float (listBounds.getWidth())) - 8;
+        g.drawText (scUtf8 (titles[c]), x, ty, juce::jmax (0, w), 14, juce::Justification::centredLeft, true);
+    }
+}
+
+void SpectrumEditor::PresetLibraryPanel::resized()
+{
+    auto r = getLocalBounds();
+    auto top = r.removeFromTop (34).reduced (4, 4);
+    search.setBounds (top.removeFromLeft (300));
+    top.removeFromLeft (8);
+    genreFilter.setBounds (top.removeFromLeft (200));
+    top.removeFromLeft (8);
+    originFilter.setBounds (top.removeFromLeft (160));
+    r.removeFromTop (18); // v0.84: fila de titulos de columna (la dibuja paint())
+    auto bottom = r.removeFromBottom (38).reduced (4, 4);
+    loadButton.setBounds (bottom.removeFromLeft (140));
+    bottom.removeFromLeft (8);
+    attachButton.setBounds (bottom.removeFromLeft (230));
+    bottom.removeFromLeft (8);
+    statusLabel.setBounds (bottom);
+    list.setBounds (r.reduced (4, 2));
+}
+
+//==============================================================================
+// v0.84: ventana de la Biblioteca de presets
+class PresetLibraryWindow : public juce::DocumentWindow
+{
+public:
+    PresetLibraryWindow (SpectrumEditor& o, juce::Component& panel)
+        : DocumentWindow (scUtf8 ("Biblioteca de presets \xe2\x80\x94 Ultimate Reference"),
+                          juce::Colour (0xff1a1a1a),
+                          DocumentWindow::closeButton),
+          owner (o)
+    {
+        setLookAndFeel (&titleLookAndFeel);
+        setUsingNativeTitleBar (false); // v0.84: sin barra blanca nativa de Windows
+        setTitleBarHeight (26);
+        if (auto* cb = getCloseButton()) // v0.84: la X neutra (antes fondo azulado y X roja del tema default)
+        {
+            cb->setColour (juce::TextButton::buttonColourId,   juce::Colour (0xff2e2e2e));
+            cb->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff454545));
+            cb->setColour (juce::TextButton::textColourOffId,  juce::Colour (0xffd0d0d0));
+            cb->setColour (juce::TextButton::textColourOnId,   juce::Colour (0xffffffff));
+        }
+        setContentNonOwned (&panel, false);
+        setResizable (true, true);
+        setResizeLimits (760, 420, 2400, 1600);
+        setSize (1060, 620);
+    }
+
+    void closeButtonPressed() override { owner.presetLibraryWindowClosed(); }
+
+private:
+    DarkTitleLookAndFeel titleLookAndFeel;
+    SpectrumEditor& owner;
+};
+
+void SpectrumEditor::showPresetLibrary()
+{
+    if (presetLibraryWindow == nullptr && getPeer() == nullptr)
+        return;
+
+    if (presetLibraryPanel == nullptr)
+        presetLibraryPanel = std::make_unique<PresetLibraryPanel> (*this);
+
+    if (presetLibraryWindow == nullptr)
+    {
+        presetLibraryWindow = std::make_unique<PresetLibraryWindow> (*this, *presetLibraryPanel);
+
+        const auto ed = getScreenBounds();
+        const auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForRect (ed);
+        const auto area = disp != nullptr ? disp->userArea : juce::Rectangle<int> (0, 0, 1920, 1080);
+        const int w = presetLibraryWindow->getWidth();
+        const int h = presetLibraryWindow->getHeight();
+        const int x = juce::jlimit (area.getX(), juce::jmax (area.getX(), area.getRight() - w),
+                                    ed.getCentreX() - w / 2);
+        const int y = juce::jlimit (area.getY(), juce::jmax (area.getY(), area.getBottom() - h),
+                                    ed.getCentreY() - h / 2);
+        presetLibraryWindow->setTopLeftPosition (x, y);
+    }
+
+    presetLibraryPanel->refreshLibrary();
+    presetLibraryWindow->setVisible (true);
+    presetLibraryWindow->toFront (true);
+}
+
+void SpectrumEditor::presetLibraryWindowClosed()
+{
+    if (presetLibraryWindow != nullptr)
+        presetLibraryWindow->setVisible (false);
+}
 
 void SpectrumEditor::showReferenceLibrary()
 {

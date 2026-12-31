@@ -38,9 +38,17 @@ class PresetComboBox : public WheelComboBox // v0.76 (rebuild): rueda circular
 public:
     std::function<void (juce::PopupMenu&)> buildFolders;
     std::function<void()> onLibraryRequested; // v0.84: atajo a la biblioteca desde este menu
+    std::function<void()> onOpenLibrary; // v0.84: el selector abre la Biblioteca de presets (sin menu desplegable)
 
     void showPopup() override
     {
+        if (onOpenLibrary != nullptr) // v0.84: directo a la biblioteca de presets; el menu de carpetas deja de aparecer
+        {
+            onOpenLibrary();
+            hidePopup(); // la base marco el popup activo (showPopupIfNotActive); limpiarlo
+            return;
+        }
+
         if (buildFolders == nullptr)
         {
             juce::ComboBox::showPopup();
@@ -1583,6 +1591,7 @@ public:
     struct Bubble;
     explicit SpectrumEditor (SpectrumProcessor&);
     ~SpectrumEditor() override;
+    void presetLibraryWindowClosed(); // v0.84: publico (lo llama el panel anidado al cargar)
 
     void paint (juce::Graphics&) override;
     // v0.20: static background layer (barra superior, etiquetas, grilla
@@ -1721,7 +1730,23 @@ private:
     void setEqWideZone (bool wide); // v0.81: zona ancha ±1 oct
     // v0.82: banco de referencias + recomendador.
     struct BankEntry; // definicion completa junto a los miembros EQ
+    // v0.84: metadatos opcionales de un preset, extraidos de un audio que el
+    // usuario adjunta una vez y guardados en PresetMeta.json (ya no hace
+    // falta el archivo para verlos). Clave: "b:<indice>" integrada,
+    // "c:<genero>/<nombre>" personal.
+    struct PresetMetaEntry
+    {
+        juce::String key;
+        juce::String genre, artist, album, keyText, sourceName;
+        float bpm = 0.0f;
+        float lufsDb = -120.0f, rmsDb = -120.0f;
+        int rating = 0; // 0..5 estrellas del usuario
+    };
     void loadRefBank();
+    void loadPresetMeta(); // v0.84: metadatos de presets guardados (PresetMeta.json)
+    void savePresetMeta();
+    int presetMetaIndex (const juce::String& key) const;
+    PresetMetaEntry& getOrCreatePresetMeta (const juce::String& key);
     void saveRefBank();
     static bool analyseBankFile (const juce::File&, BankEntry& out);
     void startBankImport (std::vector<juce::File> files, bool updateExisting = false); // v0.84: updateExisting re-analiza entradas ya presentes
@@ -1733,6 +1758,7 @@ private:
     void addSlotReferenceToBank (int slot);
     void showRefBankTable();
     void showReferenceLibrary(); // v0.84: ventana grande de biblioteca
+    void showPresetLibrary(); // v0.84: biblioteca de presets (abre el selector de presets)
     void showBankRecommendations();
     void showBankRankingMenu();
     bool buildMixProfile (BankEntry& mix) const;
@@ -1854,6 +1880,51 @@ private:
     // v0.84: Biblioteca de referencias (ventana grande estilo preset-browser:
     // filtros a la izquierda, lista con genero/BPM/Key/LUFS/RMS y estrellas
     // clicables a la derecha; tags editables por tema).
+    // v0.84: Biblioteca de presets (reemplaza el menu desplegable de carpetas):
+    // integradas + personales con genero conocido, carga con doble click y
+    // metadatos desde audio adjunto (ver PresetMetaEntry).
+    class PresetLibraryPanel : public juce::Component,
+                               public juce::ListBoxModel
+    {
+    public:
+        explicit PresetLibraryPanel (SpectrumEditor& ownerRef);
+        ~PresetLibraryPanel() override = default;
+
+        void refreshLibrary();
+
+        int getNumRows() override;
+        void paintListBoxItem (int rowNumber, juce::Graphics& g, int width, int height, bool rowIsSelected) override;
+        void listBoxItemClicked (int row, const juce::MouseEvent& e) override;
+        void listBoxItemDoubleClicked (int row, const juce::MouseEvent& e) override;
+        void selectedRowsChanged (int) override {}
+
+    private:
+        struct Row
+        {
+            juce::String key, name, genre, origin;
+            int comboId = 1;
+            int customIndex = -1;
+            bool favourite = false;
+        };
+
+        SpectrumEditor& owner;
+        juce::ListBox list;
+        juce::TextEditor search;
+        juce::ComboBox genreFilter, originFilter;
+        juce::TextButton loadButton, attachButton;
+        juce::Label statusLabel;
+        std::vector<Row> rows;
+
+        void rebuildRows();
+        int selectedRow() const;
+        void loadRow (int row);
+        void attachAudioToRow (int row);
+        void resized() override;
+        void paint (juce::Graphics& g) override;
+
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PresetLibraryPanel)
+    };
+
     class ReferenceLibraryPanel : public juce::Component,
                                   private juce::ListBoxModel,
                                   private juce::Timer
@@ -1919,6 +1990,9 @@ private:
         bool rebuilding = false;
     };
     std::unique_ptr<ReferenceLibraryPanel> refLibraryPanel;
+    std::vector<PresetMetaEntry> presetMeta; // v0.84: PresetMeta.json
+    std::unique_ptr<PresetLibraryPanel> presetLibraryPanel; // v0.84
+    std::unique_ptr<juce::DocumentWindow> presetLibraryWindow; // v0.84 (declarado despues del panel de refs: ver orden de destruccion)
     std::unique_ptr<juce::DocumentWindow> refLibraryWindow; // declarado despues: se destruye antes que el panel
 
     bool snapEnabled = false;
