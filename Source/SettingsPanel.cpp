@@ -261,7 +261,7 @@ namespace
             { "deltaWindow", "Ventana de promediado de la lectura delta: instantanea, o 1, 3 o 10 segundos." },
             { "deltaCurve", "Dibuja la curva de diferencia entre mezcla y referencia (A menos B)." },
             { "deltaAvg", "La referencia mostrada es el promedio de las ranuras cargadas." },
-            { "refNormLufs", "Nivelacion interna de A y B a -14 LUFS para comparar mezcla y referencia al mismo nivel integrado." },
+            { "refNormLufs", "Nivelacion interna de A y B para comparar mezcla y referencia al mismo nivel dentro de la ventana del delta (ajuste Ventana delta): usa el loudness de banda ancha de esa misma ventana en ambos lados, no el LUFS integrado historico (que acumula desde momentos distintos en cada transporte y agregaba un corrimiento constante). Apagada: delta crudo, con la diferencia de nivel real entre canciones." }, // v0.84
             { "about", "Abre el cuadro Acerca de." },
             { "png", "Guarda una captura PNG del grafico actual." },
             { "csv", "Exporta los datos del grafico a un archivo CSV." },
@@ -518,7 +518,7 @@ void MeteringSettingsPanel::build()
 
         addToggleRow ("Curva Delta (A-B)", "deltaCurve", gDelta);
         addToggleRow ("Promedio de slots", "deltaAvg",   gDelta);
-        addToggleRow ("Nivelar A/B a -14 LUFS (interno)", "refNormLufs", gDelta);
+        addToggleRow ("Nivelar A/B por ventana (interno)", "refNormLufs", gDelta); // v0.84: antes "a -14 LUFS (integrado)"
 
         addActionRow ("Acerca de",             "about",        gGen);
         addActionRow ("Exportar PNG",          "png",          gGen);

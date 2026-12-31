@@ -9698,6 +9698,38 @@ void SpectrumEditor::paint (juce::Graphics& g)
             const float lMix = processor.meterLufsIntegrated.load();
             const float lRef = processor.referenceIntegratedLufsLive();
 
+            // v0.84 fix: loudness de banda ancha de la MISMA ventana del
+            // delta (series ya suavizadas por "Ventana delta", mismo tramo
+            // en ambos lados) para la nivelacion interna. Antes se usaban
+            // los LUFS integrados historicos, que acumulan desde momentos/
+            // secciones distintas en cada transporte: con la misma cancion
+            // sincronizada eso agregaba un corrimiento constante (A-B +1.3
+            // -> todas las pildoras -1.3) que desaparecia al apagar la
+            // nivelacion. Banda ancha = suma de potencias de las bandas
+            // visibles; senales identicas danlo mismo valor por construccion.
+            float deltaViewLo = 0.0f, deltaViewHi = 0.0f;
+            viewRangeHz (deltaViewLo, deltaViewHi);
+            auto deltaBroadband = [&] (bool isRef) -> float
+            {
+                double sum = 0.0;
+                int cnt = 0;
+                for (int i = 0; i < dn; ++i)
+                {
+                    const float hz = dCentres[size_t (i)];
+                    if (hz < deltaViewLo || hz > deltaViewHi) continue;
+                    const float v = deltaSeriesValid
+                        ? (isRef ? deltaRefSeries[size_t (i)] : deltaMixSeries[size_t (i)])
+                        : (isRef ? referenceBandSmoothed[size_t (i)] : bandSmoothed[size_t (i)]);
+                    if (v <= -100.0f) continue;
+                    sum += std::pow (10.0, double (v) / 10.0);
+                    ++cnt;
+                }
+                return cnt > 0 ? float (10.0 * std::log10 (sum + 1.0e-12)) : -120.0f;
+            };
+            const float mixBroad = deltaBroadband (false);
+            const float refBroad = deltaBroadband (true);
+            const bool broadValid = mixBroad > -100.0f && refBroad > -100.0f;
+
             if (deltaViewMode == 2)
             {
                 // Three fixed analysis bands (20-320 / 320-3000 / 3000-20000 Hz),
@@ -9806,16 +9838,12 @@ void SpectrumEditor::paint (juce::Graphics& g)
                 g.drawHorizontalLine (int (std::round (midY)),
                                       deltaArea.getX(), deltaArea.getRight());
 
-                // Internal -14 LUFS levelling for the delta ONLY.
+                // Internal levelling for the delta ONLY: relative shift from
+                // the window broadband difference computed above (only the
+                // difference matters for A-B, absolute target does not).
                 float mixSh = 0.0f, refSh = 0.0f;
-                if (int (processor.getUiSetting ("refNormLufs", 1)) != 0)
-                {
-                    if (lMix > -119.0f) mixSh = juce::jlimit (-24.0f, 24.0f, -14.0f - lMix);
-                    if (lRef > -119.0f) refSh = juce::jlimit (-24.0f, 24.0f, -14.0f - lRef);
-                }
-
-                float deltaViewLo = 0.0f, deltaViewHi = 0.0f;
-                viewRangeHz (deltaViewLo, deltaViewHi);
+                if (broadValid && int (processor.getUiSetting ("refNormLufs", 1)) != 0)
+                    mixSh = -juce::jlimit (-24.0f, 24.0f, mixBroad - refBroad);
                 for (int i = 0; i < dn - 1; ++i)
                 {
                     // Skip segments outside the (possibly zoomed) view:
@@ -9885,10 +9913,12 @@ void SpectrumEditor::paint (juce::Graphics& g)
 
             // v0.25: sin pildora duplicada; el match se muestra arriba.
 
-            // Small marker: current loudness difference between A and B.
-            if (lMix > -119.0f && lRef > -119.0f)
+            // Small marker: loudness difference between A and B over the
+            // delta window (consistent with the levelling); falls back to
+            // the integrated values when a side has no signal in the window.
+            if (broadValid || (lMix > -119.0f && lRef > -119.0f))
             {
-                const float diffDb = lMix - lRef;
+                const float diffDb = broadValid ? (mixBroad - refBroad) : (lMix - lRef);
                 g.setFont (10.0f);
                 g.setColour (juce::Colour (0xff4fc3f7));
                 const auto txt = juce::String ("A-B ")
@@ -11862,6 +11892,46 @@ void SpectrumEditor::timerCallback()
             zoneDb[0] = zoneDb[1] = zoneDb[2] = 0.0f;
             int sum = 0, dims = 0;
 
+            // v0.84 fix: correccion de nivelacion por banda ancha de la
+            // misma ventana (curvas RMS de ~300 ms) para tono y zonas,
+            // igual que en la pintura del delta. Solo con la nivelacion
+            // interna activada; apagada, todo crudo como antes.
+            float levCorr = 0.0f;
+            float broadDiff = 0.0f;
+            bool broadDiffValid = false;
+            if (useRta && ! rtaLive.getBandCentersHz().empty())
+            {
+                const auto& centresB = rtaLive.getBandCentersHz();
+                const int nb = std::min ({ int (centresB.size()),
+                                           int (bandSmoothed.size()),
+                                           int (referenceBandSmoothed.size()) });
+                double sumM = 0.0, sumR = 0.0;
+                int cntB = 0;
+                for (int i = 0; i < nb; ++i)
+                {
+                    const float hz = centresB[size_t (i)];
+                    if (hz < 20.0f || hz > 20000.0f) continue;
+                    const float a = bandSmoothed[size_t (i)];
+                    const float b = referenceBandSmoothed[size_t (i)];
+                    if (a <= -100.0f && b <= -100.0f) continue;
+                    sumM += a > -100.0f ? std::pow (10.0, double (a) / 10.0) : 0.0;
+                    sumR += b > -100.0f ? std::pow (10.0, double (b) / 10.0) : 0.0;
+                    ++cntB;
+                }
+                if (cntB > 0)
+                {
+                    const float broadM = float (10.0 * std::log10 (sumM + 1.0e-12));
+                    const float broadR = float (10.0 * std::log10 (sumR + 1.0e-12));
+                    if (broadM > -100.0f && broadR > -100.0f)
+                    {
+                        broadDiff = broadM - broadR;
+                        broadDiffValid = true;
+                        if (int (processor.getUiSetting ("refNormLufs", 1)) != 0)
+                            levCorr = juce::jlimit (-24.0f, 24.0f, broadDiff);
+                    }
+                }
+            }
+
             // Tono: RMS (dB) de la diferencia A-B por banda; bandas en
             // silencio de ambos lados se ignoran y el diff se recorta a +-40 dB.
             if (useRta && ! rtaLive.getBandCentersHz().empty())
@@ -11875,7 +11945,7 @@ void SpectrumEditor::timerCallback()
                     const float b = referenceBandSmoothed[size_t (i)];
                     if (a < -100.0f && b < -100.0f)
                         continue;
-                    const double d = juce::jlimit (-40.0, 40.0, double (a) - double (b));
+                    const double d = juce::jlimit (-40.0, 40.0, double (a) - double (b) - double (levCorr)); // v0.84
                     acc += d * d;
                     ++cnt;
                 }
@@ -11907,7 +11977,7 @@ void SpectrumEditor::timerCallback()
                         const float mixDb = bandSmoothed[size_t (i)];
                         const float refDb = referenceBandSmoothed[size_t (i)];
                         if (mixDb < -100.0f && refDb < -100.0f) continue;
-                        sum += juce::jlimit (-40.0f, 40.0f, mixDb - refDb);
+                        sum += juce::jlimit (-40.0f, 40.0f, mixDb - refDb - levCorr); // v0.84
                         ++count;
                     }
                     if (count > 0)
@@ -11918,14 +11988,27 @@ void SpectrumEditor::timerCallback()
                 }
             }
 
-            // Loudness: LUFS integrado de la mezcla vs el de la referencia.
-            const float mixLufs = processor.meterLufsIntegrated.load();
-            const float refLufs = processor.referenceIntegratedLufsLive();
-            if (mixLufs > -70.0f && refLufs > -70.0f)
+            // Loudness: v0.84 fix — diferencia de banda ancha de la ventana
+            // actual (misma ventana en ambos lados); antes el LUFS
+            // integrado historico, que penalizaba la misma cancion
+            // sincronizada solo por tener historias de acumulacion distintas.
+            // Fallback al integrado cuando una ventana no tiene senal.
+            if (broadDiffValid)
             {
-                matchLoudPct = matchPctFromDiff (double (mixLufs) - double (refLufs), 6.0);
+                matchLoudPct = matchPctFromDiff (double (broadDiff), 6.0);
                 sum += matchLoudPct;
                 ++dims;
+            }
+            else
+            {
+                const float mixLufs = processor.meterLufsIntegrated.load();
+                const float refLufs = processor.referenceIntegratedLufsLive();
+                if (mixLufs > -70.0f && refLufs > -70.0f)
+                {
+                    matchLoudPct = matchPctFromDiff (double (mixLufs) - double (refLufs), 6.0);
+                    sum += matchLoudPct;
+                    ++dims;
+                }
             }
 
             // Ancho: ratio mid/side con ventana larga (~1 s) en ambos lados,
