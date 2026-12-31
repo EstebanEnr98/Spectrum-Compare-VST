@@ -2441,6 +2441,7 @@ void ReferencePanel::showReferenceMenu()
     menu.addSectionHeader (u8 ("Referencias"));
     menu.addItem (950, u8 ("Vista por bandas (mezcla / ref / delta)"), true, bandView);
     menu.addItem (970, u8 ("Ver fingerprint de la referencia"), hasReference);
+    menu.addItem (971, u8 ("Biblioteca de referencias...")); // v0.84
     menu.addSubMenu (u8 ("Sets de referencias"), setsMenu);
     menu.addSeparator();
     menu.addSubMenu (u8 ("Cues: marcar, ir, borrar"), cueMenu);
@@ -2474,6 +2475,12 @@ void ReferencePanel::showReferenceMenu()
                                     juce::AlertWindow::InfoIcon,
                                     u8 ("Fingerprint de referencia"),
                                     proc.referenceFingerprintText());
+                                return;
+                            }
+                            if (result == 971) // v0.84: biblioteca (ventana del editor)
+                            {
+                                if (safe->onLibraryRequested != nullptr)
+                                    safe->onLibraryRequested();
                                 return;
                             }
                             if (result == 961)

@@ -1411,6 +1411,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     };
 
     referencePanel.onCloseRequested = [this] { showReferencePane (false); };
+    referencePanel.onLibraryRequested = [this] { showReferenceLibrary(); }; // v0.84
 
     ab.onClick = [this]
     {
@@ -2731,6 +2732,7 @@ void SpectrumEditor::showSettingsMenu()
     menu.addItem (15023, scUtf8 ("EQ sug.: comparar por zona ancha (±1 oct)"), true, eqWideZone); // v0.81
     { // v0.82: banco de referencias
         juce::PopupMenu bankMenu;
+        bankMenu.addItem (15208, scUtf8 ("Biblioteca de referencias...")); // v0.84
         bankMenu.addItem (15201, scUtf8 ("Agregar archivos al banco..."));
         bankMenu.addItem (15202, scUtf8 ("Agregar carpeta al banco..."));
         bankMenu.addItem (15203, scUtf8 ("Recomendar para mi mezcla..."));
@@ -2902,6 +2904,11 @@ void SpectrumEditor::showSettingsMenu()
         if (choice == 15023) // v0.81
         {
             safe->setEqWideZone (! safe->eqWideZone);
+            return;
+        }
+        if (choice == 15208) // v0.84
+        {
+            safe->showReferenceLibrary();
             return;
         }
         if (choice == 15201) // v0.82
@@ -6287,6 +6294,54 @@ bool SpectrumEditor::analyseBankFile (const juce::File& file, BankEntry& out)
         }
     }
 
+    // v0.84: loudness de la cancion COMPLETA (LUFS integrado BS.1770 y RMS)
+    // para la biblioteca: se streamea el archivo entero por el lector (sin
+    // cargarlo en memoria) antes de extraer el fragmento de analisis.
+    {
+        const int lch = juce::jlimit (1, 2, int (reader->numChannels));
+        double sumSq = 0.0;
+        juce::int64 sampleCount = 0;
+        float lufs = -120.0f;
+        ebur128_state* state = ebur128_init (unsigned (lch),
+                                             (unsigned long) std::llround (sr),
+                                             int (EBUR128_MODE_I | EBUR128_MODE_HISTOGRAM));
+        if (state != nullptr)
+        {
+            constexpr int chunk = 65536;
+            juce::AudioBuffer<float> tmp (lch, chunk);
+            std::vector<float> inter (size_t (chunk * lch), 0.0f);
+            bool ok = true;
+            for (juce::int64 pos = 0; pos < reader->lengthInSamples && ok; pos += chunk)
+            {
+                const int num = int (juce::jmin (juce::int64 (chunk), reader->lengthInSamples - pos));
+                if (! reader->read (&tmp, 0, num, pos, true, true))
+                {
+                    ok = false;
+                    break;
+                }
+                for (int c = 0; c < lch; ++c)
+                    for (int i = 0; i < num; ++i)
+                    {
+                        const double x = double (tmp.getSample (c, i));
+                        sumSq += x * x;
+                        inter[size_t (i * lch + c)] = float (x);
+                    }
+                sampleCount += juce::int64 (num) * lch;
+                if (ebur128_add_frames_float (state, inter.data(), size_t (num)) != EBUR128_SUCCESS)
+                    ok = false;
+            }
+            double measured = -120.0;
+            if (ok && ebur128_loudness_global (state, &measured) == EBUR128_SUCCESS
+                && std::isfinite (measured) && measured > -119.0)
+                lufs = float (measured);
+            ebur128_destroy (&state);
+        }
+        if (lufs > -119.0f)
+            out.lufsDb = lufs;
+        if (sampleCount > 0)
+            out.rmsDb = juce::Decibels::gainToDecibels (float (std::sqrt (sumSq / double (sampleCount))), -120.0f);
+    }
+
     // Extracto de hasta 75 s corrido un 30 % (el centro del tema, sin intro
     // ni outro): alcanza para espectro/key/BPM sin leer temas enteros.
     const juce::int64 maxSamples = juce::int64 (sr * 75.0);
@@ -6660,6 +6715,10 @@ void SpectrumEditor::loadRefBank() // v0.82
                 e.year = int (obj->getProperty ("year"));
                 e.bpmSrc = int (obj->getProperty ("bpmSrc"));
                 e.keySrc = int (obj->getProperty ("keySrc"));
+                e.lufsDb = obj->getProperty ("lufsDb").isVoid() ? -120.0f : float (double (obj->getProperty ("lufsDb"))); // v0.84
+                e.rmsDb = obj->getProperty ("rmsDb").isVoid() ? -120.0f : float (double (obj->getProperty ("rmsDb"))); // v0.84
+                e.rating = juce::jlimit (0, 5, int (obj->getProperty ("rating"))); // v0.84
+                e.tags = obj->getProperty ("tags").toString(); // v0.84
                 if (e.bpmSrc == 0 && e.bpm > 0.0f)
                     e.bpmSrc = BankEntry::srcEstimate;
                 if (e.keySrc == 0 && e.keyTonic >= 0)
@@ -6702,6 +6761,10 @@ void SpectrumEditor::saveRefBank() // v0.82
         obj->setProperty ("year", e.year);
         obj->setProperty ("bpmSrc", e.bpmSrc);
         obj->setProperty ("keySrc", e.keySrc);
+        obj->setProperty ("lufsDb", double (e.lufsDb)); // v0.84
+        obj->setProperty ("rmsDb", double (e.rmsDb)); // v0.84
+        obj->setProperty ("rating", e.rating); // v0.84
+        obj->setProperty ("tags", e.tags); // v0.84
         arr.add (juce::var (obj));
     }
 
@@ -6711,7 +6774,32 @@ void SpectrumEditor::saveRefBank() // v0.82
         .replaceWithText (juce::JSON::toString (juce::var (arr)));
 }
 
-void SpectrumEditor::startBankImport (std::vector<juce::File> files) // v0.82
+void SpectrumEditor::refreshBankLoudness() // v0.84: completa LUFS/RMS faltantes
+{
+    if (bankImportActive)
+    {
+        status.setText (scUtf8 ("Banco: ya hay una importacion en curso..."),
+                        juce::dontSendNotification);
+        return;
+    }
+    std::vector<juce::File> files;
+    for (const auto& e : refBank)
+        if (e.lufsDb <= -119.0f)
+        {
+            const juce::File f (e.path);
+            if (f.existsAsFile())
+                files.push_back (f);
+        }
+    if (files.empty())
+    {
+        status.setText (scUtf8 ("Biblioteca: todos los temas ya tienen LUFS/RMS cargados"),
+                        juce::dontSendNotification);
+        return;
+    }
+    startBankImport (files, true);
+}
+
+void SpectrumEditor::startBankImport (std::vector<juce::File> files, bool updateExisting) // v0.82
 {
     if (bankImportActive)
     {
@@ -6732,7 +6820,7 @@ void SpectrumEditor::startBankImport (std::vector<juce::File> files) // v0.82
         for (const auto& t : todo)
             if (t.getFullPathName().equalsIgnoreCase (f.getFullPathName()))
                 dup = true;
-        if (! dup)
+        if (! dup || updateExisting) // v0.84: el refresco re-analiza entradas presentes
             todo.push_back (f);
     }
 
@@ -6785,13 +6873,47 @@ void SpectrumEditor::finishBankImport() // v0.82 (hilo de mensajes)
     bankImportAbort.store (false);
 
     int added = 0;
+    int updated = 0; // v0.84: refresco de entradas existentes
     for (const auto& r : results)
     {
-        bool dup = false;
-        for (const auto& e : refBank)
+        BankEntry* existing = nullptr;
+        for (auto& e : refBank)
             if (e.path.equalsIgnoreCase (r.path))
-                dup = true;
-        if (! dup)
+                existing = &e;
+        if (existing != nullptr)
+        {
+            // Conserva lo del usuario: puntaje, tags y correcciones manuales
+            // de Key/BPM; completa genero/artista/album que vengan vacios.
+            const int rating = existing->rating;
+            const juce::String tags = existing->tags;
+            const bool manualKey = existing->keySrc == BankEntry::srcManual;
+            const bool manualBpm = existing->bpmSrc == BankEntry::srcManual;
+            const int oldTonic = existing->keyTonic, oldMode = existing->keyMode;
+            const float oldKeyConf = existing->keyConfidence;
+            const float oldBpm = existing->bpm, oldBpmConf = existing->bpmConfidence;
+            const juce::String oldGenre = existing->genre, oldArtist = existing->artist, oldAlbum = existing->album;
+            *existing = r;
+            existing->rating = rating;
+            existing->tags = tags;
+            if (manualKey)
+            {
+                existing->keyTonic = oldTonic;
+                existing->keyMode = oldMode;
+                existing->keyConfidence = oldKeyConf;
+                existing->keySrc = BankEntry::srcManual;
+            }
+            if (manualBpm)
+            {
+                existing->bpm = oldBpm;
+                existing->bpmConfidence = oldBpmConf;
+                existing->bpmSrc = BankEntry::srcManual;
+            }
+            if (existing->genre.isEmpty()) existing->genre = oldGenre;
+            if (existing->artist.isEmpty()) existing->artist = oldArtist;
+            if (existing->album.isEmpty()) existing->album = oldAlbum;
+            ++updated;
+        }
+        else
         {
             refBank.push_back (r);
             ++added;
@@ -6802,6 +6924,8 @@ void SpectrumEditor::finishBankImport() // v0.82 (hilo de mensajes)
     const int failed = bankImportTotal - int (results.size());
     juce::String msg = scUtf8 ("Banco: +") + juce::String (added) + scUtf8 (" temas (total ")
                        + juce::String (int (refBank.size())) + ")";
+    if (updated > 0)
+        msg += scUtf8 (" · actualizados: ") + juce::String (updated);
     if (failed > 0)
         msg += scUtf8 (" · omitidos: ") + juce::String (failed)
                + scUtf8 (" (formato no soportado o ilegible)");
@@ -7066,6 +7190,838 @@ void SpectrumEditor::showBankRankingMenu() // v0.82
             safe->loadBankEntry (safe->bankRanking[size_t (rank)]);
     });
 }
+
+//==============================================================================
+// v0.84: Biblioteca de referencias (ventana grande estilo preset-browser).
+// Filtros por genero/carpeta/key/valoracion a la izquierda; a la derecha la
+// lista de temas del banco con genero, BPM, Key, LUFS, RMS y estrellas
+// clicables (1-5; clic en la misma estrella la quita). Doble clic (o el
+// boton Cargar) carga el tema en la ranura activa via loadBankEntry().
+namespace
+{
+    constexpr const char* refLibNoneToken = "\x01none";
+
+    // Columnas de la lista principal: referencia, genero, BPM, key,
+    // LUFS, RMS, valoracion. Devuelve rects con x/ancho (y=0, alto=1).
+    std::array<juce::Rectangle<int>, 7> refLibColumns (int width)
+    {
+        static const float fr[8] = { 0.0f, 0.30f, 0.43f, 0.50f, 0.60f, 0.69f, 0.78f, 1.0f };
+        std::array<juce::Rectangle<int>, 7> cols;
+        for (int i = 0; i < 7; ++i)
+        {
+            const int x0 = int (float (width) * fr[i]);
+            const int x1 = i == 6 ? width : int (float (width) * fr[i + 1]);
+            cols[size_t (i)] = { x0, 0, juce::jmax (0, x1 - x0), 1 };
+        }
+        return cols;
+    }
+
+    juce::Path refLibStarPath (juce::Point<float> centre, float radius)
+    {
+        juce::Path p;
+        for (int i = 0; i < 10; ++i)
+        {
+            const double ang = -juce::MathConstants<double>::pi * 0.5
+                             + double (i) * juce::MathConstants<double>::pi / 5.0;
+            const double r = (i % 2 == 0) ? double (radius) : double (radius) * 0.48;
+            const juce::Point<float> pt (centre.x + float (std::cos (ang) * r),
+                                         centre.y + float (std::sin (ang) * r));
+            if (i == 0) p.startNewSubPath (pt); else p.lineTo (pt);
+        }
+        p.closeSubPath();
+        return p;
+    }
+
+    juce::String refLibRatingText (int row)
+    {
+        static const char* texts[] = { "Todas", "5 estrellas", "4+ estrellas", "3+ estrellas", "Sin puntuar" };
+        return (row >= 0 && row < 5) ? juce::String (texts[row]) : juce::String();
+    }
+
+    juce::String refLibFolderName (const juce::String& path)
+    {
+        const juce::File parent = juce::File (path).getParentDirectory();
+        const juce::String n = parent.getFileName();
+        return n.isNotEmpty() ? n : parent.getFullPathName();
+    }
+
+    juce::String refLibDb (float v)
+    {
+        return v > -119.0f ? juce::String (v, 1) : juce::String ("-");
+    }
+}
+
+//------------------------------------------------------------------------------
+// Panel
+
+SpectrumEditor::ReferenceLibraryPanel::ReferenceLibraryPanel (SpectrumEditor& ownerRef)
+    : owner (ownerRef)
+{
+    countLabel.setFont (juce::Font (juce::FontOptions (14.0f)).boldened());
+    countLabel.setColour (juce::Label::textColourId, juce::Colour (0xffd7d7d7));
+    countLabel.setJustificationType (juce::Justification::centredLeft);
+    addAndMakeVisible (countLabel);
+
+    detailLabel.setFont (juce::Font (juce::FontOptions (12.0f)));
+    detailLabel.setColour (juce::Label::textColourId, juce::Colour (0xffb5b5b5));
+    detailLabel.setJustificationType (juce::Justification::topLeft);
+    addAndMakeVisible (detailLabel);
+
+    tagsCaption.setText ("Tags:", juce::dontSendNotification);
+    tagsCaption.setFont (juce::Font (juce::FontOptions (12.0f)));
+    tagsCaption.setColour (juce::Label::textColourId, juce::Colour (0xff969696));
+    tagsCaption.setJustificationType (juce::Justification::centredLeft);
+    addAndMakeVisible (tagsCaption);
+
+    tagsEditor.setMultiLine (false);
+    tagsEditor.setReturnKeyStartsNewLine (false);
+    tagsEditor.setTextToShowWhenEmpty (scUtf8 ("ej.: pegadizo, para drive, con sub"), juce::Colour (0xff6d6d6d));
+    tagsEditor.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff232323));
+    tagsEditor.setColour (juce::TextEditor::textColourId, juce::Colour (0xffd7d7d7));
+    tagsEditor.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xff383838));
+    tagsEditor.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (0xff00e8ff));
+    tagsEditor.setTooltip (scUtf8 ("Tags libres del tema (separados por comas). Se guardan en el banco y entran en la busqueda."));
+    addAndMakeVisible (tagsEditor);
+    tagsEditor.onTextChange = [this]
+    {
+        if (updatingDetail)
+            return;
+        const int idx = selectedBankIndex();
+        if (idx < 0)
+            return;
+        owner.refBank[size_t (idx)].tags = tagsEditor.getText().trim();
+        mainList.repaint(); // el guardado a disco va en onFocusLost (no en cada tecla)
+    };
+    tagsEditor.onFocusLost = [this] { owner.saveRefBank(); };
+
+    searchEditor.setMultiLine (false);
+    searchEditor.setReturnKeyStartsNewLine (false);
+    searchEditor.setTextToShowWhenEmpty (scUtf8 ("Buscar nombre, artista, tag, genero..."), juce::Colour (0xff6d6d6d));
+    searchEditor.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff232323));
+    searchEditor.setColour (juce::TextEditor::textColourId, juce::Colour (0xffd7d7d7));
+    searchEditor.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xff383838));
+    searchEditor.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (0xff00e8ff));
+    searchEditor.setTooltip (scUtf8 ("Busca en nombre, artista, album, genero, tags y ruta."));
+    addAndMakeVisible (searchEditor);
+    searchEditor.onTextChange = [this] { rebuildList (true); };
+
+    loadButton.setButtonText (scUtf8 ("Cargar referencia"));
+    removeButton.setButtonText (scUtf8 ("Quitar del banco"));
+    keyBpmButton.setButtonText (scUtf8 ("Corregir Key/BPM..."));
+    refreshButton.setButtonText (scUtf8 ("Actualizar LUFS/RMS faltantes"));
+    addFilesButton.setButtonText (scUtf8 ("Agregar archivos..."));
+    addFolderButton.setButtonText (scUtf8 ("Agregar carpeta..."));
+    loadButton.setTooltip (scUtf8 ("Carga el tema seleccionado en la ranura activa (o doble clic en la lista)."));
+    keyBpmButton.setTooltip (scUtf8 ("Corrige a mano la Key y/o el BPM del tema seleccionado."));
+    refreshButton.setTooltip (scUtf8 ("Mide LUFS y RMS de la cancion completa en los temas que todavia no los tienen, sin perder puntajes, tags ni correcciones manuales."));
+    for (auto* b : { &loadButton, &removeButton, &keyBpmButton, &refreshButton, &addFilesButton, &addFolderButton })
+    {
+        b->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
+        b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff383838));
+        b->setColour (juce::TextButton::textColourOffId, juce::Colour (0xffd7d7d7));
+        b->setColour (juce::TextButton::textColourOnId, juce::Colour (0xffffffff));
+        addAndMakeVisible (*b);
+    }
+    loadButton.onClick = [this]
+    {
+        const int idx = selectedBankIndex();
+        if (idx >= 0)
+            owner.loadBankEntry (idx);
+    };
+    removeButton.onClick = [this]
+    {
+        const int idx = selectedBankIndex();
+        if (idx < 0)
+            return;
+        const juce::String removedName = owner.refBank[size_t (idx)].name;
+        owner.refBank.erase (owner.refBank.begin() + idx);
+        owner.saveRefBank();
+        owner.status.setText (scUtf8 ("Biblioteca: quitada: ") + removedName,
+                              juce::dontSendNotification);
+        rebuildFilters();
+        rebuildList (false);
+    };
+    keyBpmButton.onClick = [this]
+    {
+        const int idx = selectedBankIndex();
+        if (idx >= 0)
+            owner.editBankEntry (idx);
+    };
+    refreshButton.onClick = [this] { owner.refreshBankLoudness(); };
+    addFilesButton.onClick = [this] { owner.chooseBankFiles(); };
+    addFolderButton.onClick = [this] { owner.chooseBankFolder(); };
+
+    genreList.setModel (&genreModel);
+    folderList.setModel (&folderModel);
+    keyList.setModel (&keyModel);
+    ratingList.setModel (&ratingModel);
+    mainList.setModel (this);
+    for (auto* l : { &genreList, &folderList, &keyList, &ratingList })
+    {
+        l->setMultipleSelectionEnabled (false);
+        l->setRowHeight (24);
+        l->setColour (juce::ListBox::backgroundColourId, juce::Colour (0xff242424));
+        l->setColour (juce::ListBox::outlineColourId, juce::Colour (0xff383838));
+        l->setColour (juce::ListBox::textColourId, juce::Colour (0xffc9c9c9));
+        addAndMakeVisible (*l);
+    }
+    mainList.setMultipleSelectionEnabled (false);
+    mainList.setRowHeight (38);
+    mainList.setColour (juce::ListBox::backgroundColourId, juce::Colour (0xff242424));
+    mainList.setColour (juce::ListBox::outlineColourId, juce::Colour (0xff383838));
+    mainList.setColour (juce::ListBox::textColourId, juce::Colour (0xffc9c9c9));
+    addAndMakeVisible (mainList);
+
+    tipWindow.toFront (false);
+    startTimer (700);
+    refreshLibrary();
+}
+
+void SpectrumEditor::ReferenceLibraryPanel::refreshLibrary()
+{
+    lastSignature = bankSignature();
+    rebuildFilters();
+    rebuildList (false);
+}
+
+void SpectrumEditor::ReferenceLibraryPanel::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colour (0xff1c1c1c));
+
+    const juce::Colour headerCol (0xff8a8a8a);
+    g.setFont (juce::Font (juce::FontOptions (11.0f)).boldened());
+    g.setColour (headerCol);
+    const char* filterHeaders[] = { "GENERO", "CARPETA", "KEY", "VALORACION" };
+    for (int i = 0; i < 4; ++i)
+        g.drawText (scUtf8 (filterHeaders[i]), headerRects[i],
+                    juce::Justification::centredLeft, false);
+
+    const auto cols = refLibColumns (mainRect.getWidth());
+    const char* mainHeaders[] = { "REFERENCIA", "GENERO", "BPM", "KEY", "LUFS", "RMS", "VALORACION" };
+    for (int i = 0; i < 7; ++i)
+    {
+        juce::Rectangle<int> r (mainRect.getX() + cols[size_t (i)].getX() + 6,
+                                mainHeaderRect.getY(), cols[size_t (i)].getWidth() - 8,
+                                mainHeaderRect.getHeight());
+        g.drawText (scUtf8 (mainHeaders[i]), r, juce::Justification::centredLeft, false);
+    }
+
+    if (! detailRect.isEmpty())
+    {
+        g.setColour (juce::Colour (0xff383838));
+        g.drawHorizontalLine (detailRect.getY() - 5, detailRect.getX(), detailRect.getRight());
+    }
+}
+
+void SpectrumEditor::ReferenceLibraryPanel::resized()
+{
+    auto r = getLocalBounds().reduced (10, 8);
+    auto toolbar = r.removeFromTop (28);
+    r.removeFromTop (6);
+    auto headers = r.removeFromTop (18);
+    r.removeFromTop (4);
+    auto bottom = r.removeFromBottom (30);
+    r.removeFromBottom (6);
+    detailRect = r.removeFromBottom (76);
+    r.removeFromBottom (8);
+
+    const int filtersW = juce::jlimit (290, 410, getWidth() * 32 / 100);
+    const int gap = 6;
+    const int colW = (filtersW - 3 * gap) / 4;
+    for (int i = 0; i < 4; ++i)
+    {
+        filterRects[i] = { r.getX() + i * (colW + gap), r.getY(), colW, r.getHeight() };
+        headerRects[i] = { filterRects[i].getX(), headers.getY(), colW, headers.getHeight() };
+    }
+    mainRect = { r.getX() + filtersW + 12, r.getY(), r.getWidth() - filtersW - 12, r.getHeight() };
+    mainHeaderRect = { mainRect.getX(), headers.getY(), mainRect.getWidth(), headers.getHeight() };
+
+    genreList.setBounds (filterRects[0]);
+    folderList.setBounds (filterRects[1]);
+    keyList.setBounds (filterRects[2]);
+    ratingList.setBounds (filterRects[3]);
+    mainList.setBounds (mainRect);
+
+    int bx = toolbar.getRight();
+    auto placeBtn = [&bx, &toolbar] (juce::TextButton& b, int w)
+    {
+        bx -= w;
+        b.setBounds (bx, toolbar.getY() + 1, w, 26);
+        bx -= 6;
+    };
+    placeBtn (refreshButton, 196);
+    placeBtn (addFolderButton, 142);
+    placeBtn (addFilesButton, 152);
+    countLabel.setBounds (toolbar.getX(), toolbar.getY(), juce::jmax (120, bx - toolbar.getX() - 6), 28);
+
+    detailLabel.setBounds (detailRect.getX(), detailRect.getY(), detailRect.getWidth(), 46);
+    const int tagsY = detailRect.getY() + 50;
+    tagsCaption.setBounds (detailRect.getX(), tagsY, 52, 24);
+    tagsEditor.setBounds (detailRect.getX() + 58, tagsY, detailRect.getWidth() - 58, 24);
+
+    loadButton.setBounds (bottom.getX(), bottom.getY(), 152, 28);
+    removeButton.setBounds (bottom.getX() + 158, bottom.getY(), 152, 28);
+    keyBpmButton.setBounds (bottom.getX() + 316, bottom.getY(), 176, 28);
+    searchEditor.setBounds (bottom.removeFromRight (250));
+}
+
+void SpectrumEditor::ReferenceLibraryPanel::timerCallback()
+{
+    const juce::int64 sig = bankSignature();
+    if (sig == lastSignature)
+        return;
+    lastSignature = sig;
+    if (tagsEditor.hasKeyboardFocus (false))
+        return; // escribiendo tags: no reconstruir (moveria el cursor)
+    if (owner.bankImportActive)
+    {
+        updateCountLabel();
+        return;
+    }
+    rebuildFilters();
+    rebuildList (true);
+}
+
+int SpectrumEditor::ReferenceLibraryPanel::selectedBankIndex() const
+{
+    const int row = mainList.getSelectedRow();
+    return (row >= 0 && row < int (filtered.size())) ? filtered[size_t (row)] : -1;
+}
+
+juce::int64 SpectrumEditor::ReferenceLibraryPanel::bankSignature() const
+{
+    juce::uint64 h = 1469598103934665603ULL;
+    auto mix = [&h] (juce::uint64 v) { h = (h ^ v) * 1099511628211ULL; };
+    for (const auto& e : owner.refBank)
+    {
+        mix (juce::uint64 (e.path.hashCode ()));
+        mix (juce::uint64 (e.rating + 11));
+        mix (juce::uint64 (int (e.lufsDb * 10.0f) + 2000));
+        mix (juce::uint64 (int (e.bpm * 10.0f)));
+        mix (juce::uint64 (e.keyTonic * 31 + e.keyMode + 100));
+        mix (juce::uint64 (e.tags.hashCode ()));
+        mix (juce::uint64 (e.genre.hashCode ()));
+    }
+    mix (juce::uint64 (owner.bankImportActive ? 1 : 0));
+    if (owner.bankImportActive)
+        mix (juce::uint64 (owner.bankImportDone.load () + 7));
+    return juce::int64 (h);
+}
+
+void SpectrumEditor::ReferenceLibraryPanel::updateCountLabel()
+{
+    juce::String t;
+    t << scUtf8 ("Biblioteca de referencias — ") << owner.refBank.size() << scUtf8 (" temas");
+    if (! filtered.empty() && int (filtered.size()) != int (owner.refBank.size()))
+        t << " (" << filtered.size() << scUtf8 (" visibles)");
+    if (owner.bankImportActive)
+        t << " · " << scUtf8 ("analizando ") << owner.bankImportDone.load ()
+          << "/" << owner.bankImportTotal << "...";
+    countLabel.setText (t, juce::dontSendNotification);
+}
+
+void SpectrumEditor::ReferenceLibraryPanel::rebuildFilters()
+{
+    rebuilding = true;
+
+    auto curValue = [] (juce::ListBox& l, const juce::StringArray& vals)
+    {
+        const int r = l.getSelectedRow();
+        return (r >= 0 && r < vals.size()) ? vals[r] : juce::String();
+    };
+    const juce::String oldG = curValue (genreList, genreValues);
+    const juce::String oldF = curValue (folderList, folderValues);
+    const juce::String oldK = curValue (keyList, keyValues);
+    const int oldR = ratingList.getSelectedRow();
+
+    genreItems = { "Todos" };
+    genreValues = { "" };
+    folderItems = { "Todas" };
+    folderValues = { "" };
+    keyItems = { "Todas" };
+    keyValues = { "" };
+
+    juce::StringArray genres, folderPaths, keys;
+    for (const auto& e : owner.refBank)
+    {
+        if (! genres.contains (e.genre))
+            genres.add (e.genre);
+        juce::String fp = juce::File (e.path).getParentDirectory().getFullPathName();
+        if (fp.isEmpty())
+            fp = juce::String (refLibNoneToken);
+        if (! folderPaths.contains (fp))
+            folderPaths.add (fp);
+        if (e.keyTonic >= 0)
+        {
+            const juce::String kn = bankKeyName (e.keyTonic, e.keyMode);
+            if (! keys.contains (kn))
+                keys.add (kn);
+        }
+    }
+    genres.sort (true);
+    folderPaths.sort (true);
+    keys.sort (true);
+
+    for (const auto& g : genres)
+    {
+        genreItems.add (g.isEmpty() ? scUtf8 ("(sin genero)") : g);
+        genreValues.add (g.isEmpty() ? juce::String (refLibNoneToken) : g);
+    }
+    for (const auto& fp : folderPaths)
+    {
+        folderItems.add (fp == refLibNoneToken ? scUtf8 ("(sin carpeta)")
+                                               : refLibFolderName (fp + "/dummy"));
+        folderValues.add (fp);
+    }
+    {
+        // "(sin key)" va al final si hay temas sin key detectada.
+        bool anyNoKey = false;
+        for (const auto& e : owner.refBank)
+            anyNoKey = anyNoKey || e.keyTonic < 0;
+        for (const auto& k : keys)
+        {
+            keyItems.add (k);
+            keyValues.add (k);
+        }
+        if (anyNoKey)
+        {
+            keyItems.add (scUtf8 ("(sin key)"));
+            keyValues.add (juce::String (refLibNoneToken));
+        }
+    }
+
+    auto restore = [] (juce::ListBox& l, const juce::StringArray& vals, const juce::String& old)
+    {
+        int idx = vals.indexOf (old);
+        if (idx < 0 || idx >= vals.size())
+            idx = 0;
+        l.selectRow (idx, false, false);
+        l.updateContent();
+    };
+    restore (genreList, genreValues, oldG);
+    restore (folderList, folderValues, oldF);
+    restore (keyList, keyValues, oldK);
+    ratingList.selectRow (juce::jlimit (0, 4, oldR), false, false);
+    ratingList.updateContent();
+
+    rebuilding = false;
+}
+
+void SpectrumEditor::ReferenceLibraryPanel::rebuildList (bool keepSelection)
+{
+    const int prev = keepSelection ? selectedBankIndex() : -1;
+
+    auto valueAt = [] (juce::ListBox& l, const juce::StringArray& vals)
+    {
+        const int r = l.getSelectedRow();
+        return (r >= 0 && r < vals.size()) ? vals[r] : juce::String();
+    };
+    const juce::String g = valueAt (genreList, genreValues);
+    const juce::String f = valueAt (folderList, folderValues);
+    const juce::String k = valueAt (keyList, keyValues);
+    const int ratingKind = juce::jlimit (0, 4, ratingList.getSelectedRow());
+    const juce::String search = searchEditor.getText().trim().toLowerCase();
+
+    filtered.clear();
+    for (int i = 0; i < int (owner.refBank.size()); ++i)
+    {
+        const auto& e = owner.refBank[size_t (i)];
+
+        if (! g.isEmpty())
+        {
+            if (g == refLibNoneToken)
+            {
+                if (! e.genre.isEmpty())
+                    continue;
+            }
+            else if (e.genre != g)
+                continue;
+        }
+        if (! f.isEmpty())
+        {
+            juce::String fp = juce::File (e.path).getParentDirectory().getFullPathName();
+            if (fp.isEmpty())
+                fp = juce::String (refLibNoneToken);
+            if (fp != f)
+                continue;
+        }
+        if (! k.isEmpty())
+        {
+            if (k == refLibNoneToken)
+            {
+                if (e.keyTonic >= 0)
+                    continue;
+            }
+            else if (e.keyTonic < 0 || bankKeyName (e.keyTonic, e.keyMode) != k)
+                continue;
+        }
+        switch (ratingKind)
+        {
+            case 1: if (e.rating != 5) continue; break;
+            case 2: if (e.rating < 4) continue; break;
+            case 3: if (e.rating < 3) continue; break;
+            case 4: if (e.rating != 0) continue; break;
+            default: break;
+        }
+        if (search.isNotEmpty())
+        {
+            juce::String hay;
+            hay << e.name << " " << e.artist << " " << e.album << " " << e.genre
+                << " " << e.tags << " " << e.path;
+            if (! hay.toLowerCase().contains (search))
+                continue;
+        }
+        filtered.push_back (i);
+    }
+
+    mainList.updateContent();
+
+    int selRow = -1;
+    if (prev >= 0)
+        for (int r = 0; r < int (filtered.size()); ++r)
+            if (filtered[size_t (r)] == prev)
+                selRow = r;
+    if (selRow < 0 && ! filtered.empty())
+        selRow = 0;
+    mainList.selectRow (selRow, false, false);
+
+    updateCountLabel();
+    updateDetail();
+}
+
+void SpectrumEditor::ReferenceLibraryPanel::updateDetail()
+{
+    updatingDetail = true;
+    const int idx = selectedBankIndex();
+    loadButton.setEnabled (idx >= 0);
+    removeButton.setEnabled (idx >= 0);
+    keyBpmButton.setEnabled (idx >= 0);
+    tagsEditor.setEnabled (idx >= 0);
+
+    if (idx < 0)
+    {
+        detailLabel.setText (owner.refBank.empty()
+                                 ? scUtf8 ("El banco esta vacio: usa \"Agregar archivos...\" o \"Agregar carpeta...\" para sumar temas (se analizan solos: genero, BPM, Key, LUFS y RMS).")
+                                 : scUtf8 ("Sin resultados con estos filtros."),
+                             juce::dontSendNotification);
+        tagsEditor.setText ({}, juce::dontSendNotification);
+        updatingDetail = false;
+        return;
+    }
+
+    const auto& e = owner.refBank[size_t (idx)];
+    juce::String t;
+    t << e.name << "\n";
+    juce::String sub;
+    if (e.artist.isNotEmpty()) sub << e.artist;
+    if (e.album.isNotEmpty()) sub << (sub.isNotEmpty() ? " · " : "") << e.album;
+    if (e.year > 0) sub << (sub.isNotEmpty() ? " · " : "") << e.year;
+    if (e.durationSec > 0.0)
+    {
+        const int mins = int (e.durationSec) / 60;
+        const int secs = int (e.durationSec) % 60;
+        sub << (sub.isNotEmpty() ? " · " : "") << mins << ":" << (secs < 10 ? "0" : "") << secs;
+    }
+    if (sub.isNotEmpty())
+        t << sub << "\n";
+    t << juce::File (e.path).getFileName ();
+    if (e.keySrc == BankEntry::srcManual)
+        t << " · Key/BPM manual";
+    detailLabel.setText (t, juce::dontSendNotification);
+    detailLabel.setTooltip (e.path);
+    tagsEditor.setText (e.tags, juce::dontSendNotification);
+    updatingDetail = false;
+}
+
+//------------------------------------------------------------------------------
+// Modelo de la lista principal
+
+int SpectrumEditor::ReferenceLibraryPanel::getNumRows()
+{
+    return int (filtered.size());
+}
+
+void SpectrumEditor::ReferenceLibraryPanel::paintListBoxItem (int row, juce::Graphics& g,
+                                                              int width, int height,
+                                                              bool rowIsSelected)
+{
+    // Fallback si una fila no tuviera componente (normalmente dibuja la fila).
+    if (rowIsSelected)
+        g.fillAll (juce::Colour (0xff454545));
+    if (row >= 0 && row < int (filtered.size()))
+    {
+        g.setColour (rowIsSelected ? juce::Colours::white : juce::Colour (0xffd7d7d7));
+        g.setFont (juce::Font (juce::FontOptions (13.0f)));
+        g.drawText (owner.refBank[size_t (filtered[size_t (row)])].name,
+                    juce::Rectangle<int> (8, 0, width - 16, height),
+                    juce::Justification::centredLeft, false);
+    }
+}
+
+juce::Component* SpectrumEditor::ReferenceLibraryPanel::refreshComponentForRow (int row, bool, juce::Component* existing)
+{
+    if (row < 0 || row >= int (filtered.size()))
+    {
+        delete existing;
+        return nullptr;
+    }
+    auto* rc = dynamic_cast<RowComponent*> (existing);
+    if (rc == nullptr)
+    {
+        delete existing;
+        rc = new RowComponent (*this);
+    }
+    rc->bankIndex = filtered[size_t (row)];
+    rc->row = row;
+    rc->repaint();
+    return rc;
+}
+
+void SpectrumEditor::ReferenceLibraryPanel::selectedRowsChanged (int)
+{
+    updateDetail();
+}
+
+//------------------------------------------------------------------------------
+// Fila: columnas + estrellas
+
+void SpectrumEditor::ReferenceLibraryPanel::drawRow (RowComponent& rc, juce::Graphics& g)
+{
+    const int idx = rc.bankIndex;
+    if (idx < 0 || idx >= int (owner.refBank.size()))
+        return;
+    const auto& e = owner.refBank[size_t (idx)];
+    const bool selected = mainList.getSelectedRow() == rc.row;
+    const int w = rc.getWidth();
+    const int h = rc.getHeight();
+
+    g.fillAll (selected ? juce::Colour (0xff454545)
+                        : (rc.row % 2 == 0 ? juce::Colour (0xff262626)
+                                           : juce::Colour (0xff222222)));
+    g.setColour (juce::Colour (0xff383838));
+    g.drawHorizontalLine (h - 1, 0.0f, float (w));
+
+    const juce::Colour mainText = selected ? juce::Colours::white : juce::Colour (0xffd7d7d7);
+    const juce::Colour dimText = selected ? juce::Colour (0xffc9c9c9) : juce::Colour (0xff969696);
+    const auto cols = refLibColumns (w);
+
+    // Nombre (+ subtitulo: tags, o artista si no hay tags).
+    const juce::String subtitle = e.tags.isNotEmpty() ? e.tags : e.artist;
+    g.setColour (mainText);
+    g.setFont (juce::Font (juce::FontOptions (13.0f)));
+    if (subtitle.isNotEmpty())
+    {
+        g.drawText (e.name, juce::Rectangle<int> (cols[0].getX() + 8, 3, cols[0].getWidth() - 14, 16),
+                    juce::Justification::centredLeft, false);
+        g.setColour (dimText);
+        g.setFont (juce::Font (juce::FontOptions (10.5f)));
+        g.drawText (subtitle, juce::Rectangle<int> (cols[0].getX() + 8, 20, cols[0].getWidth() - 14, 14),
+                    juce::Justification::centredLeft, false);
+    }
+    else
+    {
+        g.drawText (e.name, juce::Rectangle<int> (cols[0].getX() + 8, 0, cols[0].getWidth() - 14, h),
+                    juce::Justification::centredLeft, false);
+    }
+
+    g.setFont (juce::Font (juce::FontOptions (12.0f)));
+    g.setColour (e.genre.isNotEmpty() ? mainText : dimText);
+    g.drawText (e.genre.isEmpty() ? juce::String ("-") : e.genre,
+                juce::Rectangle<int> (cols[1].getX() + 6, 0, cols[1].getWidth() - 10, h),
+                juce::Justification::centredLeft, false);
+
+    g.setColour (dimText);
+    g.drawText (e.bpm > 1.0f ? juce::String (e.bpm, e.bpm == float (int (e.bpm)) ? 0 : 1) : juce::String ("-"),
+                juce::Rectangle<int> (cols[2].getX() + 6, 0, cols[2].getWidth() - 8, h),
+                juce::Justification::centredLeft, false);
+    g.setColour (e.keyTonic >= 0 ? mainText : dimText);
+    g.drawText (e.keyTonic >= 0 ? bankKeyName (e.keyTonic, e.keyMode) : juce::String ("-"),
+                juce::Rectangle<int> (cols[3].getX() + 6, 0, cols[3].getWidth() - 10, h),
+                juce::Justification::centredLeft, false);
+    g.setColour (e.lufsDb > -119.0f ? mainText : dimText);
+    g.drawText (refLibDb (e.lufsDb),
+                juce::Rectangle<int> (cols[4].getX() + 6, 0, cols[4].getWidth() - 8, h),
+                juce::Justification::centredLeft, false);
+    g.setColour (e.rmsDb > -119.0f ? mainText : dimText);
+    g.drawText (refLibDb (e.rmsDb),
+                juce::Rectangle<int> (cols[5].getX() + 6, 0, cols[5].getWidth() - 8, h),
+                juce::Justification::centredLeft, false);
+
+    // Estrellas 1-5 (clicables; ver rowClicked).
+    const juce::Colour accent = owner.accentColour();
+    const int pitch = 21;
+    const int total = pitch * 5;
+    const int startX = cols[6].getX() + (cols[6].getWidth() - total) / 2;
+    for (int s = 0; s < 5; ++s)
+    {
+        const juce::Point<float> c (float (startX + s * pitch + pitch / 2), float (h) * 0.5f);
+        const juce::Path star = refLibStarPath (c, 8.0f);
+        if (s < e.rating)
+        {
+            g.setColour (accent);
+            g.fillPath (star);
+        }
+        else
+        {
+            g.setColour (dimText.withAlpha (0.55f));
+            g.strokePath (star, juce::PathStrokeType (1.2f));
+        }
+    }
+}
+
+void SpectrumEditor::ReferenceLibraryPanel::rowClicked (RowComponent& rc, const juce::MouseEvent& e, bool doubleClick)
+{
+    const int idx = rc.bankIndex;
+    if (idx < 0 || idx >= int (owner.refBank.size()))
+        return;
+
+    mainList.selectRow (rc.row, false, true);
+
+    const auto cols = refLibColumns (rc.getWidth());
+    const int pitch = 21;
+    const int total = pitch * 5;
+    const int startX = cols[6].getX() + (cols[6].getWidth() - total) / 2;
+    const juce::Point<int> p = e.getPosition();
+    if (p.x >= startX - 2 && p.x < startX + total + 2)
+    {
+        if (doubleClick)
+            return; // en las estrellas el doble clic no carga
+        const int star = juce::jlimit (1, 5, (p.x - startX) / pitch + 1);
+        auto& entry = owner.refBank[size_t (idx)];
+        entry.rating = entry.rating == star ? 0 : star;
+        owner.saveRefBank();
+        rebuildList (true);
+        return;
+    }
+
+    if (doubleClick)
+        owner.loadBankEntry (idx);
+}
+
+void SpectrumEditor::ReferenceLibraryPanel::RowComponent::paint (juce::Graphics& g)
+{
+    panel.drawRow (*this, g);
+}
+
+void SpectrumEditor::ReferenceLibraryPanel::RowComponent::mouseDown (const juce::MouseEvent& e)
+{
+    panel.rowClicked (*this, e, false);
+}
+
+void SpectrumEditor::ReferenceLibraryPanel::RowComponent::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    panel.rowClicked (*this, e, true);
+}
+
+//------------------------------------------------------------------------------
+// Modelos de las listas de filtro
+
+int SpectrumEditor::ReferenceLibraryPanel::FilterModel::getNumRows()
+{
+    switch (kind)
+    {
+        case 0: return panel.genreItems.size();
+        case 1: return panel.folderItems.size();
+        case 2: return panel.keyItems.size();
+        default: return 5;
+    }
+}
+
+void SpectrumEditor::ReferenceLibraryPanel::FilterModel::paintListBoxItem (int row, juce::Graphics& g,
+                                                                           int, int height,
+                                                                           bool rowIsSelected)
+{
+    juce::String text;
+    switch (kind)
+    {
+        case 0: text = (row >= 0 && row < panel.genreItems.size()) ? panel.genreItems[row] : juce::String(); break;
+        case 1: text = (row >= 0 && row < panel.folderItems.size()) ? panel.folderItems[row] : juce::String(); break;
+        case 2: text = (row >= 0 && row < panel.keyItems.size()) ? panel.keyItems[row] : juce::String(); break;
+        default: text = refLibRatingText (row); break;
+    }
+
+    if (rowIsSelected)
+    {
+        g.fillAll (juce::Colour (0xffd8d8d8));
+        g.setColour (juce::Colour (0xff1a1a1a));
+    }
+    else
+    {
+        g.setColour (text.startsWith ("(") ? juce::Colour (0xff7d7d7d)
+                                           : juce::Colour (0xffc9c9c9));
+    }
+    g.setFont (juce::Font (juce::FontOptions (12.0f)));
+    g.drawText (text, juce::Rectangle<int> (6, 0, g.getClipBounds().getWidth() - 10, height),
+                juce::Justification::centredLeft, false);
+}
+
+void SpectrumEditor::ReferenceLibraryPanel::FilterModel::selectedRowsChanged (int)
+{
+    if (! panel.rebuilding)
+        panel.rebuildList (true);
+}
+
+//==============================================================================
+// Ventana de la biblioteca
+
+class RefLibraryWindow : public juce::DocumentWindow
+{
+public:
+    RefLibraryWindow (SpectrumEditor& o, juce::Component& panel)
+        : DocumentWindow (scUtf8 ("Biblioteca de referencias — Ultimate Reference"),
+                          juce::Colour (0xff1c1c1c),
+                          DocumentWindow::closeButton),
+          owner (o)
+    {
+        setUsingNativeTitleBar (true);
+        setContentNonOwned (&panel, false);
+        setResizable (true, true);
+        setResizeLimits (740, 420, 2400, 1600);
+        setSize (1120, 640);
+    }
+
+    void closeButtonPressed() override { owner.refLibraryWindowClosed(); }
+
+private:
+    SpectrumEditor& owner;
+};
+
+void SpectrumEditor::showReferenceLibrary()
+{
+    if (refLibraryWindow == nullptr && getPeer() == nullptr)
+        return;
+
+    if (refLibraryPanel == nullptr)
+        refLibraryPanel = std::make_unique<ReferenceLibraryPanel> (*this);
+
+    if (refLibraryWindow == nullptr)
+    {
+        refLibraryWindow = std::make_unique<RefLibraryWindow> (*this, *refLibraryPanel);
+
+        const auto ed = getScreenBounds();
+        const auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForRect (ed);
+        const auto area = disp != nullptr ? disp->userArea : juce::Rectangle<int> (0, 0, 1920, 1080);
+        const int w = refLibraryWindow->getWidth();
+        const int h = refLibraryWindow->getHeight();
+        const int x = juce::jlimit (area.getX(), juce::jmax (area.getX(), area.getRight() - w),
+                                    ed.getCentreX() - w / 2);
+        const int y = juce::jlimit (area.getY(), juce::jmax (area.getY(), area.getBottom() - h),
+                                    ed.getCentreY() - h / 2);
+        refLibraryWindow->setTopLeftPosition (x, y);
+    }
+
+    refLibraryPanel->refreshLibrary();
+    refLibraryWindow->setVisible (true);
+    refLibraryWindow->toFront (true);
+}
+
+void SpectrumEditor::refLibraryWindowClosed()
+{
+    saveRefBank(); // v0.84: persiste tags tipeados justo antes de cerrar
+    if (refLibraryWindow != nullptr)
+        refLibraryWindow->setVisible (false);
+}
+
 
 void SpectrumEditor::showBankRecommendations() // v0.82
 {

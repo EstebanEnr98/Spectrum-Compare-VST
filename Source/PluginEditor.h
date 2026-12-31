@@ -1715,13 +1715,15 @@ private:
     void loadRefBank();
     void saveRefBank();
     static bool analyseBankFile (const juce::File&, BankEntry& out);
-    void startBankImport (std::vector<juce::File> files);
+    void startBankImport (std::vector<juce::File> files, bool updateExisting = false); // v0.84: updateExisting re-analiza entradas ya presentes
+    void refreshBankLoudness(); // v0.84: completa LUFS/RMS faltantes conservando rating/tags/manual
     void finishBankImport();
     void chooseBankFiles();
     void chooseBankFolder();
     void clearRefBank();
     void addSlotReferenceToBank (int slot);
     void showRefBankTable();
+    void showReferenceLibrary(); // v0.84: ventana grande de biblioteca
     void showBankRecommendations();
     void showBankRankingMenu();
     bool buildMixProfile (BankEntry& mix) const;
@@ -1813,6 +1815,13 @@ private:
         float keyConfidence = 0.0f;
         float bpm = 0.0f;
         float bpmConfidence = 0.0f;
+        // v0.84: biblioteca de referencias — loudness de la cancion completa
+        // (LUFS integrado BS.1770 y RMS, medidos al importar) + puntaje del
+        // usuario (0 = sin puntuar) y tags libres separados por comas.
+        float lufsDb = -120.0f;
+        float rmsDb = -120.0f;
+        int rating = 0;
+        juce::String tags;
         // v0.82: metadatos del archivo (tags) y origen de key/BPM.
         // Precedencia: manual > tag > nombre de archivo > estimacion por audio.
         juce::String artist, album, genre;
@@ -1832,6 +1841,77 @@ private:
     int bankImportTotal = 0;
     std::mutex bankMutex;
     std::vector<BankEntry> bankImportResults;
+
+    // v0.84: Biblioteca de referencias (ventana grande estilo preset-browser:
+    // filtros a la izquierda, lista con genero/BPM/Key/LUFS/RMS y estrellas
+    // clicables a la derecha; tags editables por tema).
+    class ReferenceLibraryPanel : public juce::Component,
+                                  private juce::ListBoxModel,
+                                  private juce::Timer
+    {
+    public:
+        explicit ReferenceLibraryPanel (SpectrumEditor& ownerRef);
+        ~ReferenceLibraryPanel() override = default;
+
+        void refreshLibrary();
+        void paint (juce::Graphics&) override;
+        void resized() override;
+
+    private:
+        struct FilterModel : public juce::ListBoxModel
+        {
+            FilterModel (ReferenceLibraryPanel& p, int k) : panel (p), kind (k) {}
+            ReferenceLibraryPanel& panel;
+            int kind = 0;
+            int getNumRows() override;
+            void paintListBoxItem (int row, juce::Graphics&, int width, int height, bool rowIsSelected) override;
+            void selectedRowsChanged (int) override;
+        };
+
+        struct RowComponent : public juce::Component
+        {
+            explicit RowComponent (ReferenceLibraryPanel& p) : panel (p) {}
+            ReferenceLibraryPanel& panel;
+            int bankIndex = -1;
+            int row = -1;
+            void paint (juce::Graphics&) override;
+            void mouseDown (const juce::MouseEvent&) override;
+            void mouseDoubleClick (const juce::MouseEvent&) override;
+        };
+
+        int getNumRows() override;
+        void paintListBoxItem (int row, juce::Graphics&, int width, int height, bool rowIsSelected) override;
+        juce::Component* refreshComponentForRow (int row, bool isRowSelected, juce::Component* existing) override;
+        void selectedRowsChanged (int) override;
+        void timerCallback() override;
+
+        int selectedBankIndex() const;
+        juce::int64 bankSignature() const;
+        void rebuildFilters();
+        void rebuildList (bool keepSelection);
+        void updateDetail();
+        void updateCountLabel();
+        void drawRow (RowComponent&, juce::Graphics&);
+        void rowClicked (RowComponent&, const juce::MouseEvent&, bool doubleClick);
+
+        SpectrumEditor& owner;
+        juce::ListBox genreList, folderList, keyList, ratingList, mainList;
+        FilterModel genreModel { *this, 0 }, folderModel { *this, 1 }, keyModel { *this, 2 }, ratingModel { *this, 3 };
+        juce::StringArray genreItems, folderItems, keyItems;
+        juce::StringArray genreValues, folderValues, keyValues; // "" = Todos; token "\x01none" = sin dato
+        std::vector<int> filtered;
+        juce::Label countLabel, detailLabel, tagsCaption;
+        juce::TextEditor tagsEditor, searchEditor;
+        juce::TextButton loadButton, removeButton, keyBpmButton, refreshButton, addFilesButton, addFolderButton;
+        juce::TooltipWindow tipWindow { this, 600 };
+        juce::Rectangle<int> filterRects[4], mainRect, headerRects[4], mainHeaderRect, detailRect;
+        juce::int64 lastSignature = -1;
+        bool updatingDetail = false;
+        bool rebuilding = false;
+    };
+    std::unique_ptr<ReferenceLibraryPanel> refLibraryPanel;
+    std::unique_ptr<juce::DocumentWindow> refLibraryWindow; // declarado despues: se destruye antes que el panel
+
     bool snapEnabled = false;
     bool snapValid = false;
     bool snapHaveRef = false;
@@ -1871,6 +1951,7 @@ private:
 
 public:
     void settingsWindowClosed();
+    void refLibraryWindowClosed(); // v0.84
     void setGraphView (bool);
     void showPresetMenu();
     // v0.84: biblioteca global de presets de layout (LayoutPresets.xml en la

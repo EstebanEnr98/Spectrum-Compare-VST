@@ -231,6 +231,7 @@ public:
 
     std::function<void (bool)> onAuditionChanged;
     std::function<void()> onCloseRequested;
+    std::function<void()> onLibraryRequested; // v0.84: abre la biblioteca de referencias
 
     void refreshFromProcessor();
     void paint (juce::Graphics&) override;
