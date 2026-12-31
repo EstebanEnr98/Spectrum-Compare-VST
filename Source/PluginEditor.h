@@ -455,6 +455,14 @@ public:
     }
 };
 
+class RightClickableTextButton : public juce::TextButton // P1: TextButton con clic derecho (Gain Match)
+{
+public:
+    std::function<void()> onRightClick;
+    void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isRightButtonDown()) { if (onRightClick) onRightClick(); } else juce::TextButton::mouseDown (e); }
+    void mouseUp (const juce::MouseEvent& e) override { if (! e.mods.isRightButtonDown()) juce::TextButton::mouseUp (e); }
+};
+
 class GraphActionButton : public juce::TextButton
 {
 public:
@@ -1689,6 +1697,7 @@ private:
                            const std::vector<float>& centres) const;
     std::vector<float> dispCurveScratchRms, dispCurveScratchPeak;
     std::vector<float> computeAverageReferenceBands ();
+    void computeReferenceBandRange (std::vector<float>& lowsOut, std::vector<float>& highsOut); // P1: banda min-max del grupo
 
     // UI state
     void updateVisibility();
@@ -1813,6 +1822,23 @@ private:
     bool deltaCurveEnabled = false;
     bool referenceAverageEnabled = false;
     int avgRefRevision = -1;
+    std::vector<float> refBandMinDb, refBandMaxDb; // P1: envolvente min-max de slots (display bands)
+    int refRangeRevision = -1;                     // P1
+    // P1 width-by-frequency (display only): estimador FFT Mid/Side desde los
+    // hops L/R crudos que ya recibe el editor. Off por defecto (sin costo).
+    bool widthCurveEnabled = false;
+    juce::TextButton widthButton; // P1 ancho
+    juce::dsp::FFT widthFft { SpectrumProcessor::order };
+    juce::dsp::WindowingFunction<float> widthWindow { SpectrumProcessor::size, juce::dsp::WindowingFunction<float>::hann };
+    std::array<float, SpectrumProcessor::size> widthHistMixMid {}, widthHistMixSide {}, widthHistRefMid {}, widthHistRefSide {};
+    std::array<double, SpectrumProcessor::bins> widthPowMixMid {}, widthPowMixSide {}, widthPowRefMid {}, widthPowRefSide {};
+    std::array<float, 512> widthMixBand {}, widthRefBand {};
+    std::array<bool, 512> widthMixValid {}, widthRefValid {};
+    std::vector<int> widthBinBand;
+    int widthMapCount = 0;
+    int widthMapSig = -1;
+    double widthMapRate = 0.0;
+    void resetWidthAnalysis(); // P1
     int deltaViewMode = 0;  // 0 = franja, 1 = solo delta, 2 = barras por zona
     int deltaSpanDb = 5;    // persisted scale: +/-2, +/-5, +/-10 or +/-20 dB
     juce::Rectangle<float> deltaLane, spanUpBtn, spanDnBtn;
@@ -2367,6 +2393,7 @@ public:
     GraphViewButton graphOnly;
     SettingsIconButton settings;
     GraphActionButton freezeButton{GraphActionButton::snowflake}, overlayButton{GraphActionButton::overlay}, deltaButton{GraphActionButton::delta};
+    RightClickableTextButton gainMatchButton; // P1 (REFFREY Gain Match): accesible sobre el grafico
     BrushIconButton brushButton;
     // Link toggle (chain icon): when on, mix A and reference B are drawn
     // together; when off, only the selected A/B curve is drawn.

@@ -730,7 +730,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                                &peakHoldButton,
                                &stereoButton, &monoButton, &sideButton, &hpFilterBtn, &bpFilterBtn, &lpFilterBtn, &filterBoxBtn, &tonalButton, &tonalOnlyButton,
                                &listenPresetBtns[0], &listenPresetBtns[1], &listenPresetBtns[2], &listenPresetBtns[3], &listenPresetBtns[4], &listenPresetBtns[5], // v0.84: misma gama neutra que HP/BP/LP (sin el azulado default de JUCE)
-                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &leftQuickButton, &rightQuickButton, &channelMonoIconBtn, &channelStereoIconBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &spectroHoldBtn, &spectroClearBtn, &freezeButton, &overlayButton, &deltaButton,
+                               &eqButton, &snapButton, &midQuickButton, &sideQuickButton, &stereoQuickButton, &leftQuickButton, &rightQuickButton, &channelMonoIconBtn, &channelStereoIconBtn, &phaseModeBtn, &phaseResetBtn, &spectroFftBtn, &spectroWinBtn, &spectroChanBtn, &spectroHoldBtn, &spectroClearBtn, &freezeButton, &overlayButton, &deltaButton, &gainMatchButton, &widthButton, // P1
                                &refEditor};
     for (auto* b : buttons)
     {
@@ -1255,6 +1255,30 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     deltaButton.setToggleState (deltaCurveEnabled, juce::dontSendNotification);
     deltaButton.onClick = [this] { setDeltaCurveEnabled (! deltaCurveEnabled); };
     deltaButton.onRightClick = [this] { showDeltaViewMenu(); };
+
+    // P1 (REFFREY Gain Match): click iguala contra la referencia activa;
+    // clic derecho abre el menu de modo (mismo que el panel de referencia).
+    gainMatchButton.setButtonText (scUtf8 ("Match"));
+    gainMatchButton.setTooltip (scUtf8 ("Gain Match: iguala la mezcla a la referencia activa segun LUFS integrado de sesion (o RMS si Match RMS esta activo). Clic derecho: modo y variantes (todas las pistas). Relanza cuando quieras para refrescar."));
+    gainMatchButton.onClick = [this] { applyLoudnessMatch (false); };
+    gainMatchButton.onRightClick = [this] { showLoudnessMatchMenu (gainMatchButton); };
+
+    // P1 width-by-frequency: toggle del estimador Mid/Side por banda.
+    widthCurveEnabled = bool (processor.getUiSetting ("widthCurveEnabled", false));
+    widthButton.setButtonText (scUtf8 ("Ancho"));
+    widthButton.setTooltip (scUtf8 ("Ancho por frecuencia: violeta mezcla / cian referencia, 0 (mono) abajo a 1 (ancho maximo) al centro del grafico. Estimador FFT Mid/Side de solo lectura; apagado no gasta CPU."));
+    widthButton.setToggleState (widthCurveEnabled, juce::dontSendNotification);
+    widthButton.onClick = [this]
+    {
+        widthCurveEnabled = ! widthCurveEnabled;
+        processor.setUiSetting ("widthCurveEnabled", widthCurveEnabled);
+        widthButton.setToggleState (widthCurveEnabled, juce::dontSendNotification);
+        resetWidthAnalysis();
+        status.setText (widthCurveEnabled ? "Ancho por frecuencia activado"
+                                          : "Ancho por frecuencia desactivado",
+                        juce::dontSendNotification);
+        repaint();
+    };
 
  
     deltaCurveEnabled = bool (processor.getUiSetting ("deltaCurveEnabled", false));
@@ -1839,6 +1863,7 @@ void SpectrumEditor::resetBandState()
     lastRmsMode = -1;
     rtaLive.reset();
     rtaReference.reset();
+    resetWidthAnalysis(); // P1
 }
 
 int SpectrumEditor::plotStyleId() const
@@ -3288,6 +3313,7 @@ void SpectrumEditor::setReferenceAverageEnabled (bool shouldShow)
     referenceAverageEnabled = shouldShow;
     processor.setUiSetting ("referenceAverageEnabled", referenceAverageEnabled);
     avgRefRevision = -1;  // force a fresh average on the next analysis tick
+    refRangeRevision = -1; // P1: idem banda min-max
     status.setText (referenceAverageEnabled
                         ? (processor.referenceCount() > 1
                                ? "Promedio de slots: curva B = media de las referencias cargadas"
@@ -9522,7 +9548,9 @@ void SpectrumEditor::resized()
         ab.setBounds (int (graph.getX() + 7), int (graph.getBottom() - 38), 88, 30);
         overlayButton.setBounds (int (graph.getX() + 101), int (graph.getBottom() - 36), 26, 26);
         deltaButton.setBounds (int (graph.getX() + 133), int (graph.getBottom() - 36), 26, 26);
-        brushButton.toFront (false); ab.toFront (false); overlayButton.toFront (false); deltaButton.toFront (false); // v0.84: sobre las zonas de resize
+        gainMatchButton.setBounds (int (graph.getX() + 165), int (graph.getBottom() - 36), 52, 26); // P1
+        widthButton.setBounds (int (graph.getX() + 223), int (graph.getBottom() - 36), 52, 26); // P1 ancho
+        brushButton.toFront (false); ab.toFront (false); overlayButton.toFront (false); deltaButton.toFront (false); gainMatchButton.toFront (false); widthButton.toFront (false); // v0.84: sobre las zonas de resize
 
         layoutSpectrumSectionControls(); // v0.84: secciones tambien en vista normal
  
@@ -10353,6 +10381,43 @@ void SpectrumEditor::paint (juce::Graphics& g)
             dimOutsideSolo (refRms, centres);
             dimOutsideSolo (refPeak, centres);
 
+            // P1 (REFFREY BAND): envolvente min-max entre slots cargados,
+            // alrededor del promedio B. Solo display (cache de slots).
+            if (referenceAverageEnabled && processor.referenceCount() >= 2
+                && int (refBandMinDb.size()) == n && int (refBandMaxDb.size()) == n)
+            {
+                std::vector<float> loV (refBandMinDb.begin(), refBandMinDb.end());
+                std::vector<float> hiV (refBandMaxDb.begin(), refBandMaxDb.end());
+                loV = displayCurve (loV.data(), n, centres);
+                hiV = displayCurve (hiV.data(), n, centres);
+                dimOutsideSolo (loV, centres);
+                dimOutsideSolo (hiV, centres);
+                juce::Path env;
+                bool started = false;
+                for (int i = 0; i < n; ++i)
+                {
+                    const float c = centres[size_t (i)];
+                    if (c < viewLo || c > viewHi) continue;
+                    const float tilt = tiltDbPerOct * std::log2 (c / 1000.0f);
+                    const float x = xForHz (c);
+                    const float y = yForDb (hiV[size_t (i)] + tilt);
+                    if (! started) { env.startNewSubPath (x, y); started = true; }
+                    else env.lineTo (x, y);
+                }
+                for (int i = n - 1; i >= 0; --i)
+                {
+                    const float c = centres[size_t (i)];
+                    if (c < viewLo || c > viewHi) continue;
+                    const float tilt = tiltDbPerOct * std::log2 (c / 1000.0f);
+                    const float x = xForHz (c);
+                    const float y = yForDb (loV[size_t (i)] + tilt);
+                    env.lineTo (x, y);
+                }
+                env.closeSubPath();
+                g.setColour (overlayCol.withAlpha (0.13f * refMul));
+                g.fillPath (env);
+            }
+
             if (barsStyle)
             {
                 for (int i = 0; i < n; ++i)
@@ -10527,6 +10592,106 @@ void SpectrumEditor::paint (juce::Graphics& g)
         drawGridOverlay();
         if (processor.audition.load())
             drawReferenceOverlay();
+    }
+
+    // P1 (REFFREY XRAY): la curva de mezcla fuera de la banda del grupo se
+    // resalta en rojo (arriba) o azul (abajo). Solo display; md==3 (peak)
+    // no se compara contra la banda de potencia de los slots.
+    if (referenceAverageEnabled && processor.referenceCount() >= 2 && mixGraphEnabled
+        && ! soloDeltaView && ! tonalSoloView && md != 3 && shouldUseRta()
+        && int (refBandMinDb.size()) == count && int (refBandMaxDb.size()) == count)
+    {
+        std::vector<float> centres2 (size_t (count), 0.0f), mixVals (size_t (count), 0.0f);
+        float vlo = 0.0f, vhi = 0.0f;
+        viewRangeHz (vlo, vhi);
+        const auto& rc = rtaLive.getBandCentersHz();
+        for (int i = 0; i < count; ++i)
+        {
+            centres2[size_t (i)] = i < int (rc.size()) ? rc[size_t (i)] : 0.0f;
+            mixVals[size_t (i)] = bandRmsCurve[i];
+        }
+        mixVals = displayCurve (mixVals.data(), count, centres2);
+        std::vector<float> loV2 (refBandMinDb.begin(), refBandMinDb.end());
+        std::vector<float> hiV2 (refBandMaxDb.begin(), refBandMaxDb.end());
+        loV2 = displayCurve (loV2.data(), count, centres2);
+        hiV2 = displayCurve (hiV2.data(), count, centres2);
+
+        auto bandState = [&] (int i)
+        {
+            const float v = mixVals[size_t (i)];
+            return v > hiV2[size_t (i)] ? 1 : (v < loV2[size_t (i)] ? -1 : 0);
+        };
+        auto bandPoint = [&] (int i)
+        {
+            const float c = centres2[size_t (i)];
+            const float tilt = tiltDbPerOct * std::log2 (c / 1000.0f);
+            return juce::Point<float> (xForHz (c), yForDb (mixVals[size_t (i)] + tilt));
+        };
+
+        g.saveState();
+        g.reduceClipRegion (graph.toNearestInt());
+        for (int i = 0; i + 1 < count; ++i)
+        {
+            const int st = bandState (i) != 0 ? bandState (i) : bandState (i + 1);
+            if (st == 0) continue;
+            const float c0 = centres2[size_t (i)], c1 = centres2[size_t (i + 1)];
+            if (c0 < vlo || c0 > vhi || c1 < vlo || c1 > vhi) continue;
+            if (bandAuditionActive() && (! bandAuditionIncludes (c0) || ! bandAuditionIncludes (c1))) continue;
+            juce::Path segPath;
+            const auto p0 = bandPoint (i), p1 = bandPoint (i + 1);
+            segPath.startNewSubPath (p0);
+            segPath.lineTo (p1);
+            g.setColour (st > 0 ? juce::Colour (0xffff5a3c) : juce::Colour (0xff4da3ff));
+            g.strokePath (segPath, juce::PathStrokeType (2.2f));
+        }
+        g.restoreState();
+    }
+
+    // P1 width-by-frequency: 0 en el piso del grafico, 1 en el centro.
+    // Violeta = mezcla, cian (overlayCol) = referencia en vivo. Solo display.
+    if (widthCurveEnabled && shouldUseRta() && ! soloDeltaView && ! tonalSoloView
+        && widthMapCount == count)
+    {
+        const auto& centresW = rtaLive.getBandCentersHz();
+        const int nW = juce::jmin (count, int (centresW.size()));
+        float vloW = 0.0f, vhiW = 0.0f;
+        viewRangeHz (vloW, vhiW);
+
+        auto drawWidthCurve = [&] (const std::array<float, 512>& vals,
+                                   const std::array<bool, 512>& valid, juce::Colour col)
+        {
+            g.saveState();
+            g.reduceClipRegion (graph.toNearestInt());
+            juce::Path path;
+            bool started = false;
+            for (int i = 0; i < nW; ++i)
+            {
+                const float c = centresW[size_t (i)];
+                if (! valid[size_t (i)] || c < vloW || c > vhiW
+                    || (bandAuditionActive() && ! bandAuditionIncludes (c)))
+                {
+                    started = false;
+                    continue;
+                }
+                const float x = xForHz (c);
+                const float y = graph.getBottom()
+                              - juce::jlimit (0.0f, 1.0f, vals[size_t (i)]) * graph.getHeight() * 0.5f;
+                if (! started) { path.startNewSubPath (x, y); started = true; }
+                else path.lineTo (x, y);
+            }
+            g.setColour (col);
+            g.strokePath (path, juce::PathStrokeType (1.6f));
+            g.restoreState();
+        };
+
+        drawWidthCurve (widthRefBand, widthRefValid, overlayCol.withAlpha (0.9f));
+        drawWidthCurve (widthMixBand, widthMixValid, juce::Colour (0xffc792ff).withAlpha (0.95f));
+
+        g.setColour (Colors::textDim.withAlpha (0.85f));
+        g.setFont (11.0f);
+        g.drawText ("Ancho: violeta mezcla / cian ref (0 mono abajo, 1 al centro)",
+                    int (graph.getX()) + 8, int (graph.getY()) + 6, 430, 16,
+                    juce::Justification::centredLeft);
     }
 
     // v0.79: snapshot congelado + mapa tonal (contornos p10-p90).
@@ -11142,13 +11307,21 @@ void SpectrumEditor::paint (juce::Graphics& g)
             if (hasRef)
                 refDb = (md == 3 ? referenceBandPower[selected] : referenceBandSmoothed[selected]) + tiltDbPerOct * std::log2 (hz / 1000.0f);
 
+            const bool rangeAvail = hasRef && referenceAverageEnabled && processor.referenceCount() >= 2
+                && selected < int (refBandMinDb.size())
+                && int (refBandMinDb.size()) == count;
+            const bool widthAvail = widthCurveEnabled && shouldUseRta() && selected < 512
+                && widthMapCount == count && widthMixValid[size_t (selected)]; // P1 ancho
+            const float bandaOff = 84.0f + (hasRef ? 18.0f : 0.0f)
+                                 + (rangeAvail ? 21.0f : 0.0f) + (widthAvail ? 21.0f : 0.0f); // P1: sin lineas nuevas, geometria identica a la previa
+            const float boxH = bandaOff + 26.0f; // P1: lineas delta/rango/ancho
             float bx = juce::jlimit (graph.getX(), graph.getRight() - 160.0f, inspectPoint.x + 12.0f);
-            float by = juce::jlimit (graph.getY(), graph.getBottom() - 110.0f, inspectPoint.y + 12.0f);
+            float by = juce::jlimit (graph.getY(), graph.getBottom() - boxH, inspectPoint.y + 12.0f);
 
             g.setColour (juce::Colour (0xe61a1a1a));
-            g.fillRoundedRectangle (bx, by, 160, 110, 7);
+            g.fillRoundedRectangle (bx, by, 160, boxH, 7);
             g.setColour (juce::Colour (0xff4d4d4d));
-            g.drawRoundedRectangle (bx, by, 160, 110, 7, 1);
+            g.drawRoundedRectangle (bx, by, 160, boxH, 7, 1);
             g.setColour (juce::Colours::white);
             g.setFont (13.0f);
             g.drawText (juce::String (hz, 1) + " Hz", int (bx + 8), int (by + 6), 144, 18, juce::Justification::centredLeft);
@@ -11162,10 +11335,37 @@ void SpectrumEditor::paint (juce::Graphics& g)
             {
                 g.setColour (overlayCol);
                 g.drawText ("Referencia: " + juce::String (refDb, 1) + " dB", int (bx + 8), int (by + 63), 144, 17, juce::Justification::centredLeft);
+
+                // P1: delta numerico mezcla-vs-ref y rango del grupo en esta banda.
+                const float deltaDb = db - refDb;
+                g.setColour (deltaDb > 0.25f ? juce::Colour (0xffff8a5c)
+                             : deltaDb < -0.25f ? juce::Colour (0xff6cc0e0)
+                                                : juce::Colour (0xffe8e8e8));
+                g.drawText (scUtf8 ("Δ vs ref: ") + juce::String (deltaDb >= 0 ? "+" : "") + juce::String (deltaDb, 1) + " dB", int (bx + 8), int (by + 84), 144, 17, juce::Justification::centredLeft);
+
+                if (rangeAvail)
+                {
+                    g.setColour (Colors::textDim);
+                    g.drawText ("Rango refs: " + juce::String (refBandMinDb[size_t (selected)] + tiltOffset, 1)
+                                + " a " + juce::String (refBandMaxDb[size_t (selected)] + tiltOffset, 1) + " dB",
+                                int (bx + 8), int (by + 105), 144, 17, juce::Justification::centredLeft);
+                }
+            }
+
+            if (widthAvail)
+            {
+                const float widthOff = hasRef ? (rangeAvail ? 126.0f : 105.0f) : 66.0f;
+                g.setColour (juce::Colour (0xffc792ff));
+                juce::String widthText = "Ancho mezcla: " + juce::String (widthMixBand[size_t (selected)], 2);
+                if (hasRef)
+                    widthText += (widthRefValid[size_t (selected)] && widthMapCount == count)
+                        ? juce::String (" - ref ") + juce::String (widthRefBand[size_t (selected)], 2)
+                        : juce::String (" - ref --");
+                g.drawText (widthText, int (bx + 8), int (by + widthOff), 144, 17, juce::Justification::centredLeft);
             }
 
             g.setColour (Colors::textDim);
-            g.drawText ("Banda " + juce::String (int (low)) + "-" + juce::String (int (high)) + " Hz", int (bx + 8), int (by + 84), 144, 17, juce::Justification::centredLeft);
+            g.drawText ("Banda " + juce::String (int (low)) + "-" + juce::String (int (high)) + " Hz", int (bx + 8), int (by + bandaOff), 144, 17, juce::Justification::centredLeft);
         }
     }
 }
@@ -12468,6 +12668,19 @@ void SpectrumEditor::timerCallback()
                 }
             }
 
+            // P1: banda min-max del grupo, misma revision de slots que el promedio.
+            if (referenceAverageEnabled && processor.referenceCount() >= 2)
+            {
+                const int rev2 = processor.referenceRevision();
+                std::vector<float> dc, dl, dh;
+                getDisplayBands (dc, dl, dh);
+                if (rev2 != refRangeRevision || int (refBandMinDb.size()) != int (dc.size()))
+                {
+                    refRangeRevision = rev2;
+                    computeReferenceBandRange (refBandMinDb, refBandMaxDb);
+                }
+            }
+
             // Delta reading series (Peaks / LUFS) with its measurement
             // window. The window smooths both sides in the power domain so a
             // temporal desphase between A and B stops reading as missing
@@ -12507,6 +12720,110 @@ void SpectrumEditor::timerCallback()
                     }
                 }
                 deltaSeriesValid = true;
+            }
+
+            // P1 width-by-frequency: FFT 4096 Mid/Side por hop (solo display;
+            // apagado por defecto y sin tocar ninguna medicion existente).
+            if (widthCurveEnabled)
+            {
+                const int hopN = SpectrumProcessor::hop;
+                const int fftN = SpectrumProcessor::size;
+                const double srW = juce::jmax (1000.0, processor.getCurrentSampleRate());
+                const float hopSecW = float (hopN) / float (srW);
+                const float wCoef = std::exp (std::log (0.1f) * hopSecW / 0.3f); // ~300 ms por potencia
+
+                if (widthMapSig != rtaConfigSignature || widthMapRate != srW || widthMapCount == 0)
+                {
+                    std::vector<float> wc, wl, wh;
+                    getDisplayBands (wc, wl, wh);
+                    widthBinBand.assign (size_t (SpectrumProcessor::bins), -1);
+                    const double binHzW = srW / double (fftN);
+                    for (size_t b = 0; b < wc.size(); ++b)
+                    {
+                        int k0 = int (std::ceil (wl[b] / binHzW));
+                        int k1 = int (std::floor (wh[b] / binHzW));
+                        k0 = juce::jlimit (0, SpectrumProcessor::bins - 1, k0);
+                        k1 = juce::jlimit (k0, SpectrumProcessor::bins - 1, k1);
+                        for (int k = k0; k <= k1; ++k)
+                            widthBinBand[size_t (k)] = int (b);
+                    }
+                    widthMapCount = int (wc.size());
+                    widthMapSig = rtaConfigSignature;
+                    widthMapRate = srW;
+                    widthMixValid.fill (false);
+                    widthRefValid.fill (false);
+                }
+
+                auto shiftHist = [&] (std::array<float, SpectrumProcessor::size>& hist,
+                                      const float* left, const float* right, bool sideOnly)
+                {
+                    std::copy (hist.begin() + hopN, hist.end(), hist.begin());
+                    float* tail = hist.data() + (fftN - hopN);
+                    for (int s = 0; s < hopN; ++s)
+                        tail[s] = sideOnly ? 0.5f * (left[s] - right[s])
+                                           : 0.5f * (left[s] + right[s]);
+                };
+                auto accumulate = [&] (const std::array<float, SpectrumProcessor::size>& hist,
+                                       std::array<double, SpectrumProcessor::bins>& powSm)
+                {
+                    std::array<float, SpectrumProcessor::size> scratch = hist;
+                    widthWindow.multiplyWithWindowingTable (scratch.data(), fftN);
+                    widthFft.performFrequencyOnlyForwardTransform (scratch.data());
+                    const double normW = 2.0 / (double (fftN) * 0.5);
+                    for (int k = 0; k < SpectrumProcessor::bins; ++k)
+                    {
+                        const double v = double (scratch[size_t (k)]) * normW;
+                        const double p = v * v;
+                        powSm[size_t (k)] = wCoef * powSm[size_t (k)] + (1.0 - wCoef) * p;
+                    }
+                };
+
+                shiftHist (widthHistMixMid, samplesRawL.data(), samplesRawR.data(), false);
+                shiftHist (widthHistMixSide, samplesRawL.data(), samplesRawR.data(), true);
+                accumulate (widthHistMixMid, widthPowMixMid);
+                accumulate (widthHistMixSide, widthPowMixSide);
+                if (hasReference)
+                {
+                    shiftHist (widthHistRefMid, samplesRawRefL.data(), samplesRawRefR.data(), false);
+                    shiftHist (widthHistRefSide, samplesRawRefL.data(), samplesRawRefR.data(), true);
+                    accumulate (widthHistRefMid, widthPowRefMid);
+                    accumulate (widthHistRefSide, widthPowRefSide);
+                }
+
+                const int nbW = juce::jmin (512, widthMapCount);
+                std::array<double, 512> mixMidSum {}, mixSideSum {}, refMidSum {}, refSideSum {};
+                for (int k = 0; k < SpectrumProcessor::bins; ++k)
+                {
+                    const int b = k < int (widthBinBand.size()) ? widthBinBand[size_t (k)] : -1;
+                    if (b < 0 || b >= nbW) continue;
+                    mixMidSum[size_t (b)]  += widthPowMixMid[size_t (k)];
+                    mixSideSum[size_t (b)] += widthPowMixSide[size_t (k)];
+                    if (hasReference)
+                    {
+                        refMidSum[size_t (b)]  += widthPowRefMid[size_t (k)];
+                        refSideSum[size_t (b)] += widthPowRefSide[size_t (k)];
+                    }
+                }
+                for (int b = 0; b < nbW; ++b)
+                {
+                    const double totM = mixMidSum[size_t (b)] + mixSideSum[size_t (b)];
+                    if (totM > 1.0e-9)
+                    {
+                        widthMixBand[size_t (b)] = juce::jlimit (0.0f, 1.0f, float (mixSideSum[size_t (b)] / totM));
+                        widthMixValid[size_t (b)] = true;
+                    }
+                    else
+                        widthMixValid[size_t (b)] = false;
+
+                    const double totR = refMidSum[size_t (b)] + refSideSum[size_t (b)];
+                    if (hasReference && totR > 1.0e-9)
+                    {
+                        widthRefBand[size_t (b)] = juce::jlimit (0.0f, 1.0f, float (refSideSum[size_t (b)] / totR));
+                        widthRefValid[size_t (b)] = true;
+                    }
+                    else
+                        widthRefValid[size_t (b)] = false;
+                }
             }
 
             if (infiniteTiming) ++infFrames;
@@ -16967,6 +17284,74 @@ std::vector<float> SpectrumEditor::computeAverageReferenceBands ()
     return out;
 }
 
+// P1 (REFFREY BAND/XRAY): per-band min/max across loaded slots, integrating
+// each cached slot spectrum exactly like computeAverageReferenceBands does.
+void SpectrumEditor::computeReferenceBandRange (std::vector<float>& lowsOut, std::vector<float>& highsOut)
+{
+    std::vector<float> centres, lows, highs;
+    getDisplayBands (centres, lows, highs);
+    lowsOut.assign (centres.size(), -120.0f);
+    highsOut.assign (centres.size(), -120.0f);
+    bool firstSlot = true;
+
+    for (int idx = 0; idx < processor.referenceCount(); ++idx)
+    {
+        std::array<float, SpectrumProcessor::bins> spec {};
+        double sr = 0.0;
+        float gain = 0.0f;
+        if (! processor.referenceSpectrumSnapshot (idx, spec, sr, gain) || sr <= 0.0)
+            continue;
+        const double binHz = sr / double (SpectrumProcessor::size);
+
+        for (size_t b = 0; b < centres.size(); ++b)
+        {
+            int k0 = int (std::ceil (lows[b] / binHz));
+            int k1 = int (std::floor (highs[b] / binHz));
+            k0 = juce::jlimit (0, SpectrumProcessor::bins - 1, k0);
+            k1 = juce::jlimit (k0, SpectrumProcessor::bins - 1, k1);
+            double p = 0.0;
+            int c = 0;
+            for (int k = k0; k <= k1; ++k)
+            {
+                p += std::pow (10.0, double (spec[size_t (k)] + gain) / 10.0);
+                ++c;
+            }
+            if (c > 0)
+            {
+                const float v = float (10.0 * std::log10 (p / double (c) + 1.0e-12));
+                if (firstSlot) { lowsOut[b] = highsOut[b] = v; }
+                else
+                {
+                    lowsOut[b]  = std::min (lowsOut[b], v);
+                    highsOut[b] = std::max (highsOut[b], v);
+                }
+            }
+        }
+        firstSlot = false;
+    }
+}
+
+// P1: limpia el estimador de ancho (historias, potencias y validez). Display-only.
+void SpectrumEditor::resetWidthAnalysis()
+{
+    widthHistMixMid.fill (0.0f);
+    widthHistMixSide.fill (0.0f);
+    widthHistRefMid.fill (0.0f);
+    widthHistRefSide.fill (0.0f);
+    widthPowMixMid.fill (0.0);
+    widthPowMixSide.fill (0.0);
+    widthPowRefMid.fill (0.0);
+    widthPowRefSide.fill (0.0);
+    widthMixBand.fill (0.0f);
+    widthRefBand.fill (0.0f);
+    widthMixValid.fill (false);
+    widthRefValid.fill (false);
+    widthBinBand.clear();
+    widthMapCount = 0;
+    widthMapSig = -1;
+    widthMapRate = 0.0;
+}
+
 void SpectrumEditor::exportGraphCsv()
 {
     std::vector<float> centres, mixRms, mixPeak, refRms, refPeak;
@@ -17178,6 +17563,8 @@ void SpectrumEditor::applyModVisibility()
     ab.setVisible (modVisible[3]);
     overlayButton.setVisible (modVisible[3]);
     deltaButton.setVisible (modVisible[3]);
+    gainMatchButton.setVisible (modVisible[3]); // P1
+    widthButton.setVisible (modVisible[3]); // P1 ancho
      brushButton.setVisible (modVisible[3]);
     repaint();
 }
