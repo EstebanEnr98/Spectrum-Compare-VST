@@ -277,6 +277,7 @@ namespace
             { "resetBands", "Reinicia el estado de bandas del RTA (picos retenidos, RMS y promedios) y limpia las curvas en vivo." }, // v0.84
             { "accent", "Color de acento de la interfaz y del analizador: curva del espectro, subrayados de botones activos, Lissajous y fase. La aguja del VU y las barras LUFS no cambian. Por defecto: cian actual." }, // v0.84
             { "refColour", "Color de la curva y las barras de la referencia (B), y de su contorno en el mapa tonal. Por defecto: el del eje elegido (Logic/T-Racks)." }, // v0.84
+            { "refOpacity", "Opacidad del grafico de la referencia (B) en el analizador: barras y curvas. Por defecto 100 % (el aspecto habitual, con el color por defecto del eje Logic/T-Racks); bajala para hacer el versus contra la mezcla A sin que la referencia tape. El color se elige en la fila anterior." }, // v0.84
             { "eqSuggest", "Muestra barras de EQ sugerida por octavas (31 Hz a 16 kHz) abajo del grafico: ganancia que igualaria el tono de la mezcla a la referencia, nivelada en banda ancha. Verde: subir esa zona; naranja: bajarla. Valores en dB, sin tilt. El promedio temporal, la zona muerta y la comparacion por zona ancha se ajustan en las filas siguientes." },
             { "eqAvg", "Promedio temporal de la EQ sugerida: En vivo sigue las bandas RTA al instante (recalcula cada 0,5 s); 15 s (por defecto) estabiliza los valores promediando la energia en esa ventana; 60-120 s sirve para leer la seccion completa de la cancion." },
             { "eqDead", "Zona muerta de la EQ sugerida: diferencias menores al umbral (en dB) se muestran en 0 y por encima se descuenta el umbral. Evita sugerencias por diferencias inaudibles o por energia repartida entre frecuencias vecinas." },
@@ -298,7 +299,7 @@ namespace
         using Entry = std::pair<juce::String, juce::String>;
         static const Entry entries[] =
         {
-            { "Analyzer", "Escala vertical del analizador (techo y piso en dB) y color de la grafica de referencia." },
+            { "Analyzer", "Escala vertical del analizador (techo y piso en dB), color y opacidad de la grafica de referencia." },
             { "RTA", "Ajustes del banco de filtros RTA: resolucion por octava, ataque/release, retencion y rango de bandas." },
             { "Meters", "Medidores de nivel: pico, True Peak y DR." },
             { "Loudness", "Velocidad de actualizacion de la medicion LUFS." },
@@ -507,6 +508,7 @@ void MeteringSettingsPanel::build()
         const int gAnalyzer = groupNames.indexOf ("Analyzer"); // v0.84
 
         addComboRow ("Color de la referencia", "refColour", { "Por defecto", "Naranja", "Cian", "Verde", "Magenta", "Amarillo", "Blanco" }, gAnalyzer); // v0.84
+        addComboRow ("Opacidad de la referencia", "refOpacity", { "100 %", "90 %", "80 %", "70 %", "60 %", "50 %", "40 %", "30 %", "20 %", "10 %" }, gAnalyzer); // v0.84 (defecto 100 %)
         addComboRow ("Vista Delta", "deltaView",
                      { "Franja aparte", "Solo delta", "Barras por zona" }, gDelta);
         addComboRow ("Lectura delta", "deltaRead",

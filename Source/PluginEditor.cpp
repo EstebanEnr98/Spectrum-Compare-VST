@@ -503,6 +503,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         else if (k == "snapCapture")  captureSnapshot();
         else if (k == "eqCopy")       copyEqSuggestToClipboard();
     };
+    refOpacityMul = juce::jlimit (0.1f, 1.0f, float (int (processor.getUiSetting ("refOpacity", 100))) * 0.01f); // v0.84: Ajustes > Analyzer (defecto 100 %)
     settingsPanel.customComboState = [this] (const juce::String& key) -> int
     {
         if (key == "eqAvg")     return eqAvgIdx; // v0.81
@@ -519,6 +520,11 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
                 if (custom == int (palette[i])) return i + 1;
             return 0;
         }
+        if (key == "refOpacity") // v0.84: 100 % (defecto) .. 10 %
+        {
+            const int pct = juce::jlimit (10, 100, int (processor.getUiSetting ("refOpacity", 100)));
+            return juce::jlimit (0, 9, (100 - pct) / 10);
+        }
         return 0;
     };
     settingsPanel.onCustomCombo = [this] (const juce::String& key, int v)
@@ -533,6 +539,13 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         {
             static const juce::uint32 palette[] = { 0xffeaa63a, 0xff6cc0e0, 0xff63d29a, 0xffe88fc4, 0xffe0b84f, 0xfff0f6fa };
             processor.setUiSetting ("refGraphColour", v >= 1 && v <= 6 ? int (palette[v - 1]) : 0);
+            repaint();
+        }
+        else if (key == "refOpacity") // v0.84: Ajustes > Analyzer
+        {
+            const int pct = 100 - 10 * juce::jlimit (0, 9, v);
+            processor.setUiSetting ("refOpacity", pct);
+            refOpacityMul = float (pct) * 0.01f;
             repaint();
         }
     };
@@ -8429,9 +8442,11 @@ void SpectrumEditor::paint (juce::Graphics& g)
     {
     if (showReference)
     {
-        // v0.39: transparencia ajustable de la referencia (barras y curvas).
-        overlayCol = overlayCol.withAlpha (juce::jlimit (0.0f, 1.0f,
-            overlayCol.getFloatAlpha() * refOpacityMul));
+        // v0.84: transparencia de la referencia desde Ajustes > Analyzer
+        // (refOpacity 10..100 %, por defecto 100 % = aspecto habitual).
+        // El multiplicador va en CADA alfa de abajo: withAlpha() es absoluto,
+        // por eso el withAlpha inicial de v0.39 no tenia efecto real.
+        const float refMul = juce::jlimit (0.0f, 1.0f, refOpacityMul);
         const float floorDb = topDb() - rangeDb();
 
         if (shouldUseRta())
@@ -8484,11 +8499,11 @@ void SpectrumEditor::paint (juce::Graphics& g)
                     if (hI > 0)
                     {
                         const juce::Rectangle<int> barI (slotL + 1, topY, wI, hI);
-                        g.setColour (overlayCol.withAlpha (0.20f));
+                        g.setColour (overlayCol.withAlpha (0.20f * refMul));
                         g.fillRect (barI);
-                        g.setColour (overlayCol.withAlpha (0.95f));
+                        g.setColour (overlayCol.withAlpha (0.95f * refMul));
                         g.fillRect (barI.getX(), topY, barI.getWidth(), 2);
-                        g.setColour (overlayCol.withAlpha (0.55f));
+                        g.setColour (overlayCol.withAlpha (0.55f * refMul));
                         g.drawVerticalLine (barI.getX(), float (topY), float (bottomY));
                         g.drawVerticalLine (barI.getRight() - 1, float (topY), float (bottomY));
                     }
@@ -8497,13 +8512,13 @@ void SpectrumEditor::paint (juce::Graphics& g)
                 if (barThreads && showRms) // v0.76
                 {
                     juce::Path path = makeCurvePath (refRms.data(), n, centres, viewLo, viewHi, tiltDbPerOct);
-                    g.setColour (overlayCol.withAlpha (0.95f));
+                    g.setColour (overlayCol.withAlpha (0.95f * refMul));
                     g.strokePath (path, juce::PathStrokeType (1.5f));
                 }
                 else if (barThreads && showPeak) // v0.76
                 {
                     juce::Path path = makeCurvePath (refPeak.data(), n, centres, viewLo, viewHi, tiltDbPerOct);
-                    g.setColour (overlayCol.withAlpha (0.8f));
+                    g.setColour (overlayCol.withAlpha (0.8f * refMul));
                     g.strokePath (path, juce::PathStrokeType (1.1f));
                 }
             }
@@ -8521,11 +8536,11 @@ void SpectrumEditor::paint (juce::Graphics& g)
                         filled.lineTo (bounds.getRight(), graph.getBottom());
                         filled.lineTo (bounds.getX(), graph.getBottom());
                         filled.closeSubPath();
-                        g.setGradientFill (juce::ColourGradient (overlayCol.withAlpha (alpha), 0.0f, graph.getY(),
-                                                                 overlayCol.withAlpha (0.03f), 0.0f, graph.getBottom(), false));
+                        g.setGradientFill (juce::ColourGradient (overlayCol.withAlpha (alpha * refMul), 0.0f, graph.getY(),
+                                                                 overlayCol.withAlpha (0.03f * refMul), 0.0f, graph.getBottom(), false));
                         g.fillPath (filled);
                     }
-                    g.setColour (overlayCol.withAlpha (0.95f));
+                    g.setColour (overlayCol.withAlpha (0.95f * refMul));
                     g.strokePath (path, juce::PathStrokeType (thickness));
                 };
 
@@ -8584,9 +8599,9 @@ void SpectrumEditor::paint (juce::Graphics& g)
                     const float barWidth = freqGeom ? xForHz (high) - xForHz (low) : slot;
                     const float y = yForDb (db);
 
-                    g.setColour (overlayCol.withAlpha (0.20f));
+                    g.setColour (overlayCol.withAlpha (0.20f * refMul));
                     g.fillRect (x, y, std::max (1.0f, barWidth - 1.2f), graph.getBottom() - y);
-                    g.setColour (overlayCol.withAlpha (0.95f));
+                    g.setColour (overlayCol.withAlpha (0.95f * refMul));
                     g.fillRect (x, y, std::max (1.0f, barWidth - 1.2f), 2.0f);
                 }
             }
@@ -8605,11 +8620,11 @@ void SpectrumEditor::paint (juce::Graphics& g)
                         filled.lineTo (bounds.getRight(), graph.getBottom());
                         filled.lineTo (bounds.getX(), graph.getBottom());
                         filled.closeSubPath();
-                        g.setGradientFill (juce::ColourGradient (overlayCol.withAlpha (alpha), 0.0f, graph.getY(),
-                                                                 overlayCol.withAlpha (0.03f), 0.0f, graph.getBottom(), false));
+                        g.setGradientFill (juce::ColourGradient (overlayCol.withAlpha (alpha * refMul), 0.0f, graph.getY(),
+                                                                 overlayCol.withAlpha (0.03f * refMul), 0.0f, graph.getBottom(), false));
                         g.fillPath (filled);
                     }
-                    g.setColour (overlayCol.withAlpha (0.95f));
+                    g.setColour (overlayCol.withAlpha (0.95f * refMul));
                     g.strokePath (path, juce::PathStrokeType (thickness));
                 };
 
