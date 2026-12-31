@@ -10290,12 +10290,43 @@ void SpectrumEditor::timerCallback()
         {
             const double gainA = double (processor.getUiSetting ("canalMatchGainA", 0.0));
             const double gainB = double (processor.getUiSetting ("canalMatchGainB", 0.0));
-            if (std::abs (processor.mixGainDb() - float (gainA)) > 0.1f
-                || std::abs (processor.referenceStreamGainDb() - float (gainB)) > 0.1f)
+            bool mismatch = std::abs (processor.mixGainDb() - float (gainA)) > 0.1f
+                || std::abs (processor.referenceStreamGainDb() - float (gainB)) > 0.1f;
+
+            // v0.84 (fix Match): también mandan los gains de pista. La foto
+            // "índice:gain;..." trae solo la activa (match simple) o cada
+            // pista igualada (todas); si la activa no está en la foto o
+            // cualquier gain se alejó >0,1 dB, el icono se apaga.
+            {
+                const juce::String snap = processor.getUiSetting ("canalMatchTracks", juce::var()).toString();
+                if (snap.isNotEmpty())
+                {
+                    const int activeIdx = processor.activeReferenceIndex();
+                    bool activeInSnap = false;
+                    for (const auto& token : juce::StringArray::fromTokens (snap, ";", ""))
+                    {
+                        const int sep = token.indexOfChar (':');
+                        if (sep <= 0)
+                            continue;
+                        const int idx = token.substring (0, sep).getIntValue();
+                        const double expected = token.substring (sep + 1).getDoubleValue();
+                        if (idx == activeIdx)
+                            activeInSnap = true;
+                        if (idx < 0 || idx >= processor.referenceCount()
+                            || std::abs (processor.referenceGainDb (idx) - float (expected)) > 0.1f)
+                            mismatch = true;
+                    }
+                    if (! activeInSnap)
+                        mismatch = true;
+                }
+            }
+
+            if (mismatch)
             {
                 matchSingle = matchAll = false;
                 processor.setUiSetting ("canalMatchSingle", false);
                 processor.setUiSetting ("canalMatchAll", false);
+                processor.setUiSetting ("canalMatchTracks", juce::String());
             }
         }
         if (channelMonoIconBtn.getToggleState() != matchSingle)
@@ -14364,12 +14395,16 @@ void SpectrumEditor::applyLoudnessMatch (bool allReferences)
     processor.setUiSetting ("refStreamGain", processor.referenceStreamGainDb());
     menuGainA.setValue (processor.mixGainDb(), juce::dontSendNotification);
     menuGainB.setValue (processor.referenceStreamGainDb(), juce::dontSendNotification);
+    menuGainTrack.setValue (processor.referenceGainDb(), juce::dontSendNotification);
     // Encendido de los iconos de la tira: solo tras un Match aplicado; el
     // timer los apaga si las ganancias dejan de coincidir con las del match.
     processor.setUiSetting ("canalMatchSingle", ok && ! allReferences);
     processor.setUiSetting ("canalMatchAll", ok && allReferences);
     processor.setUiSetting ("canalMatchGainA", double (processor.mixGainDb()));
     processor.setUiSetting ("canalMatchGainB", double (processor.referenceStreamGainDb()));
+    // Foto de los gains de pista del match: el timer apaga el icono si
+    // cualquiera se aleja (antes no miraba el Track Gain).
+    processor.setUiSetting ("canalMatchTracks", ok ? processor.referenceGainsSnapshot (allReferences) : juce::String());
 
     status.setText (ok ? (allReferences ? scUtf8 ("Loudness match aplicado a todas las referencias")
                                        : scUtf8 ("Loudness match aplicado a la referencia activa"))
@@ -14388,9 +14423,9 @@ void SpectrumEditor::showLoudnessMatchMenu (juce::Button& target)
     menu.addItem (3, scUtf8 ("Match ambos al mas bajo"), true, modeId == 2);
     menu.addItem (4, scUtf8 ("Match referencia a -14 LUFS"), true, modeId == 3);
     menu.addSeparator();
-    menu.addItem (5, scUtf8 ("Match todas las pistas -> A"));
-    menu.addItem (6, scUtf8 ("Match todas las pistas -> B"));
-    menu.addItem (7, scUtf8 ("Match todas las pistas -> mas bajo"));
+    menu.addItem (5, scUtf8 ("Match todas las pistas -> A"), true, modeId == 0);
+    menu.addItem (6, scUtf8 ("Match todas las pistas -> B"), true, modeId == 1);
+    menu.addItem (7, scUtf8 ("Match todas las pistas -> mas bajo"), true, modeId == 2);
     menu.addSeparator();
     menu.addItem (8, scUtf8 ("Medir con RMS (en vez de LUFS)"), true,
                   bool (processor.getUiSetting ("matchRms", false)));

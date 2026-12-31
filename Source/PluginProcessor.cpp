@@ -3133,6 +3133,37 @@ void SpectrumProcessor::setReferenceGainDb (float decibels, int index)
     refRevision.fetch_add (1);
 }
 
+juce::String SpectrumProcessor::referenceGainsSnapshot (bool allReferences) const
+{
+    const juce::ScopedLock lock (refsLock);
+    juce::String out;
+    auto appendGain = [&out] (int index, float gainDb)
+    {
+        if (out.isNotEmpty())
+            out += ";";
+        out += juce::String (index) + ":" + juce::String (gainDb, 3);
+    };
+
+    if (allReferences)
+    {
+        for (int i = 0; i < int (references.size()); ++i)
+            if (references[size_t (i)] != nullptr)
+                appendGain (i, references[size_t (i)]->gainDb);
+    }
+    else if (active)
+    {
+        for (int i = 0; i < int (references.size()); ++i)
+        {
+            if (references[size_t (i)] == active)
+            {
+                appendGain (i, active->gainDb);
+                break;
+            }
+        }
+    }
+    return out;
+}
+
 bool SpectrumProcessor::matchReferenceLevel (LoudnessMatchMode mode)
 {
     const juce::ScopedLock lock (refsLock);
@@ -3203,9 +3234,14 @@ bool SpectrumProcessor::matchAllReferences (LoudnessMatchMode mode)
     if (rmsMode && mode == LoudnessMatchMode::ToLufs)
         return false;
 
+    // v0.84 (fix Match): nivel medido por referencia según el modo vigente.
+    // Antes "todas" usaba siempre LUFS aunque el interruptor RMS estuviera
+    // activo (el simple sí usaba RMS): se mezclaban escalas.
+    auto levelFor = [rmsMode] (const Reference& r) { return rmsMode ? r.levelDb : matchLufsFor (r); };
+
     if (mode == LoudnessMatchMode::ToB)
     {
-        const float refDb = active ? (rmsMode ? active->levelDb : matchLufsFor (*active)) : -120.0f;
+        const float refDb = active ? levelFor (*active) : -120.0f;
         if (! haveMix || ! std::isfinite (refDb) || refDb <= -119.0f)
             return false;
         mixGainDbValue.store (gain (refDb - mixDb));
@@ -3214,26 +3250,28 @@ bool SpectrumProcessor::matchAllReferences (LoudnessMatchMode mode)
 
     if (mode == LoudnessMatchMode::ToLowest)
     {
+        // Una sola medición por referencia (antes se medía dos veces) y
+        // con el nivel del modo vigente (RMS o LUFS).
+        struct Measured { Reference* ref; float level; };
+        std::vector<Measured> measured;
         float lowest = haveMix ? mixDb : 1.0e9f;
         for (const auto& r : references)
         {
             if (r == nullptr) continue;
-            const float lufs = matchLufsFor (*r);
-            if (std::isfinite (lufs) && lufs > -119.0f)
-                lowest = juce::jmin (lowest, lufs);
+            const float level = levelFor (*r);
+            if (std::isfinite (level) && level > -119.0f)
+            {
+                measured.push_back ({ r.get(), level });
+                lowest = juce::jmin (lowest, level);
+            }
         }
         if (lowest > 1.0e8f)
             return false;
 
         if (haveMix)
             mixGainDbValue.store (gain (lowest - mixDb));
-        for (const auto& r : references)
-        {
-            if (r == nullptr) continue;
-            const float lufs = matchLufsFor (*r);
-            if (std::isfinite (lufs) && lufs > -119.0f)
-                r->gainDb = gain (lowest - lufs);
-        }
+        for (const auto& m : measured)
+            m.ref->gainDb = gain (lowest - m.level);
         if (active)
             refGainDb.store (active->gainDb);
         refRevision.fetch_add (1);
@@ -3246,24 +3284,27 @@ bool SpectrumProcessor::matchAllReferences (LoudnessMatchMode mode)
         if (r == nullptr)
             continue;
 
-        const float lufs = matchLufsFor (*r);
-        if (! std::isfinite (lufs) || lufs <= -119.0f)
+        const float level = levelFor (*r);
+        if (! std::isfinite (level) || level <= -119.0f)
             continue;
 
         if (mode == LoudnessMatchMode::ToA)
         {
             if (! haveMix) continue;
-            r->gainDb = gain (mixDb - lufs);
+            r->gainDb = gain (mixDb - level);
         }
         else if (mode == LoudnessMatchMode::ToLufs)
         {
-            r->gainDb = gain (target - lufs);
+            r->gainDb = gain (target - level);
         }
         applied = true;
     }
 
     if (active)
         refGainDb.store (active->gainDb);
+    // Paridad con el simple: en modo a -14 LUFS también va la mezcla.
+    if (applied && mode == LoudnessMatchMode::ToLufs && haveMix)
+        mixGainDbValue.store (gain (target - mixDb));
     if (applied)
         refRevision.fetch_add (1);
     return applied;
@@ -4020,6 +4061,10 @@ void SpectrumProcessor::setStateInformation (const void* data, int sizeInBytes)
         const juce::ScopedLock lock (uiLock);
         uiSettings = u.isValid() ? u.createCopy() : juce::ValueTree ("UiSettings");
     }
+
+    // v0.84 (fix Match): restaurar el modo elegido; se guardaba en
+    // "refMatchMode" pero nadie lo leía y el atómico arrancaba en 0 (B -> A).
+    setLoudnessMatchMode (static_cast<LoudnessMatchMode> (int (getUiSetting ("refMatchMode", 0))));
 
     // Reference paths are stored; restoring audio is deferred to UI
     {

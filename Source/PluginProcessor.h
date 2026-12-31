@@ -338,6 +338,10 @@ public:
     // Per-reference output trim and a 5 second loudness match against the mix.
     float referenceGainDb (int index = -1) const;
     void setReferenceGainDb (float decibels, int index = -1);
+    // Foto "índice:gain;..." de los gains de pista tras un Match (solo la
+    // activa o todas): la tira CANAL la compara para apagar su icono si
+    // algún Track Gain se aleja del valor igualado.
+    juce::String referenceGainsSnapshot (bool allReferences) const;
     float mixLevelDb() const;
     float referenceLevelDb() const;
 

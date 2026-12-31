@@ -999,8 +999,11 @@ public:
     explicit ChannelIconButton (Kind k) : kind (k) {}
     juce::Colour accentColourValue = juce::Colour (0xff00e8ff); // acento del engranaje (default cian actual)
     std::function<void()> onRightClick; // v0.84: clic derecho abre el menu Match (como en la referencia)
-    void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isRightButtonDown()) { if (onRightClick) onRightClick(); } else juce::TextButton::mouseDown (e); }
-    void mouseUp (const juce::MouseEvent& e) override { if (! e.mods.isRightButtonDown()) juce::TextButton::mouseUp (e); }
+    // v0.84 (fix Match): Control+clic también abre el menú (lo promete el
+    // tooltip); en Windows no llega como botón derecho sino como
+    // Ctrl+izquierdo, y antes disparaba el Match directo.
+    void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isRightButtonDown() || e.mods.isCtrlDown()) { if (onRightClick) onRightClick(); } else juce::TextButton::mouseDown (e); }
+    void mouseUp (const juce::MouseEvent& e) override { if (! e.mods.isRightButtonDown() && ! e.mods.isCtrlDown()) juce::TextButton::mouseUp (e); }
 
     void paintButton (juce::Graphics& g, bool hover, bool down) override
     {

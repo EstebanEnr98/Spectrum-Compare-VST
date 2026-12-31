@@ -2276,9 +2276,9 @@ void ReferencePanel::showMatchMenu()
     menu.addItem (3, u8 ("Match ambos al mas bajo"), true, modeId == 2);
     menu.addItem (4, u8 ("Match referencia a -14 LUFS"), true, modeId == 3);
     menu.addSeparator();
-    menu.addItem (5, u8 ("Match todas las pistas -> A"));
-    menu.addItem (6, u8 ("Match todas las pistas -> B"));
-    menu.addItem (7, u8 ("Match todas las pistas -> mas bajo"));
+    menu.addItem (5, u8 ("Match todas las pistas -> A"), true, modeId == 0);
+    menu.addItem (6, u8 ("Match todas las pistas -> B"), true, modeId == 1);
+    menu.addItem (7, u8 ("Match todas las pistas -> mas bajo"), true, modeId == 2);
     menu.addSeparator();
     menu.addItem (8, u8 ("Medir con RMS (en vez de LUFS)"), true,
                   static_cast<bool> (processor.getUiSetting ("matchRms", false)));
@@ -2299,22 +2299,30 @@ void ReferencePanel::showMatchMenu()
 
                             using Mode = SpectrumProcessor::LoudnessMatchMode;
                             Mode mode = Mode::ToA;
-                            if (result == 2) mode = Mode::ToB;
-                            else if (result == 3) mode = Mode::ToLowest;
+                            // v0.84 (fix Match): 6/7 también; antes "todas
+                            // -> B / -> más bajo" caían en ToA.
+                            if (result == 2 || result == 6) mode = Mode::ToB;
+                            else if (result == 3 || result == 7) mode = Mode::ToLowest;
                             else if (result == 4) mode = Mode::ToLufs;
 
                             safe->processor.setLoudnessMatchMode (mode);
                             safe->processor.setUiSetting ("refMatchMode", int (mode));
 
-                            if (result <= 4)
-                                safe->processor.matchReferenceLevel (mode);
-                            else
-                                safe->processor.matchAllReferences (mode);
+                            const bool allRefs = result > 4;
+                            const bool ok = allRefs ? safe->processor.matchAllReferences (mode)
+                                                    : safe->processor.matchReferenceLevel (mode);
 
                             safe->processor.setUiSetting ("refMixGain",
                                                           safe->processor.mixGainDb());
                             safe->processor.setUiSetting ("refStreamGain",
                                                           safe->processor.referenceStreamGainDb());
+                            // Paridad con la tira CANAL: este Match también
+                            // enciende el parlante que corresponda.
+                            safe->processor.setUiSetting ("canalMatchSingle", ok && ! allRefs);
+                            safe->processor.setUiSetting ("canalMatchAll", ok && allRefs);
+                            safe->processor.setUiSetting ("canalMatchGainA", double (safe->processor.mixGainDb()));
+                            safe->processor.setUiSetting ("canalMatchGainB", double (safe->processor.referenceStreamGainDb()));
+                            safe->processor.setUiSetting ("canalMatchTracks", ok ? safe->processor.referenceGainsSnapshot (allRefs) : juce::String());
                             safe->updateControls();
                             safe->updateInfo();
                         });
@@ -2393,9 +2401,9 @@ void ReferencePanel::showReferenceMenu()
     levelMenu.addItem (402, u8 ("Match ambos al mas bajo"), true, matchMode == 2);
     levelMenu.addItem (403, u8 ("Match referencia a -14 LUFS"), true, matchMode == 3);
     levelMenu.addSeparator();
-    levelMenu.addItem (404, u8 ("Match todas las pistas -> A"));
-    levelMenu.addItem (405, u8 ("Match todas las pistas -> B"));
-    levelMenu.addItem (406, u8 ("Match todas las pistas -> mas bajo"));
+    levelMenu.addItem (404, u8 ("Match todas las pistas -> A"), true, matchMode == 0);
+    levelMenu.addItem (405, u8 ("Match todas las pistas -> B"), true, matchMode == 1);
+    levelMenu.addItem (406, u8 ("Match todas las pistas -> mas bajo"), true, matchMode == 2);
     levelMenu.addSeparator();
     levelMenu.addItem (410, u8 ("Fader A a 0 dB"), hasReference);
     levelMenu.addItem (411, u8 ("Fader B a 0 dB"), hasReference);
@@ -2664,9 +2672,14 @@ void ReferencePanel::showReferenceMenu()
                                 const Mode mode = static_cast<Mode> (result - 400);
                                 proc.setLoudnessMatchMode (mode);
                                 proc.setUiSetting ("refMatchMode", int (mode));
-                                proc.matchReferenceLevel (mode);
+                                const bool okSingle = proc.matchReferenceLevel (mode);
                                 proc.setUiSetting ("refMixGain", proc.mixGainDb());
                                 proc.setUiSetting ("refStreamGain", proc.referenceStreamGainDb());
+                                proc.setUiSetting ("canalMatchSingle", okSingle);
+                                proc.setUiSetting ("canalMatchAll", false);
+                                proc.setUiSetting ("canalMatchGainA", double (proc.mixGainDb()));
+                                proc.setUiSetting ("canalMatchGainB", double (proc.referenceStreamGainDb()));
+                                proc.setUiSetting ("canalMatchTracks", okSingle ? proc.referenceGainsSnapshot (false) : juce::String());
                             }
                             else if (result >= 404 && result <= 406)
                             {
@@ -2674,9 +2687,14 @@ void ReferencePanel::showReferenceMenu()
                                 const Mode mode = static_cast<Mode> (result - 404);
                                 proc.setLoudnessMatchMode (mode);
                                 proc.setUiSetting ("refMatchMode", int (mode));
-                                proc.matchAllReferences (mode);
+                                const bool okAll = proc.matchAllReferences (mode);
                                 proc.setUiSetting ("refMixGain", proc.mixGainDb());
                                 proc.setUiSetting ("refStreamGain", proc.referenceStreamGainDb());
+                                proc.setUiSetting ("canalMatchSingle", false);
+                                proc.setUiSetting ("canalMatchAll", okAll);
+                                proc.setUiSetting ("canalMatchGainA", double (proc.mixGainDb()));
+                                proc.setUiSetting ("canalMatchGainB", double (proc.referenceStreamGainDb()));
+                                proc.setUiSetting ("canalMatchTracks", okAll ? proc.referenceGainsSnapshot (true) : juce::String());
                             }
                             else if (result == 410)
                             {
