@@ -510,6 +510,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         if (key == "deltaView")   return deltaViewMode;
         if (key == "deltaRead")   return int (processor.getUiSetting ("deltaReadMode", 0));
         if (key == "deltaWindow") return int (processor.getUiSetting ("deltaWindow", 0));
+        if (key == "accent")    return juce::jlimit (0, 5, int (processor.getUiSetting ("uiAccent", 0))); // v0.84: Ajustes > General
         return 0;
     };
     settingsPanel.onCustomCombo = [this] (const juce::String& key, int v)
@@ -519,6 +520,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
         if      (key == "deltaView")   setDeltaViewMode (v);
         else if (key == "deltaRead")   { processor.setUiSetting ("deltaReadMode", v); repaint(); }
         else if (key == "deltaWindow") { processor.setUiSetting ("deltaWindow", v);   repaint(); }
+        else if (key == "accent")      setAccentColor (v); // v0.84: clampa 0..5, aplica y repinta
     };
 
     // Add all UI components
