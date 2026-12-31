@@ -5,6 +5,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 #include "../third_party/libebur128/ebur128.h"
 
@@ -617,6 +618,14 @@ public:
 private:
     // ---- DSP Objects (MeteringClone architecture) ----
     juce::AudioProcessorValueTreeState apvts;
+
+    // v0.84 opt CPU: tabla de punteros crudos APVTS por contenido de id
+    // (solo lectura tras el ctor; probing lineal, FNV-1a). param() se llama
+    // decenas de veces por bloque desde el hilo de audio y
+    // getRawParameterValue busca linealmente por string entre ~200
+    // parametros. Miss -> camino original (mismos valores).
+    struct ParamCacheEntry { std::string id; std::atomic<float>* raw = nullptr; };
+    std::array<ParamCacheEntry, 512> paramCache {};
 
     Spectrogram   spectrogram;
     DynamicRange  dr;

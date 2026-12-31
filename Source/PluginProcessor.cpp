@@ -441,6 +441,34 @@ SpectrumProcessor::SpectrumProcessor()
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "PARAMETERS", createParameterLayout())
 {
+    // v0.84 opt CPU: precarga de la tabla paramCache (ver PluginProcessor.h).
+    for (auto* p : getParameters())
+    {
+        if (p == nullptr)
+            continue;
+        auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*> (p);
+        if (withId == nullptr)
+            continue; // sin id JUCE: queda el camino original en param()
+        const juce::String& pid = withId->paramID;
+        if (pid.isEmpty())
+            continue;
+        const std::string key (pid.toRawUTF8());
+        size_t h = 1469598103934665603ull;
+        for (unsigned char c : key) { h ^= size_t (c); h *= 1099511628211ull; }
+        size_t slot = h & (paramCache.size() - 1);
+        while (paramCache[slot].raw != nullptr)
+        {
+            if (paramCache[slot].id == key)
+                break;
+            slot = (slot + 1) & (paramCache.size() - 1);
+        }
+        if (paramCache[slot].raw == nullptr)
+        {
+            paramCache[slot].id = key;
+            paramCache[slot].raw = apvts.getRawParameterValue (pid);
+        }
+    }
+
     specThread = std::make_unique<SpecDrainThread> (*this);
     specThread->startThread (juce::Thread::Priority::normal);
 }
@@ -1476,8 +1504,8 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     if (monHpOn || monLpOn || monBpOn)
     {
         const double monSr = juce::jmax (1.0, sampleRate.load());
-        const int slopeIdx = juce::jlimit (0, 7, int (getApvts().getRawParameterValue (ParamIDs::monitorSlope)->load() + 0.5f)); // v0.84: 12..96 dB/oct
-        monLinPhase = int (getApvts().getRawParameterValue (ParamIDs::monitorPhase)->load() + 0.5f) >= 1; // v0.84
+        const int slopeIdx = juce::jlimit (0, 7, int (param (ParamIDs::monitorSlope) + 0.5f)); // v0.84: 12..96 dB/oct (via cache v0.84 opt)
+        monLinPhase = int (param (ParamIDs::monitorPhase) + 0.5f) >= 1; // v0.84
         monHpSec = slopeIdx + 1;
         monLpSec = slopeIdx + 1;
         monBpSec = 2 * (slopeIdx + 1);
@@ -4635,6 +4663,28 @@ juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 // Helper methods
 float SpectrumProcessor::param (const char* id) const
 {
+    // v0.84 opt CPU: acceso indexado a la tabla precargada (FNV-1a sobre el
+    // contenido del id; la tabla es de solo lectura tras el ctor). Sin
+    // match, camino original. Valores identicos.
+    if (id != nullptr)
+    {
+        size_t h = 1469598103934665603ull;
+        for (const unsigned char* s = (const unsigned char*) id; *s != 0; ++s)
+        {
+            h ^= size_t (*s);
+            h *= 1099511628211ull;
+        }
+        size_t slot = h & (paramCache.size() - 1);
+        while (true)
+        {
+            const auto& e = paramCache[slot];
+            if (e.raw == nullptr)
+                break;
+            if (e.id == id)
+                return e.raw->load();
+            slot = (slot + 1) & (paramCache.size() - 1);
+        }
+    }
     if (auto* p = apvts.getRawParameterValue (id))
         return p->load();
     return 0.0f;

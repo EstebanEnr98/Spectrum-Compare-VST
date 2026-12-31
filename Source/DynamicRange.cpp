@@ -39,7 +39,7 @@ void DynamicRange::process (const float* left, const float* right, int numSample
         sumR += r2 - ringR[(size_t) idx];
         ringL[(size_t) idx] = l2;
         ringR[(size_t) idx] = r2;
-        idx = (idx + 1) % len;
+        if (++idx >= len) idx = 0; // v0.84 opt: misma secuencia que (idx+1)%len, sin division por muestra
 
         blockPeakL = std::max (blockPeakL, (float) std::fabs (l));
         blockPeakR = std::max (blockPeakR, (float) std::fabs (r));

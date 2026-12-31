@@ -61,7 +61,11 @@ void PeakMeter::process (const float* left, const float* right, int numSamples)
                 float accL = 0.0f, accR = 0.0f;
                 for (int t = 0; t < kTaps; ++t)
                 {
-                    const int idx = (histPos - t + kTaps * 4) % kTaps;
+                    // v0.84 opt: histPos,t < kTaps => un ajuste condicional da
+                    // el mismo indice que (histPos - t + 4*kTaps) % kTaps, sin
+                    // division por tap (misma suma, mismos valores TP).
+                    int idx = histPos - t;
+                    if (idx < 0) idx += kTaps;
                     accL += ph[(size_t) p][(size_t) t] * histL[(size_t) idx];
                     accR += ph[(size_t) p][(size_t) t] * histR[(size_t) idx];
                 }
@@ -70,7 +74,7 @@ void PeakMeter::process (const float* left, const float* right, int numSamples)
             }
         }
 
-        histPos = (histPos + 1) % kTaps;
+        if (++histPos >= kTaps) histPos = 0; // v0.84 opt: misma secuencia que % kTaps
 
         if (l >= 1.0f || l <= -1.0f) clipL = true;
         if (r >= 1.0f || r <= -1.0f) clipR = true;
