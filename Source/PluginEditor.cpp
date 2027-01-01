@@ -7447,7 +7447,21 @@ void SpectrumEditor::refreshStemPopup()
     stemPopup->soloIdx = stemSoloIdx;
     stemPopup->masterOn = processor.stemAuditionActive();
     const int w = 420;
-    stemPopup->setBounds (juce::jmax (0, getWidth() - w - 16), 120, w, stemPopup->idealHeight());
+    const int h = stemPopup->idealHeight();
+    if (! stemPopupPlaced)
+    {
+        stemPopup->setBounds (juce::jmax (0, getWidth() - w - 16), 120, w, h);
+        stemPopupPlaced = true;
+    }
+    else
+    {
+        auto b = stemPopup->getBounds();
+        b.setWidth (w);
+        b.setHeight (h);
+        b.setX (juce::jlimit (0, juce::jmax (0, getWidth() - w), b.getX()));
+        b.setY (juce::jlimit (0, juce::jmax (0, getHeight() - h), b.getY()));
+        stemPopup->setBounds (b);
+    }
     stemPopup->refresh();
 }
 

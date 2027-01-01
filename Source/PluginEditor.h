@@ -286,7 +286,7 @@ struct StemBankPopup : public juce::Component
 
         titleLbl.setFont (juce::Font (juce::FontOptions (15.0f)));
         titleLbl.setColour (juce::Label::textColourId, juce::Colour (0xffece5d3));
-        titleLbl.setText (scUtf8 ("Stems") + (refName.isNotEmpty() ? juce::String (" — ") + refName : juce::String()),
+        titleLbl.setText (scUtf8 ("Stems") + (refName.isNotEmpty() ? juce::String (" - ") + refName : juce::String()),
                           juce::dontSendNotification);
         infoLbl.setFont (juce::Font (juce::FontOptions (12.0f)));
         infoLbl.setColour (juce::Label::textColourId, juce::Colour (0xffa89f8d));
@@ -296,6 +296,8 @@ struct StemBankPopup : public juce::Component
                          juce::dontSendNotification);
         addAndMakeVisible (titleLbl);
         addAndMakeVisible (infoLbl);
+        titleLbl.setInterceptsMouseClicks (false, false); // el arrastre lo maneja el popup
+        infoLbl.setInterceptsMouseClicks (false, false);
 
         masterBtn.setButtonText (masterOn ? scUtf8 ("Audicion de stems: ON") : scUtf8 ("Audicion de stems: OFF"));
         masterBtn.setEnabled (hasEntry);
@@ -316,6 +318,7 @@ struct StemBankPopup : public juce::Component
         {
             auto solo = std::make_unique<juce::TextButton>();
             solo->setButtonText (labels[size_t (i)]);
+            solo->setTooltip (scUtf8 ("Escuchar solo este stem"));
             solo->setToggleState (soloIdx == i, juce::dontSendNotification);
             solo->setEnabled (hasEntry && masterOn);
             const int idx = i;
@@ -324,6 +327,7 @@ struct StemBankPopup : public juce::Component
             soloBtns.push_back (std::move (solo));
 
             auto mute = std::make_unique<juce::TextButton> (scUtf8 ("M"));
+            mute->setTooltip (scUtf8 ("Silenciar/restaurar este stem"));
             const bool muted = soloIdx < 0 && idx < int (gains.size()) && gains[size_t (idx)] <= 0.0f;
             mute->setToggleState (muted, juce::dontSendNotification);
             mute->setEnabled (hasEntry && masterOn && soloIdx < 0);
@@ -366,6 +370,32 @@ struct StemBankPopup : public juce::Component
     }
 
     int idealHeight() const { return 112 + int (labels.size()) * 30; }
+
+    // Arrastrar el popup desde el titulo/fondo (los botones hijos conservan sus clicks).
+    juce::Point<int> dragOffset;
+    bool dragging = false;
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isLeftButtonDown())
+        {
+            dragging = true;
+            dragOffset = e.getPosition();
+        }
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (! dragging || getParentComponent() == nullptr)
+            return;
+        auto* parent = getParentComponent();
+        const auto mouseInParent = getPosition() + e.getPosition();
+        const auto newPos = mouseInParent - dragOffset;
+        setTopLeftPosition (juce::jlimit (-(getWidth() - 80), parent->getWidth() - 80, newPos.x),
+                            juce::jlimit (0, juce::jmax (0, parent->getHeight() - 24), newPos.y));
+    }
+
+    void mouseUp (const juce::MouseEvent&) override { dragging = false; }
 };
 
 struct LayoutChooser : public juce::Component
@@ -1906,6 +1936,7 @@ private:
     int stemSoloIdx = -1;
     juce::String stemAudKey, stemAudPath, stemWatchPath, stemKeyCache;
     std::unique_ptr<StemBankPopup> stemPopup;
+    bool stemPopupPlaced = false; // Fase 1a.1: no recolocar el popup tras el primer show (arrastre)
     juce::File stemBankRoot() const;
     juce::String stemKeyForFile (const juce::File& f) const;
     juce::String currentStemKey();
