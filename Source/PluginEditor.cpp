@@ -6951,8 +6951,8 @@ void SpectrumEditor::loadStemBankIndex()
                     if (auto* st = obj->getProperty ("stems").getArray())
                         for (const auto& s : *st)
                             if (auto* so = s.getDynamicObject())
-                                e.stems.push_back ({ juce::String (so->getProperty ("role")),
-                                                       juce::String (so->getProperty ("file")) });
+                                e.stems.push_back ({ so->getProperty ("role").toString(),
+                                                       so->getProperty ("file").toString() });
                     if (e.key.isNotEmpty())
                         stemBank.push_back (std::move (e));
                 }
