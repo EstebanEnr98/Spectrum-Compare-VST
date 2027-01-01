@@ -7035,11 +7035,13 @@ juce::int64 SpectrumEditor::computeStemAlignmentOffset (const juce::File& refFil
     if (sr <= 0 || refLen <= 0)
         return 0;
 
-    auto readRefMono = [&reader, refCh] (i64 start, i64 len, std::vector<float>& out) -> bool
+    auto readRefMono = [&reader, refCh, refLen] (i64 start, i64 len, std::vector<float>& out) -> bool
     {
+        out.clear();
+        if (start < 0 || len <= 0 || start >= refLen)
+            return false;
+        len = std::min (len, refLen - start);
         out.assign (size_t (len), 0.0f);
-        if (len <= 0)
-            return true;
         juce::AudioBuffer<float> tmp (refCh, int (len));
         if (! reader->read (&tmp, int (start), int (len), 0, true, true))
             return false;
@@ -7137,8 +7139,10 @@ juce::int64 SpectrumEditor::computeStemAlignmentOffset (const juce::File& refFil
     i64 winLen = segLen + 2 * searchHalf + 64;
     if (winStart + winLen > refLen)
         winLen = refLen - winStart;
+    if (winLen <= segLen)
+        return approx;
     std::vector<float> refWin;
-    if (! readRefMono (winStart, winLen, refWin) || winLen <= segLen)
+    if (! readRefMono (winStart, winLen, refWin))
         return approx;
 
     const i64 D = 16;
@@ -7249,12 +7253,20 @@ void SpectrumEditor::loadStemEntryAudio (const StemBankEntry& entry)
         if (reader == nullptr || reader->numChannels <= 0)
             continue;
         const int len = int (reader->lengthInSamples);
-        juce::AudioBuffer<float> tmp (juce::jmin (2, int (reader->numChannels)), len);
-        if (! reader->read (&tmp, 0, len, 0, true, true))
-            continue;
         auto buf = std::make_unique<juce::AudioBuffer<float>> (2, len);
-        buf->copyFrom (0, 0, tmp, 0, 0, len);
-        buf->copyFrom (1, 0, tmp, tmp.getNumChannels() > 1 ? 1 : 0, 0, len);
+        if (reader->numChannels > 1)
+        {
+            if (! reader->read (buf.get(), 0, len, 0, true, true))
+                continue;
+        }
+        else
+        {
+            juce::AudioBuffer<float> tmp (1, len); // mono: duplicar recien al buffer final
+            if (! reader->read (&tmp, 0, len, 0, true, true))
+                continue;
+            buf->copyFrom (0, 0, tmp, 0, 0, len);
+            buf->copyFrom (1, 0, tmp, 0, 0, len);
+        }
         stemAudBuffers.push_back (std::move (buf));
         stemAudLabels.push_back (s.role);
         stemAudGains.push_back (1.0f);
@@ -7381,15 +7393,26 @@ void SpectrumEditor::refreshStemPopup()
             processor.clearStemAudition();
             if (auto* e = stemBankEntryForKey (key))
             {
-                loadStemEntryAudio (*e);
-                if (! e->aligned) // Fase 1a.1: entradas viejas, alinear la primera vez
+                try
                 {
-                    const int ai2 = processor.activeReferenceIndex();
-                    const juce::File refFile2 (ai2 >= 0 ? processor.referencePath (ai2) : juce::String());
-                    e->offsetSamples = computeStemAlignmentOffset (refFile2);
-                    e->aligned = true;
-                    stemAudOffset = e->offsetSamples;
-                    saveStemBankIndex();
+                    loadStemEntryAudio (*e);
+                    if (! e->aligned) // Fase 1a.1: entradas viejas, alinear la primera vez
+                    {
+                        const int ai2 = processor.activeReferenceIndex();
+                        const juce::File refFile2 (ai2 >= 0 ? processor.referencePath (ai2) : juce::String());
+                        e->offsetSamples = computeStemAlignmentOffset (refFile2);
+                        e->aligned = true;
+                        stemAudOffset = e->offsetSamples;
+                        saveStemBankIndex();
+                    }
+                }
+                catch (...)
+                {
+                    stemAudBuffers.clear();
+                    stemAudLabels.clear();
+                    stemAudGains.clear();
+                    stemSoloIdx = -1;
+                    stemAudOffset = 0;
                 }
             }
         }
@@ -7497,9 +7520,21 @@ void SpectrumEditor::importMultitrackFolder (const juce::File& refFile, const ju
                                     [&key] (const StemBankEntry& e) { return e.key == key; }),
                     stemBank.end());
     stemBank.push_back (std::move (entry));
-    loadStemEntryAudio (stemBank.back()); // Fase 1a.1: calcular el desplazamiento
-    stemBank.back().offsetSamples = computeStemAlignmentOffset (refFile);
-    stemBank.back().aligned = true;
+    try
+    {
+        loadStemEntryAudio (stemBank.back()); // Fase 1a.1: calcular el desplazamiento
+        stemBank.back().offsetSamples = computeStemAlignmentOffset (refFile);
+        stemBank.back().aligned = true;
+    }
+    catch (...)
+    {
+        // Hotfix crash: ante falta de memoria en la carga masiva, la entrada
+        // queda guardada sin alinear y se reintenta al abrir el popup.
+        stemAudBuffers.clear();
+        stemAudLabels.clear();
+        stemAudGains.clear();
+        stemBank.back().aligned = false;
+    }
     saveStemBankIndex();
 
     clearStemAuditionState();
