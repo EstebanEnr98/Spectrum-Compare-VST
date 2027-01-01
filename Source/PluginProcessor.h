@@ -217,6 +217,7 @@ public:
     int activeReferenceIndex() const;
     std::array<float, bins> referenceSpectrum() const;
     double referenceSampleRate() const;
+    juce::int64 referenceLengthSamples() const; // Fase 1a.1 stems: largo de la referencia activa
 
     // ---- Reference transport -------------------------------------------
     // The active region is the part of the file the user chose at load time

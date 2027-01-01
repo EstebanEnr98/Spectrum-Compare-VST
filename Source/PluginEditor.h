@@ -1891,9 +1891,16 @@ private:
     void clearRefBank();
     // ---- Fase 1a stems: banco portable por hash de contenido ----
     struct StemBankStem { juce::String role, file; };
-    struct StemBankEntry { juce::String key, name, origin; std::vector<StemBankStem> stems; };
+    struct StemBankEntry
+    {
+        juce::String key, name, origin;
+        std::vector<StemBankStem> stems;
+        juce::int64 offsetSamples = 0; // Fase 1a.1: mix_pos = stem_pos + offset
+        bool aligned = false;
+    };
     std::vector<StemBankEntry> stemBank;
     std::vector<std::unique_ptr<juce::AudioBuffer<float>>> stemAudBuffers;
+    juce::int64 stemAudOffset = 0; // Fase 1a.1: offset de la entrada cargada
     std::vector<juce::String> stemAudLabels;
     std::vector<float> stemAudGains;
     int stemSoloIdx = -1;
@@ -1903,11 +1910,12 @@ private:
     juce::String stemKeyForFile (const juce::File& f) const;
     juce::String currentStemKey();
     void loadStemBankIndex(); void saveStemBankIndex();
-    const StemBankEntry* stemBankEntryForKey (const juce::String& key);
+    StemBankEntry* stemBankEntryForKey (const juce::String& key); // no-const: refresh puede fijar el offset (1a.1)
     void showStemPopup(); void refreshStemPopup();
     void attachMultitrackToBank();
     void importMultitrackFolder (const juce::File& refFile, const juce::File& folder);
     void loadStemEntryAudio (const StemBankEntry& entry);
+    juce::int64 computeStemAlignmentOffset (const juce::File& refFile) const; // Fase 1a.1
     void rebuildStemAuditionMix();
     void clearStemAuditionState();
     static juce::String stemRoleForName (const juce::String& fileName);

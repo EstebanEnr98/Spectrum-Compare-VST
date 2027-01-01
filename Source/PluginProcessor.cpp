@@ -4534,6 +4534,12 @@ double SpectrumProcessor::referenceSampleRate() const
     return active ? active->sampleRate : sampleRate.load();
 }
 
+juce::int64 SpectrumProcessor::referenceLengthSamples() const
+{
+    const juce::ScopedLock lock (refsLock);
+    return active ? juce::int64 (active->audio.getNumSamples()) : juce::int64 (0);
+}
+
 //==============================================================================
 void SpectrumProcessor::setUiSetting (const juce::Identifier& key, const juce::var& value)
 {
