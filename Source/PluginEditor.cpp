@@ -8021,22 +8021,23 @@ namespace
 SpectrumEditor::ReferenceLibraryPanel::ReferenceLibraryPanel (SpectrumEditor& ownerRef)
     : owner (ownerRef)
 {
-    countLabel.setFont (juce::Font (juce::FontOptions (14.0f)).boldened());
+    countLabel.setFont (juce::Font (juce::FontOptions (15.0f)).boldened());
     countLabel.setColour (juce::Label::textColourId, juce::Colour (0xffd7d7d7));
     countLabel.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (countLabel);
 
-    detailLabel.setFont (juce::Font (juce::FontOptions (12.0f)));
+    detailLabel.setFont (juce::Font (juce::FontOptions (14.0f)));
     detailLabel.setColour (juce::Label::textColourId, juce::Colour (0xffb5b5b5));
     detailLabel.setJustificationType (juce::Justification::topLeft);
     addAndMakeVisible (detailLabel);
 
     tagsCaption.setText ("Tags:", juce::dontSendNotification);
-    tagsCaption.setFont (juce::Font (juce::FontOptions (12.0f)));
+    tagsCaption.setFont (juce::Font (juce::FontOptions (14.0f)));
     tagsCaption.setColour (juce::Label::textColourId, juce::Colour (0xff969696));
     tagsCaption.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (tagsCaption);
 
+    tagsEditor.setFont (juce::Font (juce::FontOptions (14.0f)));
     tagsEditor.setMultiLine (false);
     tagsEditor.setReturnKeyStartsNewLine (false);
     tagsEditor.setTextToShowWhenEmpty (scUtf8 ("ej.: pegadizo, para drive, con sub"), juce::Colour (0xff6d6d6d));
@@ -8058,6 +8059,7 @@ SpectrumEditor::ReferenceLibraryPanel::ReferenceLibraryPanel (SpectrumEditor& ow
     };
     tagsEditor.onFocusLost = [this] { owner.saveRefBank(); };
 
+    searchEditor.setFont (juce::Font (juce::FontOptions (14.0f)));
     searchEditor.setMultiLine (false);
     searchEditor.setReturnKeyStartsNewLine (false);
     searchEditor.setTextToShowWhenEmpty (scUtf8 ("Buscar nombre, artista, tag, genero..."), juce::Colour (0xff6d6d6d));
@@ -8123,14 +8125,14 @@ SpectrumEditor::ReferenceLibraryPanel::ReferenceLibraryPanel (SpectrumEditor& ow
     for (auto* l : { &genreList, &folderList, &keyList, &ratingList })
     {
         l->setMultipleSelectionEnabled (false);
-        l->setRowHeight (24);
+        l->setRowHeight (28); // letra legible sin ser enorme
         l->setColour (juce::ListBox::backgroundColourId, juce::Colour (0xff242424));
         l->setColour (juce::ListBox::outlineColourId, juce::Colour (0xff383838));
         l->setColour (juce::ListBox::textColourId, juce::Colour (0xffc9c9c9));
         addAndMakeVisible (*l);
     }
     mainList.setMultipleSelectionEnabled (false);
-    mainList.setRowHeight (38);
+    mainList.setRowHeight (42); // fila mas alta para la letra legible
     mainList.setColour (juce::ListBox::backgroundColourId, juce::Colour (0xff242424));
     mainList.setColour (juce::ListBox::outlineColourId, juce::Colour (0xff383838));
     mainList.setColour (juce::ListBox::textColourId, juce::Colour (0xffc9c9c9));
@@ -8153,7 +8155,7 @@ void SpectrumEditor::ReferenceLibraryPanel::paint (juce::Graphics& g)
     g.fillAll (juce::Colour (0xff1c1c1c));
 
     const juce::Colour headerCol (0xff8a8a8a);
-    g.setFont (juce::Font (juce::FontOptions (11.0f)).boldened());
+    g.setFont (juce::Font (juce::FontOptions (12.5f)).boldened()); // titulos legibles (antes 11)
     g.setColour (headerCol);
     const char* filterHeaders[] = { "GENERO", "CARPETA", "KEY", "VALORACION" };
     for (int i = 0; i < 4; ++i)
@@ -8182,11 +8184,11 @@ void SpectrumEditor::ReferenceLibraryPanel::resized()
     auto r = getLocalBounds().reduced (10, 8);
     auto toolbar = r.removeFromTop (28);
     r.removeFromTop (6);
-    auto headers = r.removeFromTop (18);
+    auto headers = r.removeFromTop (22);
     r.removeFromTop (4);
     auto bottom = r.removeFromBottom (30);
     r.removeFromBottom (6);
-    detailRect = r.removeFromBottom (76);
+    detailRect = r.removeFromBottom (86);
     r.removeFromBottom (8);
 
     const int filtersW = juce::jlimit (290, 410, getWidth() * 32 / 100);
@@ -8218,10 +8220,10 @@ void SpectrumEditor::ReferenceLibraryPanel::resized()
     placeBtn (addFilesButton, 152);
     countLabel.setBounds (toolbar.getX(), toolbar.getY(), juce::jmax (120, bx - toolbar.getX() - 6), 28);
 
-    detailLabel.setBounds (detailRect.getX(), detailRect.getY(), detailRect.getWidth(), 46);
-    const int tagsY = detailRect.getY() + 50;
-    tagsCaption.setBounds (detailRect.getX(), tagsY, 52, 24);
-    tagsEditor.setBounds (detailRect.getX() + 58, tagsY, detailRect.getWidth() - 58, 24);
+    detailLabel.setBounds (detailRect.getX(), detailRect.getY(), detailRect.getWidth(), 54);
+    const int tagsY = detailRect.getY() + 58;
+    tagsCaption.setBounds (detailRect.getX(), tagsY, 58, 26);
+    tagsEditor.setBounds (detailRect.getX() + 64, tagsY, detailRect.getWidth() - 64, 26);
 
     loadButton.setBounds (bottom.getX(), bottom.getY(), 152, 28);
     removeButton.setBounds (bottom.getX() + 158, bottom.getY(), 152, 28);
@@ -8515,7 +8517,7 @@ void SpectrumEditor::ReferenceLibraryPanel::paintListBoxItem (int row, juce::Gra
     if (row >= 0 && row < int (filtered.size()))
     {
         g.setColour (rowIsSelected ? juce::Colours::white : juce::Colour (0xffd7d7d7));
-        g.setFont (juce::Font (juce::FontOptions (13.0f)));
+        g.setFont (juce::Font (juce::FontOptions (14.0f)));
         g.drawText (owner.refBank[size_t (filtered[size_t (row)])].name,
                     juce::Rectangle<int> (8, 0, width - 16, height),
                     juce::Justification::centredLeft, false);
@@ -8572,14 +8574,14 @@ void SpectrumEditor::ReferenceLibraryPanel::drawRow (RowComponent& rc, juce::Gra
     // Nombre (+ subtitulo: tags, o artista si no hay tags).
     const juce::String subtitle = e.tags.isNotEmpty() ? e.tags : e.artist;
     g.setColour (mainText);
-    g.setFont (juce::Font (juce::FontOptions (13.0f)));
+    g.setFont (juce::Font (juce::FontOptions (14.0f)));
     if (subtitle.isNotEmpty())
     {
-        g.drawText (e.name, juce::Rectangle<int> (cols[0].getX() + 8, 3, cols[0].getWidth() - 14, 16),
+        g.drawText (e.name, juce::Rectangle<int> (cols[0].getX() + 8, 4, cols[0].getWidth() - 14, 18),
                     juce::Justification::centredLeft, false);
         g.setColour (dimText);
-        g.setFont (juce::Font (juce::FontOptions (10.5f)));
-        g.drawText (subtitle, juce::Rectangle<int> (cols[0].getX() + 8, 20, cols[0].getWidth() - 14, 14),
+        g.setFont (juce::Font (juce::FontOptions (12.0f)));
+        g.drawText (subtitle, juce::Rectangle<int> (cols[0].getX() + 8, 24, cols[0].getWidth() - 14, 15),
                     juce::Justification::centredLeft, false);
     }
     else
@@ -8588,7 +8590,7 @@ void SpectrumEditor::ReferenceLibraryPanel::drawRow (RowComponent& rc, juce::Gra
                     juce::Justification::centredLeft, false);
     }
 
-    g.setFont (juce::Font (juce::FontOptions (12.0f)));
+    g.setFont (juce::Font (juce::FontOptions (13.0f)));
     g.setColour (e.genre.isNotEmpty() ? mainText : dimText);
     g.drawText (e.genre.isEmpty() ? juce::String ("-") : e.genre,
                 juce::Rectangle<int> (cols[1].getX() + 6, 0, cols[1].getWidth() - 10, h),
@@ -8761,8 +8763,8 @@ void SpectrumEditor::ReferenceLibraryPanel::FilterModel::paintListBoxItem (int r
         g.setColour (text.startsWith ("(") ? juce::Colour (0xff7d7d7d)
                                            : juce::Colour (0xffc9c9c9));
     }
-    g.setFont (juce::Font (juce::FontOptions (12.0f)));
-    g.drawText (text, juce::Rectangle<int> (6, 0, g.getClipBounds().getWidth() - 10, height),
+    g.setFont (juce::Font (juce::FontOptions (14.0f)));
+    g.drawText (text, juce::Rectangle<int> (8, 0, g.getClipBounds().getWidth() - 12, height),
                 juce::Justification::centredLeft, false);
 }
 
@@ -8844,7 +8846,7 @@ SpectrumEditor::PresetLibraryPanel::PresetLibraryPanel (SpectrumEditor& ownerRef
     search.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff232323));
     search.setColour (juce::TextEditor::textColourId,       juce::Colour (0xffececec));
     search.setColour (juce::TextEditor::outlineColourId,    juce::Colour (0xff3a3a3a));
-    search.setFont (juce::Font (15.0f)); // v0.84: letra mas grande en la biblioteca
+    search.setFont (juce::Font (14.0f)); // v0.84: letra legible (un punto menor)
     search.onTextChange = [this] { rebuildRows(); };
     addAndMakeVisible (search);
 
@@ -8870,7 +8872,7 @@ SpectrumEditor::PresetLibraryPanel::PresetLibraryPanel (SpectrumEditor& ownerRef
     list.setColour (juce::ListBox::backgroundColourId, juce::Colour (0xff242424));
     list.setColour (juce::ListBox::outlineColourId,    juce::Colour (0xff3a3a3a));
     list.setMultipleSelectionEnabled (false);
-    list.setRowHeight (26); // v0.84: fila mas alta para la letra grande
+    list.setRowHeight (24); // v0.84: fila para letra 14 (un punto menor que antes)
     addAndMakeVisible (list);
 
     loadButton.setButtonText (scUtf8 ("Cargar preset"));
@@ -8884,7 +8886,7 @@ SpectrumEditor::PresetLibraryPanel::PresetLibraryPanel (SpectrumEditor& ownerRef
     addAndMakeVisible (attachButton);
 
     statusLabel.setColour (juce::Label::textColourId, juce::Colour (0xff9c9c9c));
-    statusLabel.setFont (juce::Font (14.0f)); // v0.84
+    statusLabel.setFont (juce::Font (13.0f)); // v0.84
     addAndMakeVisible (statusLabel);
 
     refreshLibrary();
@@ -9183,7 +9185,7 @@ void SpectrumEditor::PresetLibraryPanel::paintListBoxItem (int rowNumber, juce::
         return juce::Rectangle<int> (x0, 0, juce::jmax (0, x1 - x0), height);
     };
 
-    g.setFont (juce::FontOptions (15.0f)); // v0.84: letra mas grande, legible
+    g.setFont (juce::FontOptions (14.0f)); // v0.84: letra legible (un punto menor que el 15 anterior)
     auto drawCol = [&] (int c, const juce::String& t, juce::Colour col)
     {
         g.setColour (col);
@@ -9218,7 +9220,7 @@ void SpectrumEditor::PresetLibraryPanel::paint (juce::Graphics& g)
     static const float fr[] = { 0.0f, 0.24f, 0.38f, 0.50f, 0.58f, 0.65f, 0.71f, 0.79f, 0.87f, 1.0f };
     const auto listBounds = list.getBounds();
     const int ty = juce::jmax (2, listBounds.getY() - 22);
-    g.setFont (juce::FontOptions (13.0f, juce::Font::bold)); // v0.84: letra mas grande
+    g.setFont (juce::FontOptions (12.5f, juce::Font::bold)); // v0.84: titulos legibles (un punto menor)
     g.setColour (juce::Colour (0xff8f8f8f));
     for (int c = 0; c < 9; ++c)
     {
