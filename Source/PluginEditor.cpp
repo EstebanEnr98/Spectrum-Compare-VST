@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <functional>
 #include <cmath>
+#include <fstream>
 
 /* Release peakcheck marker
 0.23
@@ -7013,13 +7014,27 @@ juce::String SpectrumEditor::stemRoleForName (const juce::String& fileName)
     return juce::File (fileName).getFileNameWithoutExtension();
 }
 
-// Fase 1a.1: desplazamiento (samples de la referencia) a aplicar a los stems
-// para que coincidan con el mix: pos_mix = pos_stem + offset. Grueso por
-// primer audio sobre -50 dB relativos (mix vs suma de stems); refino por
-// correlacion normalizada (grueso paso 16 + fino sample a sample).
+void SpectrumEditor::stemDebugLog (const juce::String& msg) const
+{
+    const auto f = getUltimateReferenceDataDir().getChildFile ("StemDebug.log");
+    f.getParentDirectory().createDirectory();
+    std::ofstream out (f.getFullPathName().toStdString(), std::ios::app);
+    if (! out.is_open())
+        return;
+    out << juce::Time::getCurrentTime().formatted ("%H:%M:%S").toStdString()
+        << " " << msg.toStdString() << "\n";
+    out.flush();
+}
+
+// Fase 1a.1 v2: desplazamiento (samples de la referencia) a aplicar a los
+// stems para que coincidan con el mix: pos_mix = pos_stem + offset. El mix
+// se decodifica UNA sola vez en forma secuencial a mono (sin seeks ni
+// lecturas aleatorias). Grueso por primer audio sobre -50 dB relativos;
+// refino por correlacion normalizada (paso 16 + fino sample a sample).
 juce::int64 SpectrumEditor::computeStemAlignmentOffset (const juce::File& refFile) const
 {
     using i64 = juce::int64;
+    stemDebugLog ("compute: start ref=" + refFile.getFileName());
     if (stemAudBuffers.empty() || ! refFile.existsAsFile())
         return 0;
 
@@ -7027,75 +7042,66 @@ juce::int64 SpectrumEditor::computeStemAlignmentOffset (const juce::File& refFil
     fm.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (refFile));
     if (reader == nullptr || reader->numChannels <= 0 || reader->sampleRate <= 0)
+    {
+        stemDebugLog ("compute: no reader");
         return 0;
-
+    }
     const i64 sr = i64 (std::lround (reader->sampleRate));
     const i64 refLen = reader->lengthInSamples;
-    const int refCh = juce::jmin (2, int (reader->numChannels));
-    if (sr <= 0 || refLen <= 0)
+    stemDebugLog (juce::String::formatted ("compute: sr=%lld refLen=%lld ch=%d",
+                                           (long long) sr, (long long) refLen, int (reader->numChannels)));
+    if (sr <= 0 || refLen <= 0 || refLen > (i64 (1) << 27))
         return 0;
 
-    auto readRefMono = [&reader, refCh, refLen] (i64 start, i64 len, std::vector<float>& out) -> bool
+    std::vector<float> refMono;
     {
-        out.clear();
-        if (start < 0 || len <= 0 || start >= refLen)
-            return false;
-        len = std::min (len, refLen - start);
-        out.assign (size_t (len), 0.0f);
-        juce::AudioBuffer<float> tmp (refCh, int (len));
-        if (! reader->read (&tmp, int (start), int (len), 0, true, true))
-            return false;
-        const float* pl = tmp.getReadPointer (0);
-        const float* pr = refCh > 1 ? tmp.getReadPointer (1) : pl;
-        for (i64 i = 0; i < len; ++i)
-            out[size_t (i)] = 0.5f * (pl[i] + pr[i]);
-        return true;
-    };
-
-    const i64 blk = 1 << 18;
-    double peakRef = 0.0;
-    i64 firstRef = -1;
-    {
-        std::vector<float> b;
-        for (i64 s = 0; s < refLen; s += blk)
+        const int chUse = juce::jmin (2, int (reader->numChannels));
+        juce::AudioBuffer<float> tmp (chUse, int (refLen));
+        if (! reader->read (&tmp, 0, int (refLen), 0, true, true))
         {
-            if (! readRefMono (s, std::min (blk, refLen - s), b))
-                break;
-            for (float v : b)
-                peakRef = std::max (peakRef, double (std::abs (v)));
-        }
-        if (peakRef <= 0.0)
+            stemDebugLog ("compute: ref read failed");
             return 0;
-        const float thr = float (peakRef * 0.0031623); // -50 dB relativos al pico
-        for (i64 s = 0; s < refLen && firstRef < 0; s += blk)
-        {
-            if (! readRefMono (s, std::min (blk, refLen - s), b))
-                break;
-            for (i64 i = 0; i < i64 (b.size()); ++i)
-                if (std::abs (b[size_t (i)]) > thr)
-                {
-                    firstRef = s + i;
-                    break;
-                }
         }
+        refMono.assign (size_t (refLen), 0.0f);
+        const float* pl = tmp.getReadPointer (0);
+        const float* pr = chUse > 1 ? tmp.getReadPointer (1) : pl;
+        for (i64 i = 0; i < refLen; ++i)
+            refMono[size_t (i)] = 0.5f * (pl[i] + pr[i]);
     }
+    stemDebugLog ("compute: ref decoded");
+
+    double peakRef = 0.0;
+    for (float v : refMono)
+        peakRef = std::max (peakRef, double (std::abs (v)));
+    if (peakRef <= 0.0)
+        return 0;
+    const float thrRef = float (peakRef * 0.0031623); // -50 dB relativos al pico
+    i64 firstRef = -1;
+    for (i64 i = 0; i < refLen; ++i)
+        if (std::abs (refMono[size_t (i)]) > thrRef)
+        {
+            firstRef = i;
+            break;
+        }
     if (firstRef < 0)
         return 0;
 
     std::vector<const float*> ch0;
+    std::vector<i64> lens;
     i64 stemLen = 0;
     for (const auto& buf : stemAudBuffers)
     {
         ch0.push_back (buf->getReadPointer (0));
-        stemLen = std::max (stemLen, i64 (buf->getNumSamples()));
+        lens.push_back (i64 (buf->getNumSamples()));
+        stemLen = std::max (stemLen, lens.back());
     }
     if (stemLen <= 0)
         return 0;
-    auto stemSumAt = [&ch0, this] (i64 i) -> float
+    auto stemSumAt = [&ch0, &lens] (i64 i) -> float
     {
         double s = 0.0;
         for (size_t j = 0; j < ch0.size(); ++j)
-            if (i < i64 (stemAudBuffers[j]->getNumSamples()))
+            if (i < lens[j])
                 s += double (ch0[j][size_t (i)]);
         return float (s);
     };
@@ -7117,6 +7123,8 @@ juce::int64 SpectrumEditor::computeStemAlignmentOffset (const juce::File& refFil
         return 0;
 
     const i64 approx = firstRef - firstStem;
+    stemDebugLog (juce::String::formatted ("compute: firstRef=%lld firstStem=%lld approx=%lld",
+                                           (long long) firstRef, (long long) firstStem, (long long) approx));
 
     i64 segStart = firstStem + 2 * sr;
     if (segStart + 2 * sr > stemLen)
@@ -7133,17 +7141,15 @@ juce::int64 SpectrumEditor::computeStemAlignmentOffset (const juce::File& refFil
 
     const i64 searchHalf = sr; // +-1 s alrededor del offset grueso
     i64 winStart = segStart + approx - searchHalf;
-    if (winStart < 0)
-        winStart = 0;
+    winStart = juce::jlimit<i64> (0, std::max<i64> (0, refLen - 1), winStart);
     winStart &= ~i64 (15);
-    i64 winLen = segLen + 2 * searchHalf + 64;
-    if (winStart + winLen > refLen)
-        winLen = refLen - winStart;
+    const i64 winLen = std::min (segLen + 2 * searchHalf + 64, refLen - winStart);
+    stemDebugLog (juce::String::formatted ("compute: segStart=%lld segLen=%lld winStart=%lld winLen=%lld",
+                                           (long long) segStart, (long long) segLen,
+                                           (long long) winStart, (long long) winLen));
     if (winLen <= segLen)
         return approx;
-    std::vector<float> refWin;
-    if (! readRefMono (winStart, winLen, refWin))
-        return approx;
+    const float* refBase = refMono.data() + size_t (winStart);
 
     const i64 D = 16;
     const size_t segDec = size_t (segLen / D);
@@ -7151,7 +7157,7 @@ juce::int64 SpectrumEditor::computeStemAlignmentOffset (const juce::File& refFil
         return approx;
     std::vector<float> sd, rd;
     sd.assign (segDec, 0.0f);
-    rd.assign (refWin.size() / size_t (D), 0.0f);
+    rd.assign (size_t (winLen / D), 0.0f);
     for (size_t j = 0; j < segDec; ++j)
     {
         float a = 0.0f;
@@ -7163,7 +7169,7 @@ juce::int64 SpectrumEditor::computeStemAlignmentOffset (const juce::File& refFil
     {
         float a = 0.0f;
         for (i64 k = 0; k < D; ++k)
-            a += refWin[j * size_t (D) + size_t (k)];
+            a += refBase[j * size_t (D) + size_t (k)];
         rd[j] = a * (1.0f / float (D));
     }
     std::vector<double> preRd (rd.size() + 1, 0.0);
@@ -7200,12 +7206,14 @@ juce::int64 SpectrumEditor::computeStemAlignmentOffset (const juce::File& refFil
             bestLag = lag;
         }
     }
+    stemDebugLog (juce::String::formatted ("compute: coarse best=%lld score=%.3f",
+                                           (long long) bestLag, bestScore));
     if (bestScore <= 0.0)
         return approx;
 
-    std::vector<double> preF (refWin.size() + 1, 0.0);
-    for (size_t j = 0; j < refWin.size(); ++j)
-        preF[j + 1] = preF[j] + double (refWin[j]) * double (refWin[j]);
+    std::vector<double> preF (size_t (winLen) + 1, 0.0);
+    for (i64 j = 0; j < winLen; ++j)
+        preF[size_t (j) + 1] = preF[size_t (j)] + double (refBase[size_t (j)]) * double (refBase[size_t (j)]);
     double energySeg = 0.0;
     for (float v : stemSeg)
         energySeg += double (v) * double (v);
@@ -7216,11 +7224,11 @@ juce::int64 SpectrumEditor::computeStemAlignmentOffset (const juce::File& refFil
     for (i64 lag = bestLag - (D - 1); lag <= bestLag + (D - 1); ++lag)
     {
         const i64 rs = segStart + lag - winStart;
-        if (rs < 0 || rs + segLen > i64 (refWin.size()))
+        if (rs < 0 || rs + segLen > winLen)
             continue;
         double dot = 0.0;
         for (i64 i = 0; i < segLen; ++i)
-            dot += double (stemSeg[size_t (i)]) * double (refWin[size_t (rs + i)]);
+            dot += double (stemSeg[size_t (i)]) * double (refBase[size_t (rs + i)]);
         const double refE = preF[size_t (rs + segLen)] - preF[size_t (rs)];
         if (refE <= 0.0)
             continue;
@@ -7231,11 +7239,15 @@ juce::int64 SpectrumEditor::computeStemAlignmentOffset (const juce::File& refFil
             bestFineLag = lag;
         }
     }
-    return bestFineScore > 0.0 ? bestFineLag : bestLag;
+    const i64 result = bestFineScore > 0.0 ? bestFineLag : bestLag;
+    stemDebugLog (juce::String::formatted ("compute: fine best=%lld score=%.3f result=%lld",
+                                           (long long) bestFineLag, bestFineScore, (long long) result));
+    return result;
 }
 
 void SpectrumEditor::loadStemEntryAudio (const StemBankEntry& entry)
 {
+    stemDebugLog ("loadEntry: key=" + entry.key + " stems=" + juce::String (int (entry.stems.size())));
     stemAudBuffers.clear();
     stemAudLabels.clear();
     stemAudGains.clear();
@@ -7268,6 +7280,7 @@ void SpectrumEditor::loadStemEntryAudio (const StemBankEntry& entry)
             buf->copyFrom (1, 0, tmp, 0, 0, len);
         }
         stemAudBuffers.push_back (std::move (buf));
+        stemDebugLog ("  loaded " + s.file + " len=" + juce::String (len));
         stemAudLabels.push_back (s.role);
         stemAudGains.push_back (1.0f);
     }
@@ -7457,6 +7470,7 @@ void SpectrumEditor::attachMultitrackToBank()
                           [this, chooser, refFile] (const juce::FileChooser& fc)
                           {
                               const juce::File folder = fc.getResult();
+                              stemDebugLog ("attach: folder=" + folder.getFullPathName());
                               if (folder.exists())
                                   importMultitrackFolder (refFile, folder);
                           });
@@ -7465,6 +7479,7 @@ void SpectrumEditor::attachMultitrackToBank()
 void SpectrumEditor::importMultitrackFolder (const juce::File& refFile, const juce::File& folder)
 {
     const juce::String key = stemKeyForFile (refFile);
+    stemDebugLog ("import: ref=" + refFile.getFullPathName() + " key=" + key);
     if (key.isEmpty())
         return;
 
@@ -7486,6 +7501,7 @@ void SpectrumEditor::importMultitrackFolder (const juce::File& refFile, const ju
         found.push_back ({ f, stemRoleForName (f.getFileName()) });
     }
 
+    stemDebugLog ("import: found " + juce::String (int (found.size())) + " audio files");
     if (found.empty())
     {
         juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
@@ -7511,6 +7527,7 @@ void SpectrumEditor::importMultitrackFolder (const juce::File& refFile, const ju
             ++n;
         }
     }
+    stemDebugLog ("import: copied " + juce::String (int (entry.stems.size())) + " files");
     if (entry.stems.empty())
     {
         dir.deleteRecursively();
@@ -7522,8 +7539,10 @@ void SpectrumEditor::importMultitrackFolder (const juce::File& refFile, const ju
     stemBank.push_back (std::move (entry));
     try
     {
+        stemDebugLog ("import: loading stems for alignment");
         loadStemEntryAudio (stemBank.back()); // Fase 1a.1: calcular el desplazamiento
         stemBank.back().offsetSamples = computeStemAlignmentOffset (refFile);
+        stemDebugLog ("import: offset=" + juce::String ((double) stemBank.back().offsetSamples));
         stemBank.back().aligned = true;
     }
     catch (...)

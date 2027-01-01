@@ -1916,6 +1916,7 @@ private:
     void importMultitrackFolder (const juce::File& refFile, const juce::File& folder);
     void loadStemEntryAudio (const StemBankEntry& entry);
     juce::int64 computeStemAlignmentOffset (const juce::File& refFile) const; // Fase 1a.1
+    void stemDebugLog (const juce::String& msg) const; // Fase 1a.1: diagnostico a StemDebug.log
     void rebuildStemAuditionMix();
     void clearStemAuditionState();
     static juce::String stemRoleForName (const juce::String& fileName);
