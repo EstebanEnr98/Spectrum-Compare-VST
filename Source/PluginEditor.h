@@ -276,13 +276,14 @@ struct StemBankPopup : public juce::Component
 
     juce::Label titleLbl, infoLbl;
     juce::TextButton masterBtn, attachBtn, closeBtn;
-    std::vector<std::unique_ptr<juce::TextButton>> soloBtns, muteBtns;
+    std::vector<std::unique_ptr<juce::TextButton>> soloBtns, muteBtns, nameBtns;
 
     void refresh()
     {
         removeAllChildren();
         soloBtns.clear();
         muteBtns.clear();
+        nameBtns.clear();
 
         titleLbl.setFont (juce::Font (juce::FontOptions (15.0f)));
         titleLbl.setColour (juce::Label::textColourId, juce::Colour (0xffece5d3));
@@ -301,6 +302,12 @@ struct StemBankPopup : public juce::Component
 
         masterBtn.setButtonText (masterOn ? scUtf8 ("Audicion de stems: ON") : scUtf8 ("Audicion de stems: OFF"));
         masterBtn.setEnabled (hasEntry);
+        masterBtn.setClickingTogglesState (true);
+        masterBtn.setToggleState (masterOn, juce::dontSendNotification);
+        masterBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
+        masterBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffff9f1a));
+        masterBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffd7d7d7));
+        masterBtn.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff201405));
         masterBtn.onClick = [this] { if (onMaster) onMaster(); };
         addAndMakeVisible (masterBtn);
 
@@ -316,21 +323,47 @@ struct StemBankPopup : public juce::Component
 
         for (int i = 0; i < int (labels.size()); ++i)
         {
-            auto solo = std::make_unique<juce::TextButton>();
-            solo->setButtonText (labels[size_t (i)]);
-            solo->setTooltip (scUtf8 ("Escuchar solo este stem"));
+            const int idx = i;
+            const juce::Colour btnOff (0xff2b2b2b), btnTxtOff (0xffd7d7d7);
+            const juce::Colour soloOn (0xffff9f1a), muteOn (0xffd8443c), txtOnDark (0xff201405);
+
+            auto solo = std::make_unique<juce::TextButton> (scUtf8 ("S"));
+            solo->setTooltip (scUtf8 ("Solo: escuchar solo este stem"));
+            solo->setClickingTogglesState (true);
             solo->setToggleState (soloIdx == i, juce::dontSendNotification);
             solo->setEnabled (hasEntry && masterOn);
-            const int idx = i;
+            solo->setColour (juce::TextButton::buttonColourId, btnOff);
+            solo->setColour (juce::TextButton::buttonOnColourId, soloOn);
+            solo->setColour (juce::TextButton::textColourOffId, btnTxtOff);
+            solo->setColour (juce::TextButton::textColourOnId, txtOnDark);
             solo->onClick = [this, idx] { if (onSolo) onSolo (idx); };
             addAndMakeVisible (*solo);
             soloBtns.push_back (std::move (solo));
 
+            auto name = std::make_unique<juce::TextButton>();
+            name->setButtonText (labels[size_t (i)]);
+            name->setTooltip (scUtf8 ("Escuchar solo este stem"));
+            name->setClickingTogglesState (true);
+            name->setToggleState (soloIdx == i, juce::dontSendNotification);
+            name->setEnabled (hasEntry && masterOn);
+            name->setColour (juce::TextButton::buttonColourId, btnOff);
+            name->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff8a5a1a));
+            name->setColour (juce::TextButton::textColourOffId, btnTxtOff);
+            name->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+            name->onClick = [this, idx] { if (onSolo) onSolo (idx); };
+            addAndMakeVisible (*name);
+            nameBtns.push_back (std::move (name));
+
             auto mute = std::make_unique<juce::TextButton> (scUtf8 ("M"));
             mute->setTooltip (scUtf8 ("Silenciar/restaurar este stem"));
             const bool muted = soloIdx < 0 && idx < int (gains.size()) && gains[size_t (idx)] <= 0.0f;
+            mute->setClickingTogglesState (true);
             mute->setToggleState (muted, juce::dontSendNotification);
             mute->setEnabled (hasEntry && masterOn && soloIdx < 0);
+            mute->setColour (juce::TextButton::buttonColourId, btnOff);
+            mute->setColour (juce::TextButton::buttonOnColourId, muteOn);
+            mute->setColour (juce::TextButton::textColourOffId, btnTxtOff);
+            mute->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
             mute->onClick = [this, idx] { if (onMute) onMute (idx); };
             addAndMakeVisible (*mute);
             muteBtns.push_back (std::move (mute));
@@ -361,7 +394,10 @@ struct StemBankPopup : public juce::Component
             auto r = area.removeFromTop (26);
             auto mr = r.removeFromRight (34);
             r.removeFromRight (6);
-            soloBtns[size_t (i)]->setBounds (r);
+            auto sr = r.removeFromLeft (34);
+            r.removeFromLeft (6);
+            soloBtns[size_t (i)]->setBounds (sr);
+            nameBtns[size_t (i)]->setBounds (r);
             muteBtns[size_t (i)]->setBounds (mr);
             area.removeFromTop (4);
         }
