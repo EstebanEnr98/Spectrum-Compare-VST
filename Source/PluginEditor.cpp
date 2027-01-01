@@ -7379,6 +7379,50 @@ void SpectrumEditor::showStemPopup()
             }
             refreshStemPopup();
         };
+        // Fase 1a.1: ajuste fino del desplazamiento (persistente por cancion).
+        auto applyOffsetDelta = [this] (juce::int64 delta)
+        {
+            stemAudOffset += delta;
+            if (auto* e = stemBankEntryForKey (stemAudKey))
+            {
+                e->offsetSamples = stemAudOffset;
+                e->aligned = true;
+                saveStemBankIndex();
+            }
+            stemDebugLog ("nudge: offset=" + juce::String ((double) stemAudOffset));
+            if (processor.stemAuditionActive())
+                rebuildStemAuditionMix();
+            refreshStemPopup();
+        };
+        stemPopup->onNudgeSamples = [applyOffsetDelta] (int d) { applyOffsetDelta (juce::int64 (d)); };
+        stemPopup->onNudgeMs = [this, applyOffsetDelta] (double ms)
+        {
+            const double srNow = processor.referenceSampleRate();
+            const double srUse = srNow > 0.0 ? srNow : 44100.0;
+            applyOffsetDelta (juce::int64 (std::llround (ms * srUse / 1000.0)));
+        };
+        stemPopup->onRecalc = [this]
+        {
+            if (stemAudBuffers.empty())
+                return;
+            const int ai3 = processor.activeReferenceIndex();
+            const juce::File refFile3 (ai3 >= 0 ? processor.referencePath (ai3) : juce::String());
+            try
+            {
+                const juce::int64 off = computeStemAlignmentOffset (refFile3);
+                stemAudOffset = off;
+                if (auto* e = stemBankEntryForKey (stemAudKey))
+                {
+                    e->offsetSamples = off;
+                    e->aligned = true;
+                    saveStemBankIndex();
+                }
+                if (processor.stemAuditionActive())
+                    rebuildStemAuditionMix();
+            }
+            catch (...) {}
+            refreshStemPopup();
+        };
     }
     stemPopup->setVisible (true);
     stemPopup->toFront (true);
@@ -7444,6 +7488,8 @@ void SpectrumEditor::refreshStemPopup()
     }
     stemPopup->labels = stemAudLabels;
     stemPopup->gains = stemAudGains;
+    stemPopup->offsetSamples = stemAudOffset; // Fase 1a.1 ajuste fino
+    stemPopup->sampleRate = processor.referenceSampleRate();
     stemPopup->soloIdx = stemSoloIdx;
     stemPopup->masterOn = processor.stemAuditionActive();
     const int w = 420;

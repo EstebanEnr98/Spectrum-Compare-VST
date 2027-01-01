@@ -273,9 +273,16 @@ struct StemBankPopup : public juce::Component
 
     std::function<void()> onClose, onAttach, onMaster;
     std::function<void(int)> onMute, onSolo;
+    std::function<void(double)> onNudgeMs; // ajuste fino: ms (signo = direccion en la linea de tiempo)
+    std::function<void(int)> onNudgeSamples;
+    std::function<void()> onRecalc;
 
     juce::Label titleLbl, infoLbl;
-    juce::TextButton masterBtn, attachBtn, closeBtn;
+    juce::TextButton masterBtn, attachBtn, closeBtn, recalcBtn;
+    juce::TextButton nudgeM10ms, nudgeM1ms, nudgeM1, nudgeP1, nudgeP1ms, nudgeP10ms;
+    juce::Label offsetLbl;
+    juce::int64 offsetSamples = 0;
+    double sampleRate = 44100.0;
     std::vector<std::unique_ptr<juce::TextButton>> soloBtns, muteBtns, nameBtns;
 
     void refresh()
@@ -368,6 +375,52 @@ struct StemBankPopup : public juce::Component
             addAndMakeVisible (*mute);
             muteBtns.push_back (std::move (mute));
         }
+
+        // Fase 1a.1: ajuste fino manual del desplazamiento (se guarda por cancion).
+        offsetLbl.setFont (juce::Font (juce::FontOptions (12.0f)));
+        offsetLbl.setJustificationType (juce::Justification::centred);
+        offsetLbl.setColour (juce::Label::textColourId, juce::Colour (0xffa89f8d));
+        {
+            const double srUse = sampleRate > 0.0 ? sampleRate : 44100.0;
+            offsetLbl.setText (hasEntry ? juce::String::formatted (scUtf8 ("Ajuste fino: %+lld samples (%+.3f s)"),
+                                                                   (long long) offsetSamples,
+                                                                   double (offsetSamples) / srUse)
+                                        : scUtf8 ("Ajuste fino: -"),
+                               juce::dontSendNotification);
+        }
+        addAndMakeVisible (offsetLbl);
+        offsetLbl.setInterceptsMouseClicks (false, false);
+
+        auto setupNudge = [this] (juce::TextButton& b, const char* txt, const char* tip)
+        {
+            b.setButtonText (scUtf8 (txt));
+            b.setTooltip (scUtf8 (tip));
+            b.setEnabled (hasEntry);
+            b.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
+            b.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffd7d7d7));
+            addAndMakeVisible (b);
+        };
+        setupNudge (nudgeM10ms, "-10 ms", "Mover stems 10 ms antes");
+        setupNudge (nudgeM1ms, "-1 ms", "Mover stems 1 ms antes");
+        setupNudge (nudgeM1, "-1", "Mover stems 1 sample antes");
+        setupNudge (nudgeP1, "+1", "Mover stems 1 sample despues");
+        setupNudge (nudgeP1ms, "+1 ms", "Mover stems 1 ms despues");
+        setupNudge (nudgeP10ms, "+10 ms", "Mover stems 10 ms despues");
+        nudgeM10ms.onClick = [this] { if (onNudgeMs) onNudgeMs (-10.0); };
+        nudgeM1ms.onClick = [this] { if (onNudgeMs) onNudgeMs (-1.0); };
+        nudgeM1.onClick = [this] { if (onNudgeSamples) onNudgeSamples (-1); };
+        nudgeP1.onClick = [this] { if (onNudgeSamples) onNudgeSamples (1); };
+        nudgeP1ms.onClick = [this] { if (onNudgeMs) onNudgeMs (1.0); };
+        nudgeP10ms.onClick = [this] { if (onNudgeMs) onNudgeMs (10.0); };
+
+        recalcBtn.setButtonText (scUtf8 ("Recalcular alineacion automatica"));
+        recalcBtn.setTooltip (scUtf8 ("Vuelve a calcular el desplazamiento desde cero"));
+        recalcBtn.setEnabled (hasEntry);
+        recalcBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
+        recalcBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffd7d7d7));
+        recalcBtn.onClick = [this] { if (onRecalc) onRecalc(); };
+        addAndMakeVisible (recalcBtn);
+
         resized();
     }
 
@@ -401,11 +454,31 @@ struct StemBankPopup : public juce::Component
             muteBtns[size_t (i)]->setBounds (mr);
             area.removeFromTop (4);
         }
+        area.removeFromTop (6);
+        offsetLbl.setBounds (area.removeFromTop (18));
+        area.removeFromTop (4);
+        {
+            auto nr = area.removeFromTop (26);
+            juce::TextButton* btns[6] = { &nudgeM10ms, &nudgeM1ms, &nudgeM1, &nudgeP1, &nudgeP1ms, &nudgeP10ms };
+            const int widths[6] = { 62, 58, 44, 44, 58, 62 };
+            const int gap = 6;
+            int total = gap * 5;
+            for (int wdt : widths)
+                total += wdt;
+            auto row2 = nr.withX (nr.getX() + (nr.getWidth() - total) / 2);
+            for (int i = 0; i < 6; ++i)
+            {
+                btns[i]->setBounds (row2.removeFromLeft (widths[i]));
+                row2.removeFromLeft (gap);
+            }
+        }
+        area.removeFromTop (4);
+        recalcBtn.setBounds (area.removeFromTop (26));
         area.removeFromTop (4);
         closeBtn.setBounds (area.removeFromTop (26));
     }
 
-    int idealHeight() const { return 112 + int (labels.size()) * 30; }
+    int idealHeight() const { return 212 + int (labels.size()) * 30; }
 
     // Arrastrar el popup desde el titulo/fondo (los botones hijos conservan sus clicks).
     juce::Point<int> dragOffset;
