@@ -233,6 +233,7 @@ public:
     std::function<void (bool)> onAuditionChanged;
     std::function<void()> onCloseRequested;
     std::function<void()> onLibraryRequested; // v0.84: abre la biblioteca de referencias
+    std::function<void()> onStemsRequested; // Fase 1a stems: popup del banco de stems
 
     void refreshFromProcessor();
     void paint (juce::Graphics&) override;

@@ -207,6 +207,12 @@ public:
     bool hasLoadedReference() const;
     juce::String referenceName (int index) const;
     juce::String referencePath (int index) const; // v0.82: ruta del archivo del slot
+    // Stems Fase 1a: mezcla de stems pre-renderizada para audicion (el largo
+    // se valida contra la referencia activa; sin buffer valido queda
+    // inactivo y el camino de audio es identico al de siempre).
+    void setStemAuditionBuffer (std::shared_ptr<juce::AudioBuffer<float>> buf);
+    void clearStemAudition();
+    bool stemAuditionActive() const { return stemAuditionOn.load (std::memory_order_relaxed); }
     juce::String activeReferenceName() const;
     int activeReferenceIndex() const;
     std::array<float, bins> referenceSpectrum() const;
@@ -811,6 +817,9 @@ private:
     ebur128_state* refLoudnessState = nullptr;
     const Reference* refLoudnessOwner = nullptr;
     std::shared_ptr<Reference> cachedActiveRef; // v0.84 (glitches): solo hilo de audio; ultima activa obtenida con lock, se reutiliza si el try_lock falla
+    std::shared_ptr<juce::AudioBuffer<float>> stemBufShared; // Fase 1a stems: protegido por refsLock
+    std::shared_ptr<juce::AudioBuffer<float>> cachedStemBuf; // Fase 1a stems: solo hilo de audio
+    std::atomic<bool> stemAuditionOn { false }; // Fase 1a stems
     int refLoudnessChannels = 0;
     size_t refLoudnessSamples = 0;
     std::atomic<float> refLufsIntegratedLive{-120.0f};

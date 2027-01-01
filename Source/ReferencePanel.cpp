@@ -2447,6 +2447,7 @@ void ReferencePanel::showReferenceMenu()
     menu.addItem (950, u8 ("Vista por bandas (mezcla / ref / delta)"), true, bandView);
     menu.addItem (970, u8 ("Ver fingerprint de la referencia"), hasReference);
     menu.addItem (971, u8 ("Biblioteca de referencias...")); // v0.84
+    menu.addItem (972, u8 ("Stems de la referencia..."), hasReference); // Fase 1a stems
     menu.addSubMenu (u8 ("Sets de referencias"), setsMenu);
     menu.addSeparator();
     menu.addSubMenu (u8 ("Cues: marcar, ir, borrar"), cueMenu);
@@ -2486,6 +2487,12 @@ void ReferencePanel::showReferenceMenu()
                             {
                                 if (safe->onLibraryRequested != nullptr)
                                     safe->onLibraryRequested();
+                                return;
+                            }
+                            if (result == 972) // Fase 1a stems: banco + audicion (ventana del editor)
+                            {
+                                if (safe->onStemsRequested != nullptr)
+                                    safe->onStemsRequested();
                                 return;
                             }
                             if (result == 961)

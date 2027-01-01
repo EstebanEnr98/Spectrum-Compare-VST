@@ -1444,6 +1444,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     referenceSlots.onAddSlotToBank = [this] (int index) { addSlotReferenceToBank (index); }; // v0.82
     loadRefBank(); // v0.82
     loadPresetMeta(); // v0.84: metadatos de presets (PresetMeta.json)
+    loadStemBankIndex(); // Fase 1a stems: banco portable (StemBank/index.json)
 
     // Restore the reference transport preferences.
     processor.setReferenceLoop (bool (processor.getUiSetting ("refLoop", true)));
@@ -1467,6 +1468,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
 
     referencePanel.onCloseRequested = [this] { showReferencePane (false); };
     referencePanel.onLibraryRequested = [this] { showReferenceLibrary(); }; // v0.84
+    referencePanel.onStemsRequested = [this] { showStemPopup(); }; // Fase 1a stems
 
     ab.onClick = [this]
     {
@@ -6864,6 +6866,389 @@ bool SpectrumEditor::buildMixProfile (BankEntry& mix) const
 // v0.84: metadatos de presets (PresetMeta.json junto a ReferenceBank.json).
 // Se llenan adjuntando un audio una vez en la Biblioteca de presets y quedan
 // guardados sin necesidad del archivo original.
+// ---- Fase 1a stems: banco portable por hash de contenido + multitracks ----
+juce::File SpectrumEditor::stemBankRoot() const
+{
+    return getUltimateReferenceDataDir().getChildFile ("StemBank");
+}
+
+juce::String SpectrumEditor::stemKeyForFile (const juce::File& f) const
+{
+    // FNV-1a 64 sobre el tamano + primer/ultimo 1 MB: clave de contenido
+    // estable entre PCs sin leer el archivo entero.
+    const juce::int64 total = f.getSize();
+    if (total <= 0)
+        return juce::String();
+    juce::FileInputStream in (f);
+    if (! in.setPosition (0))
+        return juce::String();
+    unsigned long long h = 1469598103934665603ull;
+    auto mix = [&h] (const void* ptr, size_t n)
+    {
+        const auto* b = static_cast<const unsigned char*> (ptr);
+        for (size_t i = 0; i < n; ++i)
+        {
+            h ^= b[i];
+            h *= 1099511628211ull;
+        }
+    };
+    std::vector<char> buf (1024 * 1024);
+    auto readChunk = [&] (juce::int64 pos, juce::int64 len)
+    {
+        in.setPosition (pos);
+        juce::int64 left = len;
+        while (left > 0)
+        {
+            const int got = in.read (buf.data(), int (std::min<juce::int64> (left, juce::int64 (buf.size()))));
+            if (got <= 0)
+                break;
+            mix (buf.data(), size_t (got));
+            left -= got;
+        }
+    };
+    readChunk (0, std::min<juce::int64> (total, 1 << 20));
+    if (total > (1 << 20))
+        readChunk (total - (1 << 20), 1 << 20);
+    {
+        unsigned char tb[8];
+        for (int i = 0; i < 8; ++i)
+            tb[i] = static_cast<unsigned char> ((total >> (8 * i)) & 0xff);
+        mix (tb, sizeof (tb));
+    }
+    return juce::String::formatted ("%016llx", h);
+}
+
+juce::String SpectrumEditor::currentStemKey()
+{
+    const int idx = processor.activeReferenceIndex();
+    if (idx < 0)
+        return juce::String();
+    const juce::String path = processor.referencePath (idx);
+    if (path.isEmpty())
+        return juce::String();
+    if (path == stemAudPath && stemKeyCache.isNotEmpty())
+        return stemKeyCache;
+    stemAudPath = path;
+    stemKeyCache = stemKeyForFile (juce::File (path));
+    return stemKeyCache;
+}
+
+void SpectrumEditor::loadStemBankIndex()
+{
+    stemBank.clear();
+    const auto file = stemBankRoot().getChildFile ("index.json");
+    if (! file.existsAsFile())
+        return;
+    if (auto parsed = juce::JSON::parse (file.loadFileAsString()))
+        if (auto* arr = parsed.getArray())
+            for (const auto& item : *arr)
+                if (auto* obj = item.getDynamicObject())
+                {
+                    StemBankEntry e;
+                    e.key = obj->getProperty ("key");
+                    e.name = obj->getProperty ("name");
+                    e.origin = obj->getProperty ("origin");
+                    if (auto* st = obj->getProperty ("stems").getArray())
+                        for (const auto& s : *st)
+                            if (auto* so = s.getDynamicObject())
+                                e.stems.push_back ({ juce::String (so->getProperty ("role")),
+                                                       juce::String (so->getProperty ("file")) });
+                    if (e.key.isNotEmpty())
+                        stemBank.push_back (std::move (e));
+                }
+}
+
+void SpectrumEditor::saveStemBankIndex()
+{
+    juce::Array<juce::var> arr;
+    for (const auto& e : stemBank)
+    {
+        juce::Array<juce::var> st;
+        for (const auto& s : e.stems)
+        {
+            auto* o = new juce::DynamicObject();
+            o->setProperty ("role", s.role);
+            o->setProperty ("file", s.file);
+            st.add (juce::var (o));
+        }
+        auto* o = new juce::DynamicObject();
+        o->setProperty ("key", e.key);
+        o->setProperty ("name", e.name);
+        o->setProperty ("origin", e.origin);
+        o->setProperty ("stems", st);
+        arr.add (juce::var (o));
+    }
+    const auto file = stemBankRoot().getChildFile ("index.json");
+    file.getParentDirectory().createDirectory();
+    file.replaceWithText (juce::JSON::toString (juce::var (arr), true));
+}
+
+const SpectrumEditor::StemBankEntry* SpectrumEditor::stemBankEntryForKey (const juce::String& key)
+{
+    for (const auto& e : stemBank)
+        if (e.key == key)
+            return &e;
+    return nullptr;
+}
+
+juce::String SpectrumEditor::stemRoleForName (const juce::String& fileName)
+{
+    const juce::String n = fileName.toLowerCase();
+    auto has = [&n] (const char* w) { return n.contains (w); };
+    if (has ("kick") || has ("snare") || has ("hat") || has ("perc") || has ("drum") || has ("tom") || has ("clap"))
+        return "drums";
+    if (has ("bass") || has ("sub"))
+        return "bass";
+    if (has ("vocal") || has ("vox") || has ("voice") || has ("lead"))
+        return "vocals";
+    if (has ("guitar") || has ("piano") || has ("keys") || has ("synth") || has ("pad")
+        || has ("string") || has ("brass") || has ("other") || has ("music"))
+        return "other";
+    if (has ("mix") || has ("master") || has ("full"))
+        return "mix";
+    return juce::File (fileName).getFileNameWithoutExtension();
+}
+
+void SpectrumEditor::loadStemEntryAudio (const StemBankEntry& entry)
+{
+    stemAudBuffers.clear();
+    stemAudLabels.clear();
+    stemAudGains.clear();
+    stemSoloIdx = -1;
+    const auto dir = stemBankRoot().getChildFile (entry.key);
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    for (const auto& s : entry.stems)
+    {
+        const juce::File f = dir.getChildFile (s.file);
+        if (! f.existsAsFile())
+            continue;
+        std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (f));
+        if (reader == nullptr || reader->numChannels <= 0)
+            continue;
+        const int len = int (reader->lengthInSamples);
+        juce::AudioBuffer<float> tmp (juce::jmin (2, int (reader->numChannels)), len);
+        if (! reader->read (&tmp, 0, len, 0, true, true))
+            continue;
+        auto buf = std::make_unique<juce::AudioBuffer<float>> (2, len);
+        buf->copyFrom (0, 0, tmp, 0, 0, len);
+        buf->copyFrom (1, 0, tmp, tmp.getNumChannels() > 1 ? 1 : 0, 0, len);
+        stemAudBuffers.push_back (std::move (buf));
+        stemAudLabels.push_back (s.role);
+        stemAudGains.push_back (1.0f);
+    }
+}
+
+void SpectrumEditor::rebuildStemAuditionMix()
+{
+    if (stemAudBuffers.empty() || stemAudKey.isEmpty())
+    {
+        processor.clearStemAudition();
+        return;
+    }
+    int len = 0;
+    for (const auto& b : stemAudBuffers)
+        len = juce::jmax (len, b->getNumSamples());
+    auto mixBuf = std::make_shared<juce::AudioBuffer<float>> (2, len);
+    for (int i = 0; i < int (stemAudBuffers.size()); ++i)
+    {
+        if (stemSoloIdx >= 0 && i != stemSoloIdx)
+            continue;
+        const float g = stemSoloIdx >= 0 ? 1.0f : stemAudGains[size_t (i)];
+        if (g <= 0.0f)
+            continue;
+        const auto& src = *stemAudBuffers[size_t (i)];
+        const int n = src.getNumSamples();
+        juce::AudioBuffer<float> gained (src);
+        if (g != 1.0f)
+            gained.applyGain (g);
+        mixBuf->addFrom (0, 0, gained, 0, 0, n);
+        mixBuf->addFrom (1, 0, gained, 1, 0, n);
+    }
+    processor.setStemAuditionBuffer (mixBuf);
+}
+
+void SpectrumEditor::clearStemAuditionState()
+{
+    stemAudBuffers.clear();
+    stemAudLabels.clear();
+    stemAudGains.clear();
+    stemSoloIdx = -1;
+    stemAudKey.clear();
+    processor.clearStemAudition();
+}
+
+void SpectrumEditor::showStemPopup()
+{
+    if (! stemPopup)
+    {
+        stemPopup = std::make_unique<StemBankPopup>();
+        addAndMakeVisible (*stemPopup);
+        stemPopup->onClose = [this] { if (stemPopup) stemPopup->setVisible (false); };
+        stemPopup->onAttach = [this] { attachMultitrackToBank(); };
+        stemPopup->onMaster = [this]
+        {
+            if (processor.stemAuditionActive())
+                processor.clearStemAudition();
+            else
+                rebuildStemAuditionMix();
+            refreshStemPopup();
+        };
+        stemPopup->onSolo = [this] (int i)
+        {
+            stemSoloIdx = stemSoloIdx == i ? -1 : i;
+            if (processor.stemAuditionActive())
+                rebuildStemAuditionMix();
+            refreshStemPopup();
+        };
+        stemPopup->onMute = [this] (int i)
+        {
+            if (i >= 0 && i < int (stemAudGains.size()))
+            {
+                float& g = stemAudGains[size_t (i)];
+                g = g > 0.0f ? 0.0f : 1.0f;
+                if (processor.stemAuditionActive())
+                    rebuildStemAuditionMix();
+            }
+            refreshStemPopup();
+        };
+    }
+    stemPopup->setVisible (true);
+    stemPopup->toFront (true);
+    refreshStemPopup();
+}
+
+void SpectrumEditor::refreshStemPopup()
+{
+    if (! stemPopup)
+        return;
+    const int idx = processor.activeReferenceIndex();
+    stemPopup->refName = idx >= 0 ? processor.referenceName (idx) : juce::String();
+    const juce::String key = currentStemKey();
+    stemPopup->hasEntry = false;
+    stemPopup->originText.clear();
+    if (key.isNotEmpty())
+    {
+        if (key != stemAudKey)
+        {
+            stemAudKey = key;
+            stemAudBuffers.clear();
+            stemAudLabels.clear();
+            stemAudGains.clear();
+            stemSoloIdx = -1;
+            processor.clearStemAudition();
+            if (auto* e = stemBankEntryForKey (key))
+                loadStemEntryAudio (*e);
+        }
+        if (auto* e = stemBankEntryForKey (key))
+        {
+            stemPopup->hasEntry = ! stemAudBuffers.empty();
+            stemPopup->originText = scUtf8 ("Origen: ") + e->origin + scUtf8 (" · ")
+                                  + juce::String (int (stemAudBuffers.size())) + scUtf8 (" stems");
+        }
+    }
+    stemPopup->labels = stemAudLabels;
+    stemPopup->gains = stemAudGains;
+    stemPopup->soloIdx = stemSoloIdx;
+    stemPopup->masterOn = processor.stemAuditionActive();
+    const int w = 420;
+    stemPopup->setBounds (juce::jmax (0, getWidth() - w - 16), 120, w, stemPopup->idealHeight());
+    stemPopup->refresh();
+}
+
+void SpectrumEditor::attachMultitrackToBank()
+{
+    const int idx = processor.activeReferenceIndex();
+    if (idx < 0)
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                 "Ultimate Reference",
+                                                 scUtf8 ("Carga una referencia primero."));
+        return;
+    }
+    const juce::File refFile (processor.referencePath (idx));
+    auto chooser = std::make_shared<juce::FileChooser> (
+        scUtf8 ("Carpeta del multitrack (stems de esta cancion)"),
+        refFile.getParentDirectory());
+    chooser->launchAsync (juce::FileBrowserComponent::canSelectDirectories
+                              | juce::FileBrowserComponent::openMode,
+                          [this, chooser, refFile] (const juce::FileChooser& fc)
+                          {
+                              const juce::File folder = fc.getResult();
+                              if (folder.exists())
+                                  importMultitrackFolder (refFile, folder);
+                          });
+}
+
+void SpectrumEditor::importMultitrackFolder (const juce::File& refFile, const juce::File& folder)
+{
+    const juce::String key = stemKeyForFile (refFile);
+    if (key.isEmpty())
+        return;
+
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    const double refSr = processor.referenceSampleRate();
+    struct Found { juce::File file; juce::String role; };
+    std::vector<Found> found;
+    for (const auto entry : juce::RangedDirectoryIterator (folder, true, "*"))
+    {
+        const juce::File f = entry.getFile();
+        if (f == refFile)
+            continue;
+        std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (f));
+        if (reader == nullptr || reader->numChannels <= 0)
+            continue;
+        if (refSr > 0.0 && std::abs (reader->sampleRate - refSr) > 0.5)
+            continue; // Fase 1a: la SR debe coincidir con la del mix (sin resampleo silencioso)
+        found.push_back ({ f, stemRoleForName (f.getFileName()) });
+    }
+
+    if (found.empty())
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                 "Ultimate Reference",
+                                                 scUtf8 ("No se encontraron archivos de audio de stems en esa carpeta "
+                                                         "(misma SR que el mix)."));
+        return;
+    }
+
+    const auto dir = stemBankRoot().getChildFile (key);
+    dir.createDirectory();
+    StemBankEntry entry;
+    entry.key = key;
+    entry.name = refFile.getFileNameWithoutExtension();
+    entry.origin = "user";
+    int n = 0;
+    for (const auto& fd : found)
+    {
+        const juce::String destName = juce::String (n + 1) + "_" + fd.file.getFileName();
+        if (fd.file.copyFileTo (dir.getChildFile (destName)))
+        {
+            entry.stems.push_back ({ fd.role, destName });
+            ++n;
+        }
+    }
+    if (entry.stems.empty())
+    {
+        dir.deleteRecursively();
+        return;
+    }
+    stemBank.erase (std::remove_if (stemBank.begin(), stemBank.end(),
+                                    [&key] (const StemBankEntry& e) { return e.key == key; }),
+                    stemBank.end());
+    stemBank.push_back (std::move (entry));
+    saveStemBankIndex();
+
+    clearStemAuditionState();
+    if (stemPopup)
+        refreshStemPopup();
+    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                             "Ultimate Reference",
+                                             scUtf8 ("Multitrack importado al banco: ")
+                                                 + juce::String (int (stemAudBuffers.size())) + scUtf8 (" stems."));
+}
+
 void SpectrumEditor::loadPresetMeta()
 {
     presetMeta.clear();
@@ -12247,6 +12632,22 @@ void SpectrumEditor::timerCallback()
     // FNV/signature gates self-heal on the first tick after restore.
     if (getPeer() != nullptr && getPeer()->isMinimised())
         return;
+
+    // Fase 1a stems: si cambia la referencia activa (slot o archivo), la
+    // audicion de stems deja de valer (el largo ya no coincide) y se apaga;
+    // el popup, si esta abierto, recarga para la nueva clave.
+    {
+        const int ai = processor.activeReferenceIndex();
+        const juce::String p = ai >= 0 ? processor.referencePath (ai) : juce::String();
+        if (p != stemWatchPath)
+        {
+            stemWatchPath = p;
+            if (processor.stemAuditionActive())
+                processor.clearStemAudition();
+            if (stemPopup != nullptr && stemPopup->isVisible())
+                refreshStemPopup();
+        }
+    }
 
     // v0.20: el analisis de abajo solo importa mientras la ventana esta
     // en pantalla - FL oculta el editor al cerrar el wrapper (no lo

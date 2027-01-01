@@ -258,6 +258,116 @@ struct LayoutTemplateDef
 
 // v0.84: selector de layout cuando no hay ningun modulo visible (como el
 // menu Snap de Windows 11): grilla de miniaturas; click aplica la plantilla.
+// Fase 1a stems: popup de audicion del banco de stems. El editor pone los
+// datos/ganancias y recibe los callbacks; el motor IA (Fase 1b) reutiliza
+// el mismo banco con origen "ai:<modelo>".
+struct StemBankPopup : public juce::Component
+{
+    juce::String refName;
+    bool hasEntry = false;
+    juce::String originText;
+    std::vector<juce::String> labels;
+    std::vector<float> gains;
+    int soloIdx = -1;
+    bool masterOn = false;
+
+    std::function<void()> onClose, onAttach, onMaster;
+    std::function<void(int)> onMute, onSolo;
+
+    juce::Label titleLbl, infoLbl;
+    juce::TextButton masterBtn, attachBtn, closeBtn;
+    std::vector<std::unique_ptr<juce::TextButton>> soloBtns, muteBtns;
+
+    void refresh()
+    {
+        removeAllChildren();
+        soloBtns.clear();
+        muteBtns.clear();
+
+        titleLbl.setFont (juce::Font (juce::FontOptions (15.0f)));
+        titleLbl.setColour (juce::Label::textColourId, juce::Colour (0xffece5d3));
+        titleLbl.setText (scUtf8 ("Stems") + (refName.isNotEmpty() ? juce::String (" — ") + refName : juce::String()),
+                          juce::dontSendNotification);
+        infoLbl.setFont (juce::Font (juce::FontOptions (12.0f)));
+        infoLbl.setColour (juce::Label::textColourId, juce::Colour (0xffa89f8d));
+        infoLbl.setText (hasEntry ? originText
+                                  : (refName.isNotEmpty() ? scUtf8 ("Sin stems en el banco para esta referencia")
+                                                          : scUtf8 ("Carga una referencia primero")),
+                         juce::dontSendNotification);
+        addAndMakeVisible (titleLbl);
+        addAndMakeVisible (infoLbl);
+
+        masterBtn.setButtonText (masterOn ? scUtf8 ("Audicion de stems: ON") : scUtf8 ("Audicion de stems: OFF"));
+        masterBtn.setEnabled (hasEntry);
+        masterBtn.onClick = [this] { if (onMaster) onMaster(); };
+        addAndMakeVisible (masterBtn);
+
+        attachBtn.setButtonText (hasEntry ? scUtf8 ("Reemplazar multitrack adjunto...")
+                                          : scUtf8 ("Adjuntar multitrack..."));
+        attachBtn.setEnabled (refName.isNotEmpty());
+        attachBtn.onClick = [this] { if (onAttach) onAttach(); };
+        addAndMakeVisible (attachBtn);
+
+        closeBtn.setButtonText (scUtf8 ("Cerrar"));
+        closeBtn.onClick = [this] { if (onClose) onClose(); };
+        addAndMakeVisible (closeBtn);
+
+        for (int i = 0; i < int (labels.size()); ++i)
+        {
+            auto solo = std::make_unique<juce::TextButton>();
+            solo->setButtonText (labels[size_t (i)]);
+            solo->setToggleState (soloIdx == i, juce::dontSendNotification);
+            solo->setEnabled (hasEntry && masterOn);
+            const int idx = i;
+            solo->onClick = [this, idx] { if (onSolo) onSolo (idx); };
+            addAndMakeVisible (*solo);
+            soloBtns.push_back (std::move (solo));
+
+            auto mute = std::make_unique<juce::TextButton> (scUtf8 ("M"));
+            const bool muted = soloIdx < 0 && idx < int (gains.size()) && gains[size_t (idx)] <= 0.0f;
+            mute->setToggleState (muted, juce::dontSendNotification);
+            mute->setEnabled (hasEntry && masterOn && soloIdx < 0);
+            mute->onClick = [this, idx] { if (onMute) onMute (idx); };
+            addAndMakeVisible (*mute);
+            muteBtns.push_back (std::move (mute));
+        }
+        resized();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (0xff211d18));
+        g.setColour (juce::Colour (0xff4a4234));
+        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 8.0f, 1.0f);
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced (12, 10);
+        titleLbl.setBounds (area.removeFromTop (22));
+        infoLbl.setBounds (area.removeFromTop (18));
+        area.removeFromTop (4);
+        auto row = area.removeFromTop (28);
+        masterBtn.setBounds (row.removeFromLeft (int (row.getWidth() * 0.55f)));
+        row.removeFromLeft (8);
+        attachBtn.setBounds (row);
+        area.removeFromTop (6);
+        for (int i = 0; i < int (soloBtns.size()); ++i)
+        {
+            auto r = area.removeFromTop (26);
+            auto mr = r.removeFromRight (34);
+            r.removeFromRight (6);
+            soloBtns[size_t (i)]->setBounds (r);
+            muteBtns[size_t (i)]->setBounds (mr);
+            area.removeFromTop (4);
+        }
+        area.removeFromTop (4);
+        closeBtn.setBounds (area.removeFromTop (26));
+    }
+
+    int idealHeight() const { return 112 + int (labels.size()) * 30; }
+};
+
 struct LayoutChooser : public juce::Component
 {
     std::array<LayoutTemplateDef, 6> templates {};
@@ -1779,6 +1889,28 @@ private:
     void chooseBankFiles();
     void chooseBankFolder();
     void clearRefBank();
+    // ---- Fase 1a stems: banco portable por hash de contenido ----
+    struct StemBankStem { juce::String role, file; };
+    struct StemBankEntry { juce::String key, name, origin; std::vector<StemBankStem> stems; };
+    std::vector<StemBankEntry> stemBank;
+    std::vector<std::unique_ptr<juce::AudioBuffer<float>>> stemAudBuffers;
+    std::vector<juce::String> stemAudLabels;
+    std::vector<float> stemAudGains;
+    int stemSoloIdx = -1;
+    juce::String stemAudKey, stemAudPath, stemWatchPath, stemKeyCache;
+    std::unique_ptr<StemBankPopup> stemPopup;
+    juce::File stemBankRoot() const;
+    juce::String stemKeyForFile (const juce::File& f) const;
+    juce::String currentStemKey();
+    void loadStemBankIndex(); void saveStemBankIndex();
+    const StemBankEntry* stemBankEntryForKey (const juce::String& key);
+    void showStemPopup(); void refreshStemPopup();
+    void attachMultitrackToBank();
+    void importMultitrackFolder (const juce::File& refFile, const juce::File& folder);
+    void loadStemEntryAudio (const StemBankEntry& entry);
+    void rebuildStemAuditionMix();
+    void clearStemAuditionState();
+    static juce::String stemRoleForName (const juce::String& fileName);
     void addSlotReferenceToBank (int slot);
     void showRefBankTable();
     void showReferenceLibrary(); // v0.84: ventana grande de biblioteca

@@ -1333,7 +1333,10 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // Se sigue con la ultima activa cacheada por este hilo (shared_ptr:
     // el objeto queda vivo hasta que un lock exitoso la reemplace).
     if (lock.isLocked())
+    {
         cachedActiveRef = active;
+        cachedStemBuf = stemBufShared; // Fase 1a stems (null si no se usa)
+    }
     else
         audioRefLockMisses.fetch_add (1, std::memory_order_relaxed);
     Reference* ref = cachedActiveRef ? cachedActiveRef.get() : nullptr;
@@ -1672,6 +1675,16 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     {
         refCh0 = ref->audio.getReadPointer (0);
         refCh1 = ref->audio.getNumChannels() > 1 ? ref->audio.getReadPointer (1) : refCh0;
+
+        // Fase 1a stems: la mezcla de stems (mismo largo que la referencia)
+        // reemplaza la fuente del render de B solo cuando la audicion de
+        // stems esta activa. Inactiva por defecto: ningun valor cambia.
+        if (stemAuditionOn.load (std::memory_order_relaxed) && cachedStemBuf != nullptr
+            && cachedStemBuf->getNumSamples() == ref->audio.getNumSamples())
+        {
+            refCh0 = cachedStemBuf->getReadPointer (0);
+            refCh1 = cachedStemBuf->getNumChannels() > 1 ? cachedStemBuf->getReadPointer (1) : refCh0;
+        }
     }
     const int regionSpan0 = regionLast - regionFirst;
     const int trimWrapped = (sampleTrim != 0 && regionSpan0 > 0)
@@ -4487,6 +4500,22 @@ int SpectrumProcessor::activeReferenceIndex() const
         if (references[size_t (i)] == active)
             return i;
     return -1;
+}
+
+void SpectrumProcessor::setStemAuditionBuffer (std::shared_ptr<juce::AudioBuffer<float>> buf)
+{
+    const juce::ScopedLock lock (refsLock);
+    const bool ok = buf != nullptr && active && buf->getNumChannels() >= 1
+                 && buf->getNumSamples() == active->audio.getNumSamples();
+    stemBufShared = ok ? std::move (buf) : nullptr;
+    stemAuditionOn.store (ok, std::memory_order_relaxed);
+}
+
+void SpectrumProcessor::clearStemAudition()
+{
+    const juce::ScopedLock lock (refsLock);
+    stemBufShared.reset();
+    stemAuditionOn.store (false, std::memory_order_relaxed);
 }
 
 std::array<float, SpectrumProcessor::bins> SpectrumProcessor::referenceSpectrum() const
