@@ -507,6 +507,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     };
     refOpacityMul = juce::jlimit (0.1f, 1.6f, float (int (processor.getUiSetting ("refOpacity", 100))) * 0.01f); // v0.84: Ajustes > Analyzer (defecto 100 %, maximo 160 %)
     { static const float menuSizes[] = { 17.0f, 20.0f, 23.0f, 26.0f }; menuLookAndFeel.itemFontSize = menuSizes[juce::jlimit (0, 3, int (processor.getUiSetting ("menuTextSizeIdx", 1)))]; } // v0.84: Ajustes > General (defecto Grande 20 px: la letra era poco legible)
+    partsMenuLookAndFeel.itemFontSize = 14.0f; // v0.84: menu de partes y renombre de stems, fijo chico (antes salia enorme)
     settingsPanel.customComboState = [this] (const juce::String& key) -> int
     {
         if (key == "eqAvg")     return eqAvgIdx; // v0.81
@@ -721,7 +722,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     juce::LookAndFeel::setDefaultLookAndFeel (&menuLookAndFeel); // v0.84: todo PopupMenu (engranaje, presets, references) usa el tema neutro, no el default azulado de JUCE
 
     // Style combo boxes
-    juce::ComboBox* comboBoxes[] = {&analyzerProfile, &mode, &hold, &refs, &genre, &element,
+    juce::ComboBox* comboBoxes[] = {&analyzerProfile, &mode, &hold, &refs, &element,
                                     &bands, &top, &range, &rate, &songs, &tilt, &anchor, &zoom, &detail, &channel, &axis, &graphHeight,
                                     &plotStyle, &smoothing, &presetAdapt, &meterPreset};
     for (auto* c : comboBoxes)
@@ -738,7 +739,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // Style buttons
     juce::Button* buttons[] = {&load, &ab, &add, &clear, &reset, &graphOnly, &settings,
                                &presetPrev, &presetNext, &presetActions, &saveButton, &favoriteButton,
-                               &undoButton, &redoButton, &editButton, &graphMenuToggle, &layoutButton,
+                               &undoButton, &redoButton, &editButton, &topStemsButton, &graphMenuToggle, &layoutButton,
                                &peakHoldButton,
                                &stereoButton, &monoButton, &sideButton, &hpFilterBtn, &bpFilterBtn, &lpFilterBtn, &filterBoxBtn, &tonalButton, &tonalOnlyButton,
                                &listenPresetBtns[0], &listenPresetBtns[1], &listenPresetBtns[2], &listenPresetBtns[3], &listenPresetBtns[4], &listenPresetBtns[5], // v0.84: misma gama neutra que HP/BP/LP (sin el azulado default de JUCE)
@@ -890,6 +891,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     // Sectioned instrument menu (same item IDs as the combo list). The stock
     // combo list still backs selection, saved sessions and tests; only the
     // opened popup is grouped with headers and the shared dark skin.
+    element.popupLookAndFeel = &partsMenuLookAndFeel; // v0.84: letra chica en el menu de partes
     element.buildMenu = [this] (juce::PopupMenu& menu)
     {
         const int selected = element.getSelectedId();
@@ -1303,6 +1305,12 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     editButton.setTooltip (scUtf8 ("Edit: permite modificar y sobrescribir presets guardados"));
     editButton.onClick = [this] { toggleEditMode(); };
     updateEditButton();
+
+    // v0.84: boton Stems en el lugar del combo General. El genero sigue
+    // existiendo como estado invisible (presets y burbujas lo usan por dentro).
+    genre.setVisible (false);
+    topStemsButton.setTooltip (scUtf8 ("Stems: abre el panel de stems del banco"));
+    topStemsButton.onClick = [this] { showStemPopup(); };
 
     graphMenuExpanded = bool (processor.getUiSetting ("graphMenuExpanded", false));
     graphMenuToggle.setClickingTogglesState (true);
@@ -6965,7 +6973,8 @@ void SpectrumEditor::loadStemBankIndex()
                         for (const auto& s : *st)
                             if (auto* so = s.getDynamicObject())
                                 e.stems.push_back ({ so->getProperty ("role").toString(),
-                                                       so->getProperty ("file").toString() });
+                                                       so->getProperty ("file").toString(),
+                                                       so->getProperty ("label").toString() }); // v0.84: nombre editable
                     if (e.key.isNotEmpty())
                         stemBank.push_back (std::move (e));
                 }
@@ -6982,6 +6991,7 @@ void SpectrumEditor::saveStemBankIndex()
             auto* o = new juce::DynamicObject();
             o->setProperty ("role", s.role);
             o->setProperty ("file", s.file);
+            o->setProperty ("label", s.label); // v0.84: nombre editable
             st.add (juce::var (o));
         }
         auto* o = new juce::DynamicObject();
@@ -7259,15 +7269,16 @@ void SpectrumEditor::loadStemEntryAudio (const StemBankEntry& entry)
 {
     stemDebugLog ("loadEntry: key=" + entry.key + " stems=" + juce::String (int (entry.stems.size())));
     stemAudBuffers.clear();
-    stemAudLabels.clear();
+    stemAudLabels.clear(); stemAudEntryIdx.clear(); // v0.84
     stemAudGains.clear();
     stemSoloStates.clear();
     stemAudOffset = entry.offsetSamples; // Fase 1a.1
     const auto dir = stemBankRoot().getChildFile (entry.key);
     juce::AudioFormatManager fm;
     fm.registerBasicFormats();
-    for (const auto& s : entry.stems)
+    for (int si = 0; si < int (entry.stems.size()); ++si)
     {
+        const auto& s = entry.stems[size_t (si)];
         const juce::File f = dir.getChildFile (s.file);
         if (! f.existsAsFile())
             continue;
@@ -7291,10 +7302,35 @@ void SpectrumEditor::loadStemEntryAudio (const StemBankEntry& entry)
         }
         stemAudBuffers.push_back (std::move (buf));
         stemDebugLog ("  loaded " + s.file + " len=" + juce::String (len));
-        stemAudLabels.push_back (s.role);
+        stemAudLabels.push_back (s.label.isNotEmpty() ? s.label : s.role); // v0.84: nombre editable
+        stemAudEntryIdx.push_back (si); // v0.84
         stemAudGains.push_back (1.0f);
     }
     stemSoloStates.assign (stemAudBuffers.size(), 0); // Fase 1b+: solo multiple, arranca vacio
+}
+
+void SpectrumEditor::renameStemLabel (int audIdx, const juce::String& newName)
+{
+    if (! juce::isPositiveAndBelow (audIdx, int (stemAudLabels.size()))
+        || audIdx >= int (stemAudEntryIdx.size()))
+        return;
+    const int si = stemAudEntryIdx[size_t (audIdx)];
+    auto* e = stemBankEntryForKey (stemAudKey);
+    if (e == nullptr || ! juce::isPositiveAndBelow (si, int (e->stems.size())))
+        return;
+    juce::String shown = newName.trim();
+    e->stems[size_t (si)].label = shown; // vacio = vuelve al nombre original (role)
+    if (shown.isEmpty())
+        shown = e->stems[size_t (si)].role;
+    saveStemBankIndex();
+    stemAudLabels[size_t (audIdx)] = shown;
+    stemDebugLog ("renameStem: fila=" + juce::String (audIdx) + " -> " + shown);
+    if (stemPopup)
+    {
+        stemPopup->labels = stemAudLabels;
+        if (audIdx < int (stemPopup->nameBtns.size()) && stemPopup->nameBtns[size_t (audIdx)] != nullptr)
+            stemPopup->nameBtns[size_t (audIdx)]->setButtonText (shown);
+    }
 }
 
 void SpectrumEditor::rebuildStemAuditionMix()
@@ -7407,6 +7443,7 @@ void SpectrumEditor::commitPendingStemOffset()
         stemPopup->offsetSamples = stemAudOffset;
         stemPopup->sampleRate = processor.referenceSampleRate();
         stemPopup->masterOn = processor.stemAuditionActive();
+        topStemsButton.setButtonText (stemPopup->masterOn ? juce::String ("Stems ON") : juce::String ("Stems")); // v0.84
         if (! stemPopup->offsetSliderDragging)
             refreshStemPopup(); // repinta master/origen confirmados (una vez por rafaga)
         else
@@ -7417,7 +7454,7 @@ void SpectrumEditor::commitPendingStemOffset()
 void SpectrumEditor::clearStemAuditionState()
 {
     stemAudBuffers.clear();
-    stemAudLabels.clear();
+    stemAudLabels.clear(); stemAudEntryIdx.clear(); // v0.84
     stemAudGains.clear();
     stemSoloStates.clear();
     stemAudOffset = 0;
@@ -7433,6 +7470,8 @@ void SpectrumEditor::showStemPopup()
         addAndMakeVisible (*stemPopup);
         stemPopup->onClose = [this] { if (stemPopup) stemPopup->setVisible (false); };
         stemPopup->onAttach = [this] { attachMultitrackToBank(); };
+        stemPopup->onRename = [this] (int i, const juce::String& n) { renameStemLabel (i, n); }; // v0.84
+        stemPopup->renameMenuLF = &partsMenuLookAndFeel; // v0.84: menu de partes con letra chica
         stemPopup->onAiGenerate = [this] { startStemAiGeneration(); }; // Fase 1b
         stemPopup->onAiCancel = [this] { if (stemAiJob) stemAiJob->cancel.store (true); };
         stemPopup->onMaster = [this]
@@ -7521,7 +7560,7 @@ void SpectrumEditor::refreshStemPopup()
         {
             stemAudKey = key;
             stemAudBuffers.clear();
-            stemAudLabels.clear();
+            stemAudLabels.clear(); stemAudEntryIdx.clear(); // v0.84
             stemAudGains.clear();
             stemSoloStates.clear();
             processor.clearStemAudition();
@@ -7543,7 +7582,7 @@ void SpectrumEditor::refreshStemPopup()
                 catch (...)
                 {
                     stemAudBuffers.clear();
-                    stemAudLabels.clear();
+                    stemAudLabels.clear(); stemAudEntryIdx.clear(); // v0.84
                     stemAudGains.clear();
                     stemSoloStates.clear();
                     stemAudOffset = 0;
@@ -7575,6 +7614,7 @@ void SpectrumEditor::refreshStemPopup()
     stemPopup->sampleRate = processor.referenceSampleRate();
     stemPopup->soloStates = stemSoloStates; // Fase 1b+: solo multiple
     stemPopup->masterOn = processor.stemAuditionActive();
+        topStemsButton.setButtonText (stemPopup->masterOn ? juce::String ("Stems ON") : juce::String ("Stems")); // v0.84
     const int w = 420;
     const int h = stemPopup->idealHeight();
     if (! stemPopupPlaced)
@@ -7693,7 +7733,7 @@ void SpectrumEditor::importMultitrackFolder (const juce::File& refFile, const ju
         // Hotfix crash: ante falta de memoria en la carga masiva, la entrada
         // queda guardada sin alinear y se reintenta al abrir el popup.
         stemAudBuffers.clear();
-        stemAudLabels.clear();
+        stemAudLabels.clear(); stemAudEntryIdx.clear(); // v0.84
         stemAudGains.clear();
         stemBank.back().aligned = false;
     }
@@ -10618,7 +10658,7 @@ void SpectrumEditor::resized()
     deltaButton.setBounds (299, 5, 36, 34);
     editButton.setBounds (312, 7, 48, 30);
 
-    genre.setBounds (364, 7, 82, 30);
+    topStemsButton.setBounds (364, 7, 82, 30); // v0.84: en el lugar del combo General
     element.setBounds (450, 7, 82, 30);
     favoriteButton.setBounds (536, 7, 30, 30);
     auto presetSpace = juce::Rectangle<int> (570, 7, getWidth() - 657, 30);
@@ -13389,6 +13429,7 @@ void SpectrumEditor::timerCallback()
     if (stemOffsetPending
         && juce::int64 (juce::Time::getMillisecondCounter()) - stemOffsetLastChangeMs >= 150)
         commitPendingStemOffset(); // Fase 1b+: debounce del ajuste fino de stems
+        { const juce::String wantStemsTxt = processor.stemAuditionActive() ? juce::String ("Stems ON") : juce::String ("Stems"); if (topStemsButton.getButtonText() != wantStemsTxt) topStemsButton.setButtonText (wantStemsTxt); } // v0.84: etiqueta al dia aun con el popup cerrado
 
     // v0.20: el analisis de abajo solo importa mientras la ventana esta
     // en pantalla - FL oculta el editor al cerrar el wrapper (no lo

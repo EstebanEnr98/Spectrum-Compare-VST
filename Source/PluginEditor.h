@@ -95,6 +95,7 @@ public:
     // skin and section headers while the combo keeps its plain item list (so
     // selected text, IDs and saved sessions are unchanged).
     std::function<void (juce::PopupMenu&)> buildMenu;
+    juce::LookAndFeel* popupLookAndFeel = nullptr; // v0.84: LF propio del menu (menu de partes: letra chica)
 
     SubtleCombo() { setAlpha (0.58f); }
     void mouseEnter (const juce::MouseEvent& e) override { setAlpha (1.0f); juce::ComboBox::mouseEnter (e); }
@@ -110,6 +111,8 @@ public:
 
         juce::PopupMenu menu;
         buildMenu (menu);
+        if (popupLookAndFeel != nullptr)
+            menu.setLookAndFeel (popupLookAndFeel);
 
         juce::Component::SafePointer<SubtleCombo> safe (this);
         menu.showMenuAsync (juce::PopupMenu::Options()
@@ -282,6 +285,8 @@ struct StemBankPopup : public juce::Component
 
     std::function<void()> onClose, onAttach, onMaster;
     std::function<void(int)> onMute, onSolo;
+    std::function<void(int, const juce::String&)> onRename; // v0.84: renombre de fila (libre o parte)
+    juce::LookAndFeel* renameMenuLF = nullptr; // v0.84: LF del menu de partes (letra chica)
     std::function<void()> onAiGenerate, onAiCancel; // Fase 1b: stems IA (Fission)
     bool aiRunning = false;
     bool aiHasUserEntry = false;
@@ -302,9 +307,13 @@ struct StemBankPopup : public juce::Component
     juce::int64 offsetSamples = 0;
     double sampleRate = 44100.0;
     std::vector<std::unique_ptr<juce::TextButton>> soloBtns, muteBtns, nameBtns;
+    std::unique_ptr<juce::TextEditor> renameEditor; // v0.84: editor inline de nombre de fila
+    int renameIdx = -1;
 
     void refresh()
     {
+        renameEditor.reset(); // v0.84: antes de removeAllChildren (si no, borra el editor y el unique_ptr queda colgado)
+        renameIdx = -1;
         removeAllChildren();
         soloBtns.clear();
         muteBtns.clear();
@@ -369,7 +378,8 @@ struct StemBankPopup : public juce::Component
 
             auto name = std::make_unique<juce::TextButton>();
             name->setButtonText (labels[size_t (i)]);
-            name->setTooltip (scUtf8 ("Solo: incluir/quitar este stem del solo (puede haber varios)"));
+            name->setTooltip (scUtf8 ("Solo: incluir/quitar este stem del solo. Doble clic o clic derecho: renombrar"));
+            name->addMouseListener (this, true); // v0.84: doble clic = editor de nombre; clic derecho = menu de partes
             name->setClickingTogglesState (true);
             name->setToggleState (isSolo, juce::dontSendNotification);
             name->setEnabled (hasEntry && masterOn);
@@ -611,11 +621,105 @@ struct StemBankPopup : public juce::Component
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        if (e.mods.isLeftButtonDown())
+        // v0.84: clic derecho sobre el nombre de un stem = menu de renombre
+        if (e.mods.isRightButtonDown() && e.eventComponent != nullptr)
+        {
+            for (int i = 0; i < int (nameBtns.size()); ++i)
+            {
+                if (e.eventComponent == nameBtns[size_t (i)].get())
+                {
+                    showRenameMenu (i);
+                    return;
+                }
+            }
+        }
+
+        if (e.mods.isLeftButtonDown() && e.eventComponent == this)
         {
             dragging = true;
             dragOffset = e.getPosition();
         }
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (e.eventComponent == nullptr)
+            return;
+        for (int i = 0; i < int (nameBtns.size()); ++i)
+        {
+            if (e.eventComponent == nameBtns[size_t (i)].get())
+            {
+                openRenameEditor (i);
+                return;
+            }
+        }
+    }
+
+    void cancelRenameEditor()
+    {
+        renameEditor.reset();
+        renameIdx = -1;
+    }
+
+    void commitRename (bool apply)
+    {
+        if (renameEditor == nullptr)
+            return;
+        const juce::String txt = renameEditor->getText().trim();
+        const int idx = renameIdx;
+        cancelRenameEditor();
+        if (apply && idx >= 0 && onRename)
+            onRename (idx, txt);
+    }
+
+    void openRenameEditor (int idx)
+    {
+        cancelRenameEditor();
+        if (idx < 0 || idx >= int (nameBtns.size()))
+            return;
+        renameIdx = idx;
+        renameEditor = std::make_unique<juce::TextEditor>();
+        renameEditor->setMultiLine (false); // una sola linea
+        renameEditor->setJustification (juce::Justification::centredLeft);
+        renameEditor->setFont (juce::Font (14.0f));
+        renameEditor->setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1a1a1a));
+        renameEditor->setColour (juce::TextEditor::textColourId, juce::Colour (0xffececec));
+        renameEditor->setColour (juce::TextEditor::outlineColourId, juce::Colour (0xffff9f1a));
+        renameEditor->setText (idx < int (labels.size()) ? labels[size_t (idx)] : juce::String());
+        renameEditor->setBounds (nameBtns[size_t (idx)]->getBounds().expanded (2, 2));
+        renameEditor->onReturnKey = [this] { juce::Component::SafePointer<StemBankPopup> safe (this); juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->commitRename (true); }); };
+        renameEditor->onEscapeKey = [this] { juce::Component::SafePointer<StemBankPopup> safe (this); juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->commitRename (false); }); };
+        renameEditor->onFocusLost = [this] { juce::Component::SafePointer<StemBankPopup> safe (this); juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->commitRename (true); }); };
+        addAndMakeVisible (*renameEditor);
+        renameEditor->grabKeyboardFocus();
+        renameEditor->selectAll();
+    }
+
+    void showRenameMenu (int idx)
+    {
+        if (idx < 0 || idx >= int (nameBtns.size()) || ! hasEntry)
+            return;
+        cancelRenameEditor();
+        static const char* partNames[] = { "Sub", "Kick", "Bass", "Snare", "Hi-hat", "Clap", "Cymbal", "Percussion-High", "Percussion-Low", "Vocals", "Background Vx", "Lead", "Pad", "Piano / Keys", "Guitar-Lead", "Guitar-Rhythm", "FX", "Otro" };
+        juce::PopupMenu menu;
+        if (renameMenuLF != nullptr)
+            menu.setLookAndFeel (renameMenuLF);
+        const juce::String current = idx < int (labels.size()) ? labels[size_t (idx)] : juce::String();
+        menu.addItem (9001, scUtf8 ("Escribir nombre..."));
+        menu.addSeparator();
+        for (int i = 0; i < 18; ++i)
+            menu.addItem (100 + i, partNames[i], true, current.equalsIgnoreCase (partNames[i]));
+        juce::Component::SafePointer<StemBankPopup> safe (this);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (nameBtns[size_t (idx)].get()),
+                            [safe, idx] (int result)
+                            {
+                                if (safe == nullptr)
+                                    return;
+                                if (result == 9001)
+                                    safe->openRenameEditor (idx);
+                                else if (result >= 100 && result < 118 && safe->onRename != nullptr)
+                                    safe->onRename (idx, partNames[result - 100]);
+                            });
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
@@ -2154,7 +2258,7 @@ private:
     void chooseBankFolder();
     void clearRefBank();
     // ---- Fase 1a stems: banco portable por hash de contenido ----
-    struct StemBankStem { juce::String role, file; };
+    struct StemBankStem { juce::String role, file, label; }; // label: nombre editable del usuario (vacio = role)
     struct StemBankEntry
     {
         juce::String key, name, origin;
@@ -2166,6 +2270,7 @@ private:
     std::vector<std::unique_ptr<juce::AudioBuffer<float>>> stemAudBuffers;
     juce::int64 stemAudOffset = 0; // Fase 1a.1: offset de la entrada cargada
     std::vector<juce::String> stemAudLabels;
+    std::vector<int> stemAudEntryIdx; // v0.84: fila de audicion -> indice en StemBankEntry::stems (renombre)
     std::vector<float> stemAudGains;
     std::vector<char> stemSoloStates; // Fase 1b+: solo multiple por stem (1 = incluido en el solo)
     bool stemOffsetPending = false; // ajuste fino en curso: confirmar con debounce (commitPendingStemOffset)
@@ -2202,7 +2307,7 @@ private:
     juce::String currentStemKey();
     void loadStemBankIndex(); void saveStemBankIndex();
     StemBankEntry* stemBankEntryForKey (const juce::String& key); // no-const: refresh puede fijar el offset (1a.1)
-    void showStemPopup(); void refreshStemPopup();
+    void showStemPopup(); void refreshStemPopup(); void renameStemLabel (int audIdx, const juce::String& newName); // v0.84 renombre
     void attachMultitrackToBank();
     void importMultitrackFolder (const juce::File& refFile, const juce::File& folder);
     void loadStemEntryAudio (const StemBankEntry& entry);
@@ -2656,6 +2761,7 @@ public:
     // Shared popup skin for the instrument and preset libraries. Declared
     // before the components so it outlives every control that points at it.
     ScMenuLookAndFeel menuLookAndFeel;
+    ScMenuLookAndFeel partsMenuLookAndFeel; // v0.84: menu de partes (element) y renombre de stems, letra chica fija
 
     // UI Components (UltimateReference style)
     SignalMeter signalMeter { processor };
@@ -2812,6 +2918,7 @@ public:
                    presetPrev{"<"}, presetNext{">"}, presetActions{"..."}, layoutButton{"Layout"}, // v0.84: menu de layouts generales
                    favoriteButton{juce::String::fromUTF8("\xE2\x99\xA1")},
                    editButton{"Edit"},
+                   topStemsButton{"Stems"}, // Fase 1b+: acceso directo al banco de stems (reemplaza al combo General)
                    peakHoldButton{"Hold"},
                    stereoButton{scUtf8 ("Estéreo")}, monoButton{"Mono"}, sideButton{"Side"},
                    tonalButton{"Tonal"}, tonalOnlyButton{scUtf8 ("Solo tonal")}, // v0.81
