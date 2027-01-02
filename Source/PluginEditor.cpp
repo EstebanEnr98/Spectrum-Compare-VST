@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 #include "Parameters.h"
+#include "FissionEngine.h" // Fase 1b: stems IA (Fission)
 #include <vector>
 #include <utility>
 #include <algorithm>
@@ -1784,6 +1785,10 @@ SpectrumEditor::~SpectrumEditor()
     bankImportAbort.store (true); // v0.82
     if (bankThread.joinable())
         bankThread.join();
+    if (stemAiJob)
+        stemAiJob->cancel.store (true); // Fase 1b
+    if (stemAiThread.joinable())
+        stemAiThread.join();
     processor.vizTab.store (3);   // v0.42: no seguir analizando al cerrar
     processor.setUiVizMask (0);   // v0.84 opt: editor destruido => nada a la vista
     processor.setScopeCaptureOn (false);   // tier B
@@ -7353,6 +7358,8 @@ void SpectrumEditor::showStemPopup()
         addAndMakeVisible (*stemPopup);
         stemPopup->onClose = [this] { if (stemPopup) stemPopup->setVisible (false); };
         stemPopup->onAttach = [this] { attachMultitrackToBank(); };
+        stemPopup->onAiGenerate = [this] { startStemAiGeneration(); }; // Fase 1b
+        stemPopup->onAiCancel = [this] { if (stemAiJob) stemAiJob->cancel.store (true); };
         stemPopup->onMaster = [this]
         {
             if (processor.stemAuditionActive())
@@ -7486,6 +7493,12 @@ void SpectrumEditor::refreshStemPopup()
             }
         }
     }
+    stemPopup->aiRunning = stemAiJob && ! stemAiJob->finished.load(); // Fase 1b
+    stemPopup->aiHasUserEntry = false;
+    if (key.isNotEmpty())
+        if (auto* e2 = stemBankEntryForKey (key))
+            stemPopup->aiHasUserEntry = e2->origin == "user";
+    stemPopup->aiStatusText.clear();
     stemPopup->labels = stemAudLabels;
     stemPopup->gains = stemAudGains;
     stemPopup->offsetSamples = stemAudOffset; // Fase 1a.1 ajuste fino
@@ -7630,6 +7643,274 @@ void SpectrumEditor::importMultitrackFolder (const juce::File& refFile, const ju
     }
     juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
                                              "Ultimate Reference", importMsg);
+}
+
+// ---- Fase 1b stems IA (Stem Fission v1-Small ONNX) -------------------------
+juce::File SpectrumEditor::findFissionPackDir() const
+{
+    std::vector<juce::File> candidates;
+    const auto envDir = juce::SystemStats::getEnvironmentVariable ("ULTIMATE_REFERENCE_STEM_MODELS", {});
+    if (envDir.isNotEmpty())
+        candidates.push_back (juce::File (envDir));
+    const auto saved = getUltimateReferenceDataDir().getChildFile ("StemModelsPath.txt");
+    if (saved.existsAsFile())
+    {
+        const auto pathText = saved.loadFileAsString().trim();
+        if (pathText.isNotEmpty())
+            candidates.push_back (juce::File (pathText));
+    }
+    candidates.push_back (getUltimateReferenceDataDir().getChildFile ("StemModels").getChildFile ("fission-small"));
+    candidates.push_back (getUltimateReferenceDataDir().getChildFile ("StemModels"));
+    candidates.push_back (fissionModuleDir().getChildFile ("fission-small"));
+    candidates.push_back (fissionModuleDir());
+    for (const auto& c : candidates)
+        if (fissionPackComplete (c))
+            return c;
+    return juce::File();
+}
+
+void SpectrumEditor::startStemAiGeneration()
+{
+    if (stemAiJob && ! stemAiJob->finished.load())
+        return;
+    const int idx = processor.activeReferenceIndex();
+    if (idx < 0)
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                 "Ultimate Reference",
+                                                 scUtf8 ("Carga una referencia primero."));
+        return;
+    }
+    const juce::File refFile (processor.referencePath (idx));
+    const juce::String key = currentStemKey();
+    if (key.isEmpty())
+        return;
+    if (auto* e = stemBankEntryForKey (key))
+    {
+        if (e->origin == "user")
+        {
+            // Precedencia de diseno: el multitrack de usuario gana siempre.
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                                     "Ultimate Reference",
+                                                     scUtf8 ("Esta cancion ya tiene un multitrack de usuario en el banco, "
+                                                             "que tiene precedencia sobre los stems IA."));
+            stemDebugLog ("ai: blocked, user entry exists key=" + key);
+            return;
+        }
+    }
+
+    auto launch = [this, refFile, key] (const juce::File& packDir)
+    {
+        getUltimateReferenceDataDir().getChildFile ("StemModelsPath.txt").replaceWithText (packDir.getFullPathName());
+        stemDebugLog ("ai: start ref=" + refFile.getFullPathName() + " pack=" + packDir.getFullPathName());
+        if (stemAiThread.joinable())
+            stemAiThread.join();
+        auto job = std::make_shared<StemAiJobState>();
+        {
+            std::lock_guard<std::mutex> lock (job->mutex);
+            job->key = key;
+            job->refFile = refFile;
+            job->packDir = packDir;
+            job->tmpDir = stemBankRoot().getChildFile (key + ".ai-tmp");
+        }
+        stemAiJob = job;
+        stemAiLastShown = -1;
+        const juce::File tmpDirLocal = job->tmpDir;
+        stemAiThread = std::thread ([this, job, refFile, packDir, tmpDirLocal]
+        {
+            juce::String err;
+            FissionCallbacks cbs;
+            cbs.onProgress = [job] (int st, float frac)
+            {
+                job->stage.store (st);
+                job->progress.store (frac);
+            };
+            cbs.isCancelled = [job] { return job->cancel.load(); };
+            cbs.log = [this] (const juce::String& m) { stemDebugLog (m); };
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
+            const FissionResult res = runFissionSeparation (refFile, packDir, tmpDirLocal, err, cbs);
+            {
+                std::lock_guard<std::mutex> lock (job->mutex);
+                job->result = int (res);
+                job->error = err;
+                job->seconds = (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0;
+            }
+            job->finished.store (true);
+        });
+    };
+
+    juce::File packDir = findFissionPackDir();
+    if (packDir.isDirectory())
+    {
+        launch (packDir);
+        if (stemPopup)
+            refreshStemPopup();
+        return;
+    }
+
+    auto chooser = std::make_shared<juce::FileChooser> (
+        scUtf8 ("Carpeta del pack Stem Fission v1-Small (encoder.onnx + separator.onnx)"),
+        fissionModuleDir());
+    chooser->launchAsync (juce::FileBrowserComponent::canSelectDirectories
+                              | juce::FileBrowserComponent::openMode,
+                          [this, chooser, launch] (const juce::FileChooser& fc)
+                          {
+                              const juce::File folder = fc.getResult();
+                              stemDebugLog ("ai: pack chooser folder=" + folder.getFullPathName());
+                              if (! folder.exists())
+                                  return;
+                              if (! fissionPackComplete (folder))
+                              {
+                                  juce::AlertWindow::showMessageBoxAsync (
+                                      juce::MessageBoxIconType::WarningIcon, "Ultimate Reference",
+                                      scUtf8 ("Esa carpeta no tiene el pack completo de Fission v1-Small "
+                                              "(encoder.onnx, encoder.onnx.data, separator.onnx, separator.onnx.data).\n"
+                                              "Pack: huggingface.co/johannhartmann/stem-fission-onnx (carpeta v1-small-fp16)."));
+                                  return;
+                              }
+                              launch (folder);
+                              if (stemPopup)
+                                  refreshStemPopup();
+                          });
+}
+
+void SpectrumEditor::pollStemAiJob()
+{
+    auto job = stemAiJob;
+    if (! job)
+        return;
+
+    if (! job->finished.load())
+    {
+        if (stemPopup && stemPopup->isVisible())
+        {
+            const int stage = job->stage.load();
+            const int pct = juce::jlimit (0, 100, int (job->progress.load() * 100.0f));
+            const int shown = stage * 1000 + pct;
+            if (shown != stemAiLastShown)
+            {
+                stemAiLastShown = shown;
+                juce::String txt;
+                switch (stage)
+                {
+                    case 0:  txt = scUtf8 ("Cargando modelo IA (Fission Small)..."); break;
+                    case 1:  txt = scUtf8 ("Decodificando y remuestreando la referencia..."); break;
+                    case 3:  txt = scUtf8 ("Escribiendo stems... ") + juce::String (pct) + "%"; break;
+                    default: txt = scUtf8 ("Separando stems con IA... ") + juce::String (pct) + "%"; break;
+                }
+                stemPopup->setAiStatusText (txt);
+            }
+        }
+        return;
+    }
+
+    // Finalizado: cerrar el job una sola vez y volcar el resultado.
+    stemAiJob.reset();
+    if (stemAiThread.joinable())
+        stemAiThread.join();
+    stemAiLastShown = -1;
+
+    int result = 1;
+    juce::String err, key;
+    juce::File refFile, tmpDir;
+    double secs = 0.0;
+    {
+        std::lock_guard<std::mutex> lock (job->mutex);
+        result = job->result;
+        err = job->error;
+        key = job->key;
+        refFile = job->refFile;
+        tmpDir = job->tmpDir;
+        secs = job->seconds;
+    }
+    stemDebugLog (juce::String::formatted ("ai: finished key=%s result=%d secs=%.1f err=%s",
+                                           key.toRawUTF8(), result, secs, err.toRawUTF8()));
+
+    if (result == int (FissionResult::Cancelled))
+    {
+        tmpDir.deleteRecursively();
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                                 "Ultimate Reference",
+                                                 scUtf8 ("Generacion de stems IA cancelada (no se guardo nada)."));
+        if (stemPopup)
+            refreshStemPopup();
+        return;
+    }
+    if (result != int (FissionResult::Ok))
+    {
+        tmpDir.deleteRecursively();
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                 "Ultimate Reference",
+                                                 scUtf8 ("No se pudieron generar los stems IA:\n") + err
+                                                     + scUtf8 ("\n\nHay detalle en StemDebug.log."));
+        if (stemPopup)
+            refreshStemPopup();
+        return;
+    }
+
+    // Precedencia: si mientras tanto llego un multitrack de usuario, gana el
+    // de usuario y se descarta lo generado por IA.
+    if (auto* existing = stemBankEntryForKey (key))
+    {
+        if (existing->origin == "user")
+        {
+            tmpDir.deleteRecursively();
+            stemDebugLog ("ai: discarded at finish, user entry appeared key=" + key);
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                                     "Ultimate Reference",
+                                                     scUtf8 ("Se adjunto un multitrack de usuario mientras tanto: "
+                                                             "tiene precedencia y se descartaron los stems IA."));
+            if (stemPopup)
+                refreshStemPopup();
+            return;
+        }
+    }
+
+    const auto dir = stemBankRoot().getChildFile (key);
+    dir.createDirectory();
+    StemBankEntry entry;
+    entry.key = key;
+    entry.name = refFile.getFileNameWithoutExtension();
+    entry.origin = "ai:fission-small";
+    entry.offsetSamples = 0; // los stems IA nacen alineados con la referencia
+    entry.aligned = true;
+    const char* roles[4] = { "drums", "bass", "other", "vocals" };
+    for (const char* role : roles)
+    {
+        const juce::String destName = juce::String (role) + ".wav";
+        const juce::File src = tmpDir.getChildFile (destName);
+        const juce::File dest = dir.getChildFile (destName);
+        if (! src.existsAsFile())
+            continue;
+        if (dest.existsAsFile())
+            dest.deleteFile();
+        if (src.copyFileTo (dest))
+            entry.stems.push_back ({ juce::String (role), destName });
+    }
+    tmpDir.deleteRecursively();
+    if (entry.stems.size() != 4)
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                 "Ultimate Reference",
+                                                 scUtf8 ("La separacion IA termino pero faltan archivos de stems en el banco."));
+        return;
+    }
+    stemBank.erase (std::remove_if (stemBank.begin(), stemBank.end(),
+                                    [&key] (const StemBankEntry& e) { return e.key == key; }),
+                    stemBank.end());
+    stemBank.push_back (std::move (entry));
+    saveStemBankIndex();
+
+    if (currentStemKey() == key)
+        stemAudKey.clear(); // forzar la recarga desde el banco en el refresh
+    processor.clearStemAudition();
+    if (stemPopup)
+        refreshStemPopup();
+    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                             "Ultimate Reference",
+                                             scUtf8 ("Stems IA generados con Fission Small en ")
+                                                 + juce::String (secs, 1) + scUtf8 (" s y guardados en el banco.\n")
+                                                 + scUtf8 ("Activa \"Audicion de stems\" y usa S/M por stem."));
 }
 
 void SpectrumEditor::loadPresetMeta()
@@ -13033,6 +13314,8 @@ void SpectrumEditor::timerCallback()
                 refreshStemPopup();
         }
     }
+
+    pollStemAiJob(); // Fase 1b: progreso/fin del job IA (tambien con la ventana oculta)
 
     // v0.20: el analisis de abajo solo importa mientras la ventana esta
     // en pantalla - FL oculta el editor al cerrar el wrapper (no lo

@@ -56,6 +56,9 @@ target_sources(
     Source/VuPpm.cpp
     Source/MovingRms.h
     Source/PeakMeter.cpp
+    Source/FissionEngine.cpp
+    Source/FissionEngine.h
+    Source/StemDSP.h
     Source/Biquad.h
     third_party/libebur128/ebur128.c
 )
@@ -65,6 +68,25 @@ target_include_directories(
     third_party/libebur128/queue
     third_party/libebur128
 )
+
+# Fase 1b stems IA: ONNX Runtime (headers at build time only; the dll is
+# loaded at runtime from inside the .vst3 bundle and copied post-build).
+include(cmake/OnnxRuntime.cmake)
+target_include_directories(UltimateReference SYSTEM PRIVATE ${ORT_INCLUDE_DIRS})
+target_compile_definitions(UltimateReference PRIVATE ORT_API_MANUAL_INIT=1)
+
+if(TARGET UltimateReference_VST3)
+    list(LENGTH ORT_RUNTIME_FILES _ort_n)
+    math(EXPR _ort_last "${_ort_n} - 1")
+    foreach(_ort_i RANGE 0 ${_ort_last} 2)
+        math(EXPR _ort_j "${_ort_i} + 1")
+        list(GET ORT_RUNTIME_FILES ${_ort_i} _ort_src)
+        list(GET ORT_RUNTIME_FILES ${_ort_j} _ort_dst)
+        add_custom_command(TARGET UltimateReference_VST3 POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_ort_src}" "$<TARGET_FILE_DIR:UltimateReference_VST3>/${_ort_dst}"
+            VERBATIM)
+    endforeach()
+endif()
 
 target_compile_definitions(
     UltimateReference PUBLIC

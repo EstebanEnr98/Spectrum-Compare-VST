@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -273,14 +274,18 @@ struct StemBankPopup : public juce::Component
 
     std::function<void()> onClose, onAttach, onMaster;
     std::function<void(int)> onMute, onSolo;
+    std::function<void()> onAiGenerate, onAiCancel; // Fase 1b: stems IA (Fission)
+    bool aiRunning = false;
+    bool aiHasUserEntry = false;
+    juce::String aiStatusText;
     std::function<void(double)> onNudgeMs; // ajuste fino: ms (signo = direccion en la linea de tiempo)
     std::function<void(int)> onNudgeSamples;
     std::function<void()> onRecalc;
 
     juce::Label titleLbl, infoLbl;
-    juce::TextButton masterBtn, attachBtn, closeBtn, recalcBtn;
+    juce::TextButton masterBtn, attachBtn, closeBtn, recalcBtn, aiBtn, aiCancelBtn;
     juce::TextButton nudgeM10ms, nudgeM1ms, nudgeM1, nudgeP1, nudgeP1ms, nudgeP10ms;
-    juce::Label offsetLbl;
+    juce::Label offsetLbl, aiLbl;
     juce::int64 offsetSamples = 0;
     double sampleRate = 44100.0;
     std::vector<std::unique_ptr<juce::TextButton>> soloBtns, muteBtns, nameBtns;
@@ -421,7 +426,43 @@ struct StemBankPopup : public juce::Component
         recalcBtn.onClick = [this] { if (onRecalc) onRecalc(); };
         addAndMakeVisible (recalcBtn);
 
+        // Fase 1b: generacion de stems IA (Fission Small) en background.
+        aiBtn.setButtonText (aiHasUserEntry ? scUtf8 ("Stems IA: ya hay multitrack de usuario")
+                                            : scUtf8 ("Generar stems IA (Fission Small)..."));
+        aiBtn.setTooltip (scUtf8 ("Separa la referencia con Stem Fission v1-Small (pack ONNX externo) y guarda los stems en el banco"));
+        aiBtn.setEnabled (refName.isNotEmpty() && ! aiRunning && ! aiHasUserEntry);
+        aiBtn.setClickingTogglesState (false);
+        aiBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
+        aiBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffd7d7d7));
+        aiBtn.onClick = [this] { if (onAiGenerate) onAiGenerate(); };
+        addAndMakeVisible (aiBtn);
+
+        aiLbl.setFont (juce::Font (juce::FontOptions (12.0f)));
+        aiLbl.setJustificationType (juce::Justification::centred);
+        aiLbl.setColour (juce::Label::textColourId, juce::Colour (0xffa89f8d));
+        aiLbl.setText (aiStatusText.isNotEmpty() ? aiStatusText
+                                                 : (aiRunning ? scUtf8 ("Generando stems IA...")
+                                                              : (aiHasUserEntry ? scUtf8 ("El multitrack de usuario tiene precedencia sobre la IA.")
+                                                                                : scUtf8 ("Motor IA: Stem Fission v1-Small (pack externo, una vez por cancion)"))),
+                       juce::dontSendNotification);
+        addAndMakeVisible (aiLbl);
+        aiLbl.setInterceptsMouseClicks (false, false);
+
+        aiCancelBtn.setButtonText (scUtf8 ("Cancelar generacion"));
+        aiCancelBtn.setTooltip (scUtf8 ("Detiene la generacion de stems IA (no se guarda nada)"));
+        aiCancelBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
+        aiCancelBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffd7d7d7));
+        aiCancelBtn.onClick = [this] { if (onAiCancel) onAiCancel(); };
+        addAndMakeVisible (aiCancelBtn);
+        aiCancelBtn.setVisible (aiRunning);
+
         resized();
+    }
+
+    void setAiStatusText (const juce::String& txt)
+    {
+        aiStatusText = txt;
+        aiLbl.setText (txt, juce::dontSendNotification);
     }
 
     void paint (juce::Graphics& g) override
@@ -474,11 +515,23 @@ struct StemBankPopup : public juce::Component
         }
         area.removeFromTop (4);
         recalcBtn.setBounds (area.removeFromTop (26));
+        area.removeFromTop (6);
+        aiBtn.setBounds (area.removeFromTop (26));
+        area.removeFromTop (3);
+        {
+            auto aiRow = area.removeFromTop (18);
+            if (aiCancelBtn.isVisible())
+            {
+                aiCancelBtn.setBounds (aiRow.removeFromRight (150));
+                aiRow.removeFromRight (8);
+            }
+            aiLbl.setBounds (aiRow);
+        }
         area.removeFromTop (4);
         closeBtn.setBounds (area.removeFromTop (26));
     }
 
-    int idealHeight() const { return 212 + int (labels.size()) * 30; }
+    int idealHeight() const { return 212 + 53 + int (labels.size()) * 30; } // +53: seccion IA (Fase 1b)
 
     // Arrastrar el popup desde el titulo/fondo (los botones hijos conservan sus clicks).
     juce::Point<int> dragOffset;
@@ -2046,6 +2099,26 @@ private:
     juce::String stemAudKey, stemAudPath, stemWatchPath, stemKeyCache;
     std::unique_ptr<StemBankPopup> stemPopup;
     bool stemPopupPlaced = false; // Fase 1a.1: no recolocar el popup tras el primer show (arrastre)
+    // Fase 1b stems IA (Fission): job en background; el hilo de UI polea el
+    // progreso/fin desde timerCallback (pollStemAiJob).
+    struct StemAiJobState
+    {
+        std::atomic<float> progress { 0.0f };
+        std::atomic<int> stage { 0 };
+        std::atomic<bool> finished { false };
+        std::atomic<bool> cancel { false };
+        std::mutex mutex;
+        juce::String error, key;   // protegidos por mutex
+        juce::File refFile, packDir, tmpDir; // protegidos por mutex
+        double seconds = 0.0;      // protegido por mutex
+        int result = 1;            // FissionResult; protegido por mutex
+    };
+    std::shared_ptr<StemAiJobState> stemAiJob;
+    std::thread stemAiThread;
+    int stemAiLastShown = -1; // stage*1000+pct ya mostrado en el popup
+    void startStemAiGeneration();
+    void pollStemAiJob();
+    juce::File findFissionPackDir() const;
     juce::File stemBankRoot() const;
     juce::String stemKeyForFile (const juce::File& f) const;
     juce::String currentStemKey();
