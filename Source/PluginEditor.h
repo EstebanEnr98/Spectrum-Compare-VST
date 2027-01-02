@@ -271,6 +271,7 @@ struct StemBankPopup : public juce::Component
     bool hasEntry = false;
     juce::String originText;
     std::vector<juce::String> labels;
+    std::vector<juce::File> rowFiles, allFiles; // v0.84: archivos del banco para drag & drop externo (uno por fila / todos)
     std::vector<float> gains;
     std::vector<char> soloStates; // uno por fila: 1 = incluido en el solo (puede haber varios)
     bool masterOn = false;
@@ -286,6 +287,7 @@ struct StemBankPopup : public juce::Component
     std::function<void()> onClose, onAttach, onMaster;
     std::function<void(int)> onMute, onSolo;
     std::function<void(int, const juce::String&)> onRename; // v0.84: renombre de fila (libre o parte)
+    std::function<void(const juce::StringArray&)> onExternalDrag; // v0.84: drag a FL/explorador (lo cablea el editor)
     juce::LookAndFeel* renameMenuLF = nullptr; // v0.84: LF del menu de partes (letra chica)
     std::function<void()> onAiGenerate, onAiCancel; // Fase 1b: stems IA (Fission)
     bool aiRunning = false;
@@ -299,6 +301,7 @@ struct StemBankPopup : public juce::Component
 
     juce::Label titleLbl, infoLbl;
     juce::TextButton masterBtn, attachBtn, closeBtn, recalcBtn, aiBtn, aiCancelBtn;
+    juce::TextButton dragAllBtn; // v0.84: grip "Todos" (arrastrar todos los stems a FL)
     juce::TextButton nudgeM10ms, nudgeM1ms, nudgeM1, nudgeP1, nudgeP1ms, nudgeP10ms;
     juce::TextButton nudgeM1s, nudgeM100ms, nudgeP100ms, nudgeP1s; // pasos gruesos (Fase 1b+)
     juce::Slider offsetSlider;
@@ -309,11 +312,16 @@ struct StemBankPopup : public juce::Component
     std::vector<std::unique_ptr<juce::TextButton>> soloBtns, muteBtns, nameBtns;
     std::unique_ptr<juce::TextEditor> renameEditor; // v0.84: editor inline de nombre de fila
     int renameIdx = -1;
+    int dragCandidate = -1; // v0.84: -2 = todos (grip), >=0 = fila, -1 = ninguno
+    juce::Point<int> dragStartPos;
+    bool externalDragStarted = false;
 
     void refresh()
     {
         renameEditor.reset(); // v0.84: antes de removeAllChildren (si no, borra el editor y el unique_ptr queda colgado)
         renameIdx = -1;
+        dragCandidate = -1;
+        externalDragStarted = false;
         removeAllChildren();
         soloBtns.clear();
         muteBtns.clear();
@@ -355,6 +363,17 @@ struct StemBankPopup : public juce::Component
         closeBtn.onClick = [this] { if (onClose) onClose(); };
         addAndMakeVisible (closeBtn);
 
+        // v0.84: grip para arrastrar TODOS los stems afuera (FL, explorador...)
+        dragAllBtn.setButtonText (scUtf8 ("Todos"));
+        dragAllBtn.setTooltip (scUtf8 ("Arrastrar a FL: lleva todos los stems de esta cancion a la playlist"));
+        dragAllBtn.setClickingTogglesState (false);
+        dragAllBtn.setEnabled (hasEntry && ! allFiles.empty());
+        dragAllBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
+        dragAllBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffd7d7d7));
+        dragAllBtn.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+        dragAllBtn.addMouseListener (this, true); // el drag externo arranca desde mouseDrag
+        addAndMakeVisible (dragAllBtn);
+
         const bool anySoloNow = anySolo();
         for (int i = 0; i < int (labels.size()); ++i)
         {
@@ -378,7 +397,7 @@ struct StemBankPopup : public juce::Component
 
             auto name = std::make_unique<juce::TextButton>();
             name->setButtonText (labels[size_t (i)]);
-            name->setTooltip (scUtf8 ("Solo: incluir/quitar este stem del solo. Doble clic o clic derecho: renombrar"));
+            name->setTooltip (scUtf8 ("Solo: incluir/quitar este stem del solo. Doble clic o clic derecho: renombrar. Arrastrar: llevar el stem a FL"));
             name->addMouseListener (this, true); // v0.84: doble clic = editor de nombre; clic derecho = menu de partes
             name->setClickingTogglesState (true);
             name->setToggleState (isSolo, juce::dontSendNotification);
@@ -539,7 +558,10 @@ struct StemBankPopup : public juce::Component
     void resized() override
     {
         auto area = getLocalBounds().reduced (12, 10);
-        titleLbl.setBounds (area.removeFromTop (22));
+        auto titleRow = area.removeFromTop (22);
+        dragAllBtn.setBounds (titleRow.removeFromRight (64));
+        titleRow.removeFromLeft (6);
+        titleLbl.setBounds (titleRow);
         infoLbl.setBounds (area.removeFromTop (18));
         area.removeFromTop (4);
         auto row = area.removeFromTop (28);
@@ -634,6 +656,27 @@ struct StemBankPopup : public juce::Component
             }
         }
 
+        if (e.mods.isLeftButtonDown() && e.eventComponent != nullptr)
+        {
+            if (e.eventComponent == &dragAllBtn)
+            {
+                dragCandidate = -2;
+                dragStartPos = e.getPosition();
+            }
+            else
+            {
+                for (int i = 0; i < int (nameBtns.size()); ++i)
+                {
+                    if (e.eventComponent == nameBtns[size_t (i)].get())
+                    {
+                        dragCandidate = i;
+                        dragStartPos = e.getPosition();
+                        break;
+                    }
+                }
+            }
+        }
+
         if (e.mods.isLeftButtonDown() && e.eventComponent == this)
         {
             dragging = true;
@@ -724,6 +767,14 @@ struct StemBankPopup : public juce::Component
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        // v0.84: drag externo (a FL) desde el nombre de un stem o desde el grip "Todos"
+        if (dragCandidate != -1 && ! externalDragStarted
+            && e.getPosition().getDistanceFrom (dragStartPos) > 6.0f)
+        {
+            startExternalDrag();
+            return;
+        }
+
         if (! dragging || getParentComponent() == nullptr)
             return;
         auto* parent = getParentComponent();
@@ -733,7 +784,36 @@ struct StemBankPopup : public juce::Component
                             juce::jlimit (0, juce::jmax (0, parent->getHeight() - 24), newPos.y));
     }
 
-    void mouseUp (const juce::MouseEvent&) override { dragging = false; }
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        dragging = false;
+        dragCandidate = -1;
+        externalDragStarted = false;
+    }
+
+    void startExternalDrag()
+    {
+        externalDragStarted = true;
+        juce::StringArray files;
+        if (dragCandidate == -2)
+        {
+            for (auto& f : allFiles)
+                if (f.existsAsFile())
+                    files.add (f.getFullPathName());
+        }
+        else if (dragCandidate >= 0 && dragCandidate < int (rowFiles.size()))
+        {
+            const auto& f = rowFiles[size_t (dragCandidate)];
+            if (f.existsAsFile())
+                files.add (f.getFullPathName());
+        }
+        if (files.isEmpty())
+            return;
+        if (onExternalDrag != nullptr)
+            onExternalDrag (files);
+        else
+            juce::DragAndDropContainer::performExternalDragDropOfFiles (files, false, this);
+    }
 };
 
 struct LayoutChooser : public juce::Component

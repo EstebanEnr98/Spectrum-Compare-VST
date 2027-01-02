@@ -7472,6 +7472,11 @@ void SpectrumEditor::showStemPopup()
         stemPopup->onAttach = [this] { attachMultitrackToBank(); };
         stemPopup->onRename = [this] (int i, const juce::String& n) { renameStemLabel (i, n); }; // v0.84
         stemPopup->renameMenuLF = &partsMenuLookAndFeel; // v0.84: menu de partes con letra chica
+        stemPopup->onExternalDrag = [this] (const juce::StringArray& fs) // v0.84: drag de stems a FL/explorador
+        {
+            stemDebugLog ("drag-out: " + juce::String (fs.size()) + " archivo(s), primero: " + (fs.size() > 0 ? fs[0] : juce::String()));
+            juce::DragAndDropContainer::performExternalDragDropOfFiles (fs, false, stemPopup.get());
+        };
         stemPopup->onAiGenerate = [this] { startStemAiGeneration(); }; // Fase 1b
         stemPopup->onAiCancel = [this] { if (stemAiJob) stemAiJob->cancel.store (true); };
         stemPopup->onMaster = [this]
@@ -7618,6 +7623,28 @@ void SpectrumEditor::refreshStemPopup()
     stemPopup->offsetSamples = stemAudOffset; // Fase 1a.1 ajuste fino
     stemPopup->sampleRate = processor.referenceSampleRate();
     stemPopup->soloStates = stemSoloStates; // Fase 1b+: solo multiple
+    stemPopup->rowFiles.assign (stemAudLabels.size(), juce::File()); // v0.84: archivos para drag & drop
+    stemPopup->allFiles.clear();
+    if (auto* e = stemBankEntryForKey (stemAudKey))
+    {
+        const auto bankDir = stemBankRoot().getChildFile (stemAudKey);
+        for (const auto& s : e->stems)
+        {
+            const auto f = bankDir.getChildFile (s.file);
+            if (f.existsAsFile())
+                stemPopup->allFiles.push_back (f);
+        }
+        for (int i = 0; i < int (stemAudLabels.size()) && i < int (stemAudEntryIdx.size()); ++i)
+        {
+            const int si = stemAudEntryIdx[size_t (i)];
+            if (juce::isPositiveAndBelow (si, int (e->stems.size())))
+            {
+                const auto f = bankDir.getChildFile (e->stems[size_t (si)].file);
+                if (f.existsAsFile())
+                    stemPopup->rowFiles[size_t (i)] = f;
+            }
+        }
+    }
     stemPopup->masterOn = processor.stemAuditionActive();
         topStemsButton.setButtonText (stemPopup->masterOn ? juce::String ("Stems ON") : juce::String ("Stems")); // v0.84
     const int w = 420;
