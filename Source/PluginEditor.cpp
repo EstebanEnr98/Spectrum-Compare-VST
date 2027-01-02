@@ -7374,7 +7374,7 @@ void SpectrumEditor::applyStemOffsetDelta (juce::int64 delta)
         e->aligned = true;
     }
     stemOffsetPending = true;
-    stemOffsetLastChangeMs = juce::Time::getCurrentMillisecondCounter();
+    stemOffsetLastChangeMs = juce::int64 (juce::Time::getMillisecondCounter());
     if (stemPopup)
     {
         stemPopup->offsetSamples = stemAudOffset;
@@ -13387,7 +13387,7 @@ void SpectrumEditor::timerCallback()
 
     pollStemAiJob(); // Fase 1b: progreso/fin del job IA (tambien con la ventana oculta)
     if (stemOffsetPending
-        && juce::Time::getCurrentMillisecondCounter() - stemOffsetLastChangeMs >= 150)
+        && juce::int64 (juce::Time::getMillisecondCounter()) - stemOffsetLastChangeMs >= 150)
         commitPendingStemOffset(); // Fase 1b+: debounce del ajuste fino de stems
 
     // v0.20: el analisis de abajo solo importa mientras la ventana esta
