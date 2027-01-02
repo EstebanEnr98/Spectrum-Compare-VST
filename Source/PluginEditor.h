@@ -622,6 +622,8 @@ struct StemBankPopup : public juce::Component
             bankSearchBox.setBounds (filterRow);
             area.removeFromTop (6);
             bankViewport.setBounds (area);
+            if (bankContent.getWidth() != juce::jmax (280, bankViewport.getWidth()))
+                refreshBankRows();
             return;
         }
 
@@ -1064,7 +1066,7 @@ struct StemBankPopup : public juce::Component
         if (bankViewport.getParentComponent() == nullptr)
         {
             bankViewport.setScrollBarsShown (true, false);
-            bankViewport.setContentComponent (&bankContent, false);
+            bankViewport.setViewedComponent (&bankContent, false);
             addAndMakeVisible (bankViewport);
         }
         bankViewport.setVisible (true);
@@ -1126,7 +1128,7 @@ struct StemBankPopup : public juce::Component
             visible.push_back (i);
         }
 
-        const int w = juce::jmax (280, bankContent.getWidth());
+        const int w = juce::jmax (280, bankViewport.getWidth()); // v0.84
         int y = 0;
         for (int vi : visible)
         {
@@ -2790,7 +2792,7 @@ private:
     void loadStemBankIndex(); void saveStemBankIndex();
     StemBankEntry* stemBankEntryForKey (const juce::String& key); // no-const: refresh puede fijar el offset (1a.1)
     void showStemPopup(); void refreshStemPopup(); void renameStemLabel (int audIdx, const juce::String& newName); // v0.84 renombre
-    void loadBankEntry (int entryIndex); // v0.84: cargar cancion desde el explorador Banco
+    void loadStemBankEntry (int entryIndex); // v0.84: cargar cancion (stems) desde el explorador Banco
     void attachMultitrackToBank();
     void importMultitrackFolder (const juce::File& refFile, const juce::File& folder);
     void loadStemEntryAudio (const StemBankEntry& entry);

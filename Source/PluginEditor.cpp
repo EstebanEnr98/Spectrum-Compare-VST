@@ -7466,7 +7466,7 @@ void SpectrumEditor::clearStemAuditionState()
     processor.clearStemAudition();
 }
 
-void SpectrumEditor::loadBankEntry (int entryIndex)
+void SpectrumEditor::loadStemBankEntry (int entryIndex)
 {
     if (entryIndex < 0 || entryIndex >= int (stemBank.size()))
         return;
@@ -7518,7 +7518,7 @@ void SpectrumEditor::showStemPopup()
             juce::DragAndDropContainer::performExternalDragDropOfFiles (fs, false, stemPopup.get());
         };
         stemPopup->bankMenuLF = &partsMenuLookAndFeel; // v0.84: menus del Banco con letra chica
-        stemPopup->onBankLoad = [this] (int entryIndex) { loadBankEntry (entryIndex); }; // v0.84
+        stemPopup->onBankLoad = [this] (int entryIndex) { loadStemBankEntry (entryIndex); }; // v0.84
         stemPopup->onAiGenerate = [this] { startStemAiGeneration(); }; // Fase 1b
         stemPopup->onAiCancel = [this] { if (stemAiJob) stemAiJob->cancel.store (true); };
         stemPopup->onMaster = [this]
