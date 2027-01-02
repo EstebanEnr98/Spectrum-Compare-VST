@@ -1785,6 +1785,11 @@ SpectrumEditor::~SpectrumEditor()
     bankImportAbort.store (true); // v0.82
     if (bankThread.joinable())
         bankThread.join();
+    if (stemOffsetPending)
+    {
+        stemOffsetPending = false;
+        saveStemBankIndex(); // Fase 1b+: no perder el ultimo ajuste
+    }
     if (stemAiJob)
         stemAiJob->cancel.store (true); // Fase 1b
     if (stemAiThread.joinable())
@@ -7256,7 +7261,7 @@ void SpectrumEditor::loadStemEntryAudio (const StemBankEntry& entry)
     stemAudBuffers.clear();
     stemAudLabels.clear();
     stemAudGains.clear();
-    stemSoloIdx = -1;
+    stemSoloStates.clear();
     stemAudOffset = entry.offsetSamples; // Fase 1a.1
     const auto dir = stemBankRoot().getChildFile (entry.key);
     juce::AudioFormatManager fm;
@@ -7289,6 +7294,7 @@ void SpectrumEditor::loadStemEntryAudio (const StemBankEntry& entry)
         stemAudLabels.push_back (s.role);
         stemAudGains.push_back (1.0f);
     }
+    stemSoloStates.assign (stemAudBuffers.size(), 0); // Fase 1b+: solo multiple, arranca vacio
 }
 
 void SpectrumEditor::rebuildStemAuditionMix()
@@ -7310,11 +7316,13 @@ void SpectrumEditor::rebuildStemAuditionMix()
     if (targetLen64 <= 0)
         targetLen64 = longest + std::max<i64> (0, stemAudOffset);
     auto mixBuf = std::make_shared<juce::AudioBuffer<float>> (2, int (targetLen64));
+    const bool anySolo = std::any_of (stemSoloStates.begin(), stemSoloStates.end(),
+                                      [] (char c) { return c != 0; }); // Fase 1b+: solo multiple
     for (int i = 0; i < int (stemAudBuffers.size()); ++i)
     {
-        if (stemSoloIdx >= 0 && i != stemSoloIdx)
+        if (anySolo && (i >= int (stemSoloStates.size()) || stemSoloStates[size_t (i)] == 0))
             continue;
-        const float g = stemSoloIdx >= 0 ? 1.0f : stemAudGains[size_t (i)];
+        const float g = anySolo ? 1.0f : stemAudGains[size_t (i)];
         if (g <= 0.0f)
             continue;
         const auto& src = *stemAudBuffers[size_t (i)];
@@ -7328,15 +7336,82 @@ void SpectrumEditor::rebuildStemAuditionMix()
         const i64 count = std::min (srcLen - srcStart, targetLen64 - dstStart);
         if (count <= 0)
             continue;
-        juce::AudioBuffer<float> region (2, int (count));
-        region.copyFrom (0, 0, src, 0, int (srcStart), int (count));
-        region.copyFrom (1, 0, src, 1, int (srcStart), int (count));
-        if (g != 1.0f)
+        if (g == 1.0f)
+        {
+            // Fast path (ganancia 1, el caso normal): sumar directo desde el
+            // stem, sin la copia temporal por stem de la version anterior.
+            mixBuf->addFrom (0, int (dstStart), src, 0, int (srcStart), int (count));
+            mixBuf->addFrom (1, int (dstStart), src, 1, int (srcStart), int (count));
+        }
+        else
+        {
+            juce::AudioBuffer<float> region (2, int (count));
+            region.copyFrom (0, 0, src, 0, int (srcStart), int (count));
+            region.copyFrom (1, 0, src, 1, int (srcStart), int (count));
             region.applyGain (g);
-        mixBuf->addFrom (0, int (dstStart), region, 0, 0, int (count));
-        mixBuf->addFrom (1, int (dstStart), region, 1, 0, int (count));
+            mixBuf->addFrom (0, int (dstStart), region, 0, 0, int (count));
+            mixBuf->addFrom (1, int (dstStart), region, 1, 0, int (count));
+        }
     }
     processor.setStemAuditionBuffer (mixBuf);
+}
+
+// Fase 1b+ ajuste fino sin congelar la UI: cada nudge/slider solo cambia el
+// offset en memoria y el label (barato). La reconstruccion de la mezcla
+// (buffer completo), el guardado del indice y el log ocurren una vez por
+// rafaga, en commitPendingStemOffset() (debounce 150 ms desde el timer, o al
+// soltar el slider). Antes cada click reconstruia todo en el hilo de UI.
+void SpectrumEditor::applyStemOffsetDelta (juce::int64 delta)
+{
+    if (delta == 0 || stemAudBuffers.empty())
+        return;
+    if (! processor.stemAuditionActive())
+        stemOffsetAuditionWanted = true; // al confirmar encendemos la audicion para poder escucharlo
+    stemAudOffset += delta;
+    if (auto* e = stemBankEntryForKey (stemAudKey))
+    {
+        e->offsetSamples = stemAudOffset;
+        e->aligned = true;
+    }
+    stemOffsetPending = true;
+    stemOffsetLastChangeMs = juce::Time::getCurrentMillisecondCounter();
+    if (stemPopup)
+    {
+        stemPopup->offsetSamples = stemAudOffset;
+        stemPopup->sampleRate = processor.referenceSampleRate();
+        stemPopup->updateOffsetDisplay();
+    }
+}
+
+void SpectrumEditor::applyStemOffsetSeconds (double seconds)
+{
+    const double srNow = processor.referenceSampleRate();
+    const double srUse = srNow > 0.0 ? srNow : 44100.0;
+    const juce::int64 target = juce::int64 (std::llround (seconds * srUse));
+    applyStemOffsetDelta (target - stemAudOffset);
+}
+
+void SpectrumEditor::commitPendingStemOffset()
+{
+    if (! stemOffsetPending)
+        return;
+    stemOffsetPending = false;
+    const bool shouldAudition = processor.stemAuditionActive() || stemOffsetAuditionWanted;
+    stemOffsetAuditionWanted = false;
+    saveStemBankIndex();
+    stemDebugLog ("nudge: offset=" + juce::String ((double) stemAudOffset));
+    if (shouldAudition)
+        rebuildStemAuditionMix();
+    if (stemPopup)
+    {
+        stemPopup->offsetSamples = stemAudOffset;
+        stemPopup->sampleRate = processor.referenceSampleRate();
+        stemPopup->masterOn = processor.stemAuditionActive();
+        if (! stemPopup->offsetSliderDragging)
+            refreshStemPopup(); // repinta master/origen confirmados (una vez por rafaga)
+        else
+            stemPopup->updateOffsetDisplay();
+    }
 }
 
 void SpectrumEditor::clearStemAuditionState()
@@ -7344,7 +7419,7 @@ void SpectrumEditor::clearStemAuditionState()
     stemAudBuffers.clear();
     stemAudLabels.clear();
     stemAudGains.clear();
-    stemSoloIdx = -1;
+    stemSoloStates.clear();
     stemAudOffset = 0;
     stemAudKey.clear();
     processor.clearStemAudition();
@@ -7370,7 +7445,12 @@ void SpectrumEditor::showStemPopup()
         };
         stemPopup->onSolo = [this] (int i)
         {
-            stemSoloIdx = stemSoloIdx == i ? -1 : i;
+            // Fase 1b+: solo multiple (cada S suma/quita ese stem del conjunto).
+            if (i >= 0 && i < int (stemSoloStates.size()))
+            {
+                char& s = stemSoloStates[size_t (i)];
+                s = s != 0 ? 0 : 1;
+            }
             if (processor.stemAuditionActive())
                 rebuildStemAuditionMix();
             refreshStemPopup();
@@ -7386,28 +7466,16 @@ void SpectrumEditor::showStemPopup()
             }
             refreshStemPopup();
         };
-        // Fase 1a.1: ajuste fino del desplazamiento (persistente por cancion).
-        auto applyOffsetDelta = [this] (juce::int64 delta)
-        {
-            stemAudOffset += delta;
-            if (auto* e = stemBankEntryForKey (stemAudKey))
-            {
-                e->offsetSamples = stemAudOffset;
-                e->aligned = true;
-                saveStemBankIndex();
-            }
-            stemDebugLog ("nudge: offset=" + juce::String ((double) stemAudOffset));
-            if (processor.stemAuditionActive())
-                rebuildStemAuditionMix();
-            refreshStemPopup();
-        };
-        stemPopup->onNudgeSamples = [applyOffsetDelta] (int d) { applyOffsetDelta (juce::int64 (d)); };
-        stemPopup->onNudgeMs = [this, applyOffsetDelta] (double ms)
+        // Fase 1a.1 + 1b+: ajuste fino (persistente por cancion, con debounce).
+        stemPopup->onNudgeSamples = [this] (int d) { applyStemOffsetDelta (juce::int64 (d)); };
+        stemPopup->onNudgeMs = [this] (double ms)
         {
             const double srNow = processor.referenceSampleRate();
             const double srUse = srNow > 0.0 ? srNow : 44100.0;
-            applyOffsetDelta (juce::int64 (std::llround (ms * srUse / 1000.0)));
+            applyStemOffsetDelta (juce::int64 (std::llround (ms * srUse / 1000.0)));
         };
+        stemPopup->onOffsetSliderSeconds = [this] (double sec) { applyStemOffsetSeconds (sec); };
+        stemPopup->onOffsetSliderDragEnd = [this] { commitPendingStemOffset(); };
         stemPopup->onRecalc = [this]
         {
             if (stemAudBuffers.empty())
@@ -7418,6 +7486,8 @@ void SpectrumEditor::showStemPopup()
             {
                 const juce::int64 off = computeStemAlignmentOffset (refFile3);
                 stemAudOffset = off;
+                stemOffsetPending = false;
+                stemOffsetAuditionWanted = false;
                 if (auto* e = stemBankEntryForKey (stemAudKey))
                 {
                     e->offsetSamples = off;
@@ -7453,7 +7523,7 @@ void SpectrumEditor::refreshStemPopup()
             stemAudBuffers.clear();
             stemAudLabels.clear();
             stemAudGains.clear();
-            stemSoloIdx = -1;
+            stemSoloStates.clear();
             processor.clearStemAudition();
             if (auto* e = stemBankEntryForKey (key))
             {
@@ -7475,7 +7545,7 @@ void SpectrumEditor::refreshStemPopup()
                     stemAudBuffers.clear();
                     stemAudLabels.clear();
                     stemAudGains.clear();
-                    stemSoloIdx = -1;
+                    stemSoloStates.clear();
                     stemAudOffset = 0;
                 }
             }
@@ -7503,7 +7573,7 @@ void SpectrumEditor::refreshStemPopup()
     stemPopup->gains = stemAudGains;
     stemPopup->offsetSamples = stemAudOffset; // Fase 1a.1 ajuste fino
     stemPopup->sampleRate = processor.referenceSampleRate();
-    stemPopup->soloIdx = stemSoloIdx;
+    stemPopup->soloStates = stemSoloStates; // Fase 1b+: solo multiple
     stemPopup->masterOn = processor.stemAuditionActive();
     const int w = 420;
     const int h = stemPopup->idealHeight();
@@ -13316,6 +13386,9 @@ void SpectrumEditor::timerCallback()
     }
 
     pollStemAiJob(); // Fase 1b: progreso/fin del job IA (tambien con la ventana oculta)
+    if (stemOffsetPending
+        && juce::Time::getCurrentMillisecondCounter() - stemOffsetLastChangeMs >= 150)
+        commitPendingStemOffset(); // Fase 1b+: debounce del ajuste fino de stems
 
     // v0.20: el analisis de abajo solo importa mientras la ventana esta
     // en pantalla - FL oculta el editor al cerrar el wrapper (no lo

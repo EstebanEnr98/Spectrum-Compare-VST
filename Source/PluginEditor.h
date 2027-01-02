@@ -269,8 +269,16 @@ struct StemBankPopup : public juce::Component
     juce::String originText;
     std::vector<juce::String> labels;
     std::vector<float> gains;
-    int soloIdx = -1;
+    std::vector<char> soloStates; // uno por fila: 1 = incluido en el solo (puede haber varios)
     bool masterOn = false;
+
+    bool anySolo() const
+    {
+        for (char c : soloStates)
+            if (c != 0)
+                return true;
+        return false;
+    }
 
     std::function<void()> onClose, onAttach, onMaster;
     std::function<void(int)> onMute, onSolo;
@@ -280,11 +288,16 @@ struct StemBankPopup : public juce::Component
     juce::String aiStatusText;
     std::function<void(double)> onNudgeMs; // ajuste fino: ms (signo = direccion en la linea de tiempo)
     std::function<void(int)> onNudgeSamples;
+    std::function<void(double)> onOffsetSliderSeconds; // slider absoluto en segundos
+    std::function<void()> onOffsetSliderDragEnd;
     std::function<void()> onRecalc;
 
     juce::Label titleLbl, infoLbl;
     juce::TextButton masterBtn, attachBtn, closeBtn, recalcBtn, aiBtn, aiCancelBtn;
     juce::TextButton nudgeM10ms, nudgeM1ms, nudgeM1, nudgeP1, nudgeP1ms, nudgeP10ms;
+    juce::TextButton nudgeM1s, nudgeM100ms, nudgeP100ms, nudgeP1s; // pasos gruesos (Fase 1b+)
+    juce::Slider offsetSlider;
+    bool offsetSliderDragging = false;
     juce::Label offsetLbl, aiLbl;
     juce::int64 offsetSamples = 0;
     double sampleRate = 44100.0;
@@ -333,16 +346,18 @@ struct StemBankPopup : public juce::Component
         closeBtn.onClick = [this] { if (onClose) onClose(); };
         addAndMakeVisible (closeBtn);
 
+        const bool anySoloNow = anySolo();
         for (int i = 0; i < int (labels.size()); ++i)
         {
             const int idx = i;
+            const bool isSolo = idx < int (soloStates.size()) && soloStates[size_t (idx)] != 0;
             const juce::Colour btnOff (0xff2b2b2b), btnTxtOff (0xffd7d7d7);
             const juce::Colour soloOn (0xffff9f1a), muteOn (0xffd8443c), txtOnDark (0xff201405);
 
             auto solo = std::make_unique<juce::TextButton> (scUtf8 ("S"));
-            solo->setTooltip (scUtf8 ("Solo: escuchar solo este stem"));
+            solo->setTooltip (scUtf8 ("Solo: incluir/quitar este stem del solo (puede haber varios solos a la vez)"));
             solo->setClickingTogglesState (true);
-            solo->setToggleState (soloIdx == i, juce::dontSendNotification);
+            solo->setToggleState (isSolo, juce::dontSendNotification);
             solo->setEnabled (hasEntry && masterOn);
             solo->setColour (juce::TextButton::buttonColourId, btnOff);
             solo->setColour (juce::TextButton::buttonOnColourId, soloOn);
@@ -354,9 +369,9 @@ struct StemBankPopup : public juce::Component
 
             auto name = std::make_unique<juce::TextButton>();
             name->setButtonText (labels[size_t (i)]);
-            name->setTooltip (scUtf8 ("Escuchar solo este stem"));
+            name->setTooltip (scUtf8 ("Solo: incluir/quitar este stem del solo (puede haber varios)"));
             name->setClickingTogglesState (true);
-            name->setToggleState (soloIdx == i, juce::dontSendNotification);
+            name->setToggleState (isSolo, juce::dontSendNotification);
             name->setEnabled (hasEntry && masterOn);
             name->setColour (juce::TextButton::buttonColourId, btnOff);
             name->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff8a5a1a));
@@ -368,10 +383,10 @@ struct StemBankPopup : public juce::Component
 
             auto mute = std::make_unique<juce::TextButton> (scUtf8 ("M"));
             mute->setTooltip (scUtf8 ("Silenciar/restaurar este stem"));
-            const bool muted = soloIdx < 0 && idx < int (gains.size()) && gains[size_t (idx)] <= 0.0f;
+            const bool muted = ! anySoloNow && idx < int (gains.size()) && gains[size_t (idx)] <= 0.0f;
             mute->setClickingTogglesState (true);
             mute->setToggleState (muted, juce::dontSendNotification);
-            mute->setEnabled (hasEntry && masterOn && soloIdx < 0);
+            mute->setEnabled (hasEntry && masterOn && ! anySoloNow);
             mute->setColour (juce::TextButton::buttonColourId, btnOff);
             mute->setColour (juce::TextButton::buttonOnColourId, muteOn);
             mute->setColour (juce::TextButton::textColourOffId, btnTxtOff);
@@ -396,6 +411,27 @@ struct StemBankPopup : public juce::Component
         addAndMakeVisible (offsetLbl);
         offsetLbl.setInterceptsMouseClicks (false, false);
 
+        // Slider absoluto de desplazamiento (+-60 s alrededor del offset
+        // actual; el rango se recentra en cada refresh). Los cambios se
+        // confirman con debounce en el editor (ver commitPendingStemOffset).
+        {
+            const double srUse2 = sampleRate > 0.0 ? sampleRate : 44100.0;
+            const double offSec = double (offsetSamples) / srUse2;
+            offsetSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+            offsetSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 20);
+            offsetSlider.setRange (offSec - 60.0, offSec + 60.0, 0.001);
+            offsetSlider.setValue (offSec, juce::dontSendNotification);
+            offsetSlider.setTextValueSuffix (" s");
+            offsetSlider.setTooltip (scUtf8 ("Desplazar todos los stems (segundos; tambien acepta texto). Sync del panel de referencias mueve referencia y stems juntos: no cancela este desplazamiento, se suma."));
+            offsetSlider.setEnabled (hasEntry);
+            offsetSlider.setColour (juce::Slider::thumbColourId, juce::Colour (0xffff9f1a));
+            offsetSlider.setColour (juce::Slider::trackColourId, juce::Colour (0xff4a4234));
+            offsetSlider.onValueChange = [this] { if (onOffsetSliderSeconds) onOffsetSliderSeconds (offsetSlider.getValue()); };
+            offsetSlider.onDragStart = [this] { offsetSliderDragging = true; };
+            offsetSlider.onDragEnd = [this] { offsetSliderDragging = false; if (onOffsetSliderDragEnd) onOffsetSliderDragEnd(); };
+            addAndMakeVisible (offsetSlider);
+        }
+
         auto setupNudge = [this] (juce::TextButton& b, const char* txt, const char* tip)
         {
             b.setButtonText (scUtf8 (txt));
@@ -417,6 +453,14 @@ struct StemBankPopup : public juce::Component
         nudgeP1.onClick = [this] { if (onNudgeSamples) onNudgeSamples (1); };
         nudgeP1ms.onClick = [this] { if (onNudgeMs) onNudgeMs (1.0); };
         nudgeP10ms.onClick = [this] { if (onNudgeMs) onNudgeMs (10.0); };
+        setupNudge (nudgeM1s, "-1 s", "Mover stems 1 segundo antes");
+        setupNudge (nudgeM100ms, "-100 ms", "Mover stems 100 ms antes");
+        setupNudge (nudgeP100ms, "+100 ms", "Mover stems 100 ms despues");
+        setupNudge (nudgeP1s, "+1 s", "Mover stems 1 segundo despues");
+        nudgeM1s.onClick = [this] { if (onNudgeMs) onNudgeMs (-1000.0); };
+        nudgeM100ms.onClick = [this] { if (onNudgeMs) onNudgeMs (-100.0); };
+        nudgeP100ms.onClick = [this] { if (onNudgeMs) onNudgeMs (100.0); };
+        nudgeP1s.onClick = [this] { if (onNudgeMs) onNudgeMs (1000.0); };
 
         recalcBtn.setButtonText (scUtf8 ("Recalcular alineacion automatica"));
         recalcBtn.setTooltip (scUtf8 ("Vuelve a calcular el desplazamiento desde cero"));
@@ -465,6 +509,16 @@ struct StemBankPopup : public juce::Component
         aiLbl.setText (txt, juce::dontSendNotification);
     }
 
+    void updateOffsetDisplay()
+    {
+        const double srUse = sampleRate > 0.0 ? sampleRate : 44100.0;
+        offsetLbl.setText (hasEntry ? juce::String::formatted (scUtf8 ("Ajuste fino: %+lld samples (%+.3f s)"),
+                                                               (long long) offsetSamples,
+                                                               double (offsetSamples) / srUse)
+                                    : scUtf8 ("Ajuste fino: -"),
+                           juce::dontSendNotification);
+    }
+
     void paint (juce::Graphics& g) override
     {
         g.fillAll (juce::Colour (0xff211d18));
@@ -497,6 +551,24 @@ struct StemBankPopup : public juce::Component
         }
         area.removeFromTop (6);
         offsetLbl.setBounds (area.removeFromTop (18));
+        area.removeFromTop (4);
+        offsetSlider.setBounds (area.removeFromTop (26));
+        area.removeFromTop (4);
+        {
+            auto cr = area.removeFromTop (26);
+            juce::TextButton* cbtns[4] = { &nudgeM1s, &nudgeM100ms, &nudgeP100ms, &nudgeP1s };
+            const int cwidths[4] = { 84, 84, 84, 84 };
+            const int cgap = 6;
+            int ctotal = cgap * 3;
+            for (int wdt : cwidths)
+                ctotal += wdt;
+            auto crow = cr.withX (cr.getX() + (cr.getWidth() - ctotal) / 2);
+            for (int i = 0; i < 4; ++i)
+            {
+                cbtns[i]->setBounds (crow.removeFromLeft (cwidths[i]));
+                crow.removeFromLeft (cgap);
+            }
+        }
         area.removeFromTop (4);
         {
             auto nr = area.removeFromTop (26);
@@ -531,7 +603,7 @@ struct StemBankPopup : public juce::Component
         closeBtn.setBounds (area.removeFromTop (26));
     }
 
-    int idealHeight() const { return 212 + 53 + int (labels.size()) * 30; } // +53: seccion IA (Fase 1b)
+    int idealHeight() const { return 212 + 53 + 60 + int (labels.size()) * 30; } // +53 IA (1b), +60 slider+gruesos (1b+)
 
     // Arrastrar el popup desde el titulo/fondo (los botones hijos conservan sus clicks).
     juce::Point<int> dragOffset;
@@ -2095,7 +2167,13 @@ private:
     juce::int64 stemAudOffset = 0; // Fase 1a.1: offset de la entrada cargada
     std::vector<juce::String> stemAudLabels;
     std::vector<float> stemAudGains;
-    int stemSoloIdx = -1;
+    std::vector<char> stemSoloStates; // Fase 1b+: solo multiple por stem (1 = incluido en el solo)
+    bool stemOffsetPending = false; // ajuste fino en curso: confirmar con debounce (commitPendingStemOffset)
+    bool stemOffsetAuditionWanted = false; // el ajuste pidio escuchar (audicion OFF al empezar): encender al confirmar
+    juce::int64 stemOffsetLastChangeMs = 0;
+    void applyStemOffsetDelta (juce::int64 delta);
+    void applyStemOffsetSeconds (double seconds);
+    void commitPendingStemOffset();
     juce::String stemAudKey, stemAudPath, stemWatchPath, stemKeyCache;
     std::unique_ptr<StemBankPopup> stemPopup;
     bool stemPopupPlaced = false; // Fase 1a.1: no recolocar el popup tras el primer show (arrastre)
