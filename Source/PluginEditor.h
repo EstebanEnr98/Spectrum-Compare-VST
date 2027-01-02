@@ -497,7 +497,7 @@ struct StemBankPopup : public juce::Component
         aiLbl.setText (aiStatusText.isNotEmpty() ? aiStatusText
                                                  : (aiRunning ? scUtf8 ("Generando stems IA...")
                                                               : (aiHasUserEntry ? scUtf8 ("El multitrack de usuario tiene precedencia sobre la IA.")
-                                                                                : scUtf8 ("Motor IA: Stem Fission v1-Small (pack externo, una vez por cancion)"))),
+                                                                                : scUtf8 ("Motor IA: Stem Fission v1-Small (descarga automatica la primera vez)"))),
                        juce::dontSendNotification);
         addAndMakeVisible (aiLbl);
         aiLbl.setInterceptsMouseClicks (false, false);
@@ -2288,6 +2288,7 @@ private:
     {
         std::atomic<float> progress { 0.0f };
         std::atomic<int> stage { 0 };
+        std::atomic<double> dlReceived { 0.0 }, dlTotal { 1.0 }, dlSpeed { 0.0 }; // descarga del pack (stage 90)
         std::atomic<bool> finished { false };
         std::atomic<bool> cancel { false };
         std::mutex mutex;
@@ -2295,6 +2296,7 @@ private:
         juce::File refFile, packDir, tmpDir; // protegidos por mutex
         double seconds = 0.0;      // protegido por mutex
         int result = 1;            // FissionResult; protegido por mutex
+        bool needsDownload = false; // protegido por mutex: descargar el pack antes de separar
     };
     std::shared_ptr<StemAiJobState> stemAiJob;
     std::thread stemAiThread;

@@ -7607,7 +7607,12 @@ void SpectrumEditor::refreshStemPopup()
     if (key.isNotEmpty())
         if (auto* e2 = stemBankEntryForKey (key))
             stemPopup->aiHasUserEntry = e2->origin == "user";
-    stemPopup->aiStatusText.clear();
+    if (! (stemAiJob && ! stemAiJob->finished.load()))
+    {
+        stemPopup->aiStatusText.clear();
+        if (! findFissionPackDir().isDirectory())
+            stemPopup->aiStatusText = scUtf8 ("Motor IA: se descarga solo la 1ª vez (~850 MB, una sola vez) y separa esta referencia.");
+    }
     stemPopup->labels = stemAudLabels;
     stemPopup->gains = stemAudGains;
     stemPopup->offsetSamples = stemAudOffset; // Fase 1a.1 ajuste fino
@@ -7809,7 +7814,7 @@ void SpectrumEditor::startStemAiGeneration()
         }
     }
 
-    auto launch = [this, refFile, key] (const juce::File& packDir)
+    auto launch = [this, refFile, key] (const juce::File& packDir, bool needsDownload)
     {
         getUltimateReferenceDataDir().getChildFile ("StemModelsPath.txt").replaceWithText (packDir.getFullPathName());
         stemDebugLog ("ai: start ref=" + refFile.getFullPathName() + " pack=" + packDir.getFullPathName());
@@ -7822,6 +7827,7 @@ void SpectrumEditor::startStemAiGeneration()
             job->refFile = refFile;
             job->packDir = packDir;
             job->tmpDir = stemBankRoot().getChildFile (key + ".ai-tmp");
+            job->needsDownload = needsDownload;
         }
         stemAiJob = job;
         stemAiLastShown = -1;
@@ -7829,16 +7835,41 @@ void SpectrumEditor::startStemAiGeneration()
         stemAiThread = std::thread ([this, job, refFile, packDir, tmpDirLocal]
         {
             juce::String err;
-            FissionCallbacks cbs;
-            cbs.onProgress = [job] (int st, float frac)
-            {
-                job->stage.store (st);
-                job->progress.store (frac);
-            };
-            cbs.isCancelled = [job] { return job->cancel.load(); };
-            cbs.log = [this] (const juce::String& m) { stemDebugLog (m); };
             const double t0 = juce::Time::getMillisecondCounterHiRes();
-            const FissionResult res = runFissionSeparation (refFile, packDir, tmpDirLocal, err, cbs);
+            FissionResult res = FissionResult::Failed;
+
+            bool needDl = false;
+            { std::lock_guard<std::mutex> lock (job->mutex); needDl = job->needsDownload; }
+
+            if (needDl)
+            {
+                job->stage.store (90); // descarga del pack (ver pollStemAiJob)
+                const bool okDl = downloadFissionPack (packDir, job->cancel,
+                                                       [job] (double received, double total, double speedDl)
+                                                       {
+                                                           job->dlReceived.store (received);
+                                                           job->dlTotal.store (total);
+                                                           job->dlSpeed.store (speedDl);
+                                                           job->progress.store (total > 0.0 ? float (received / total) : 0.0f);
+                                                       },
+                                                       [this] (const juce::String& m) { stemDebugLog (m); },
+                                                       err);
+                if (! okDl)
+                    res = job->cancel.load() ? FissionResult::Cancelled : FissionResult::Failed;
+            }
+
+            if (res != FissionResult::Cancelled && err.isEmpty())
+            {
+                FissionCallbacks cbs;
+                cbs.onProgress = [job] (int st, float frac)
+                {
+                    job->stage.store (st);
+                    job->progress.store (frac);
+                };
+                cbs.isCancelled = [job] { return job->cancel.load(); };
+                cbs.log = [this] (const juce::String& m) { stemDebugLog (m); };
+                res = runFissionSeparation (refFile, packDir, tmpDirLocal, err, cbs);
+            }
             {
                 std::lock_guard<std::mutex> lock (job->mutex);
                 job->result = int (res);
@@ -7852,36 +7883,19 @@ void SpectrumEditor::startStemAiGeneration()
     juce::File packDir = findFissionPackDir();
     if (packDir.isDirectory())
     {
-        launch (packDir);
+        launch (packDir, false);
         if (stemPopup)
             refreshStemPopup();
         return;
     }
 
-    auto chooser = std::make_shared<juce::FileChooser> (
-        scUtf8 ("Carpeta del pack Stem Fission v1-Small (encoder.onnx + separator.onnx)"),
-        fissionModuleDir());
-    chooser->launchAsync (juce::FileBrowserComponent::canSelectDirectories
-                              | juce::FileBrowserComponent::openMode,
-                          [this, chooser, launch] (const juce::FileChooser& fc)
-                          {
-                              const juce::File folder = fc.getResult();
-                              stemDebugLog ("ai: pack chooser folder=" + folder.getFullPathName());
-                              if (! folder.exists())
-                                  return;
-                              if (! fissionPackComplete (folder))
-                              {
-                                  juce::AlertWindow::showMessageBoxAsync (
-                                      juce::MessageBoxIconType::WarningIcon, "Ultimate Reference",
-                                      scUtf8 ("Esa carpeta no tiene el pack completo de Fission v1-Small "
-                                              "(encoder.onnx, encoder.onnx.data, separator.onnx, separator.onnx.data).\n"
-                                              "Pack: huggingface.co/johannhartmann/stem-fission-onnx (carpeta v1-small-fp16)."));
-                                  return;
-                              }
-                              launch (folder);
-                              if (stemPopup)
-                                  refreshStemPopup();
-                          });
+    // Sin pack en ninguna carpeta conocida: descarga automatica a la carpeta
+    // interna del plugin (una sola vez, ~850 MB, con progreso y cancelacion).
+    const juce::File dlDir = getUltimateReferenceDataDir().getChildFile ("StemModels").getChildFile ("fission-small");
+    stemDebugLog ("ai: no pack found, auto-download to " + dlDir.getFullPathName());
+    launch (dlDir, true);
+    if (stemPopup)
+        refreshStemPopup();
 }
 
 void SpectrumEditor::pollStemAiJob()
@@ -7903,6 +7917,15 @@ void SpectrumEditor::pollStemAiJob()
                 juce::String txt;
                 switch (stage)
                 {
+                    case 90:
+                    {
+                        const double mb = 1048576.0;
+                        txt = scUtf8 ("Descargando motor IA (1ª vez, ~850 MB)... ")
+                            + juce::String::formatted ("%.0f / %.0f MB", job->dlReceived.load() / mb, job->dlTotal.load() / mb)
+                            + scUtf8 (" · ") + juce::String (pct) + "%" + scUtf8 (" · ")
+                            + juce::String::formatted ("%.1f", job->dlSpeed.load() / mb) + " MB/s";
+                        break;
+                    }
                     case 0:  txt = scUtf8 ("Cargando modelo IA (Fission Small)..."); break;
                     case 1:  txt = scUtf8 ("Decodificando y remuestreando la referencia..."); break;
                     case 3:  txt = scUtf8 ("Escribiendo stems... ") + juce::String (pct) + "%"; break;

@@ -605,3 +605,154 @@ FissionResult runFissionSeparation (const juce::File& refFile, const juce::File&
         return FissionResult::Failed;
     }
 }
+
+//==============================================================================
+bool downloadFissionPack (const juce::File& destDir,
+                          const std::atomic<bool>& cancel,
+                          const std::function<void (double, double, double)>& onProgress,
+                          const std::function<void (const juce::String&)>& logFn,
+                          juce::String& errorOut)
+{
+    errorOut.clear();
+    struct PackItem { const char* name; juce::int64 size; };
+    // El archivo grande primero: el progreso ya es util desde el arranque.
+    static const PackItem items[] = {
+        { "encoder.onnx.data", 807012864 },
+        { "separator.onnx.data", 81019648 },
+        { "encoder.onnx", 616954 },
+        { "separator.onnx", 673782 },
+    };
+    double totalAll = 0.0;
+    for (auto& it : items)
+        totalAll += double (it.size);
+
+    destDir.createDirectory();
+    if (! destDir.isDirectory())
+    {
+        errorOut = "No se pudo crear la carpeta del motor IA: " + destDir.getFullPathName();
+        return false;
+    }
+
+    // Lo ya descargado con el tamano correcto cuenta como recibido.
+    double receivedAll = 0.0;
+    for (auto& it : items)
+    {
+        const auto f = destDir.getChildFile (it.name);
+        if (f.existsAsFile() && f.getSize() == it.size)
+            receivedAll += double (it.size);
+    }
+
+    double speed = 0.0;
+    double lastReportMs = juce::Time::getMillisecondCounterHiRes();
+    double lastReportBytes = receivedAll;
+    auto report = [&] (bool force)
+    {
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        const double dt = (now - lastReportMs) / 1000.0;
+        if (! force && dt < 0.25)
+            return;
+        if (dt > 0.001)
+        {
+            const double inst = (receivedAll - lastReportBytes) / dt;
+            speed = speed <= 0.0 ? inst : 0.6 * speed + 0.4 * inst;
+        }
+        lastReportMs = now;
+        lastReportBytes = receivedAll;
+        if (onProgress != nullptr)
+            onProgress (receivedAll, totalAll, speed);
+    };
+    report (true);
+
+    static const char* kBaseUrl = "https://huggingface.co/johannhartmann/stem-fission-onnx/resolve/main/v1-small-fp16/";
+
+    for (auto& it : items)
+    {
+        const auto dest = destDir.getChildFile (it.name);
+        if (dest.existsAsFile() && dest.getSize() == it.size)
+            continue;
+        if (cancel.load())
+        {
+            errorOut = "Descarga del motor IA cancelada.";
+            return false;
+        }
+
+        const auto part = juce::File (dest.getFullPathName() + ".part");
+        part.deleteFile(); // descarga nueva (sin resume en esta version)
+
+        if (logFn != nullptr)
+            logFn ("ai-dl: " + juce::String (it.name) + " <- " + kBaseUrl + it.name);
+
+        juce::WebInputStream stream (juce::URL (juce::String (kBaseUrl) + it.name), false);
+        stream.withConnectionTimeout (30000).withNumRedirectsToFollow (10)
+              .withExtraHeaders ("User-Agent: UltimateReference/0.84\r\n");
+        if (! stream.connect (nullptr) || stream.isError())
+        {
+            errorOut = "No se pudo conectar a Hugging Face para descargar " + juce::String (it.name)
+                     + ". Revisa tu conexion a internet e intentalo de nuevo.";
+            return false;
+        }
+        const int code = stream.getStatusCode();
+        if (code < 200 || code >= 300)
+        {
+            errorOut = "Hugging Face respondio " + juce::String (code) + " al descargar "
+                     + juce::String (it.name) + ". Intentalo de nuevo mas tarde.";
+            return false;
+        }
+
+        juce::int64 written = 0;
+        {
+            juce::FileOutputStream out (part);
+            if (out.failedToOpen())
+            {
+                errorOut = "No se pudo escribir en disco (" + destDir.getFullPathName()
+                         + "). Puede faltar espacio libre: el pack ocupa ~850 MB.";
+                return false;
+            }
+            char buffer[1 << 17];
+            while (! stream.isExhausted())
+            {
+                if (cancel.load())
+                {
+                    out.flush();
+                    part.deleteFile();
+                    errorOut = "Descarga del motor IA cancelada.";
+                    return false;
+                }
+                const int n = stream.read (buffer, int (sizeof (buffer)));
+                if (n <= 0)
+                    break;
+                if (out.write (buffer, n) != n)
+                {
+                    errorOut = "Se corto la escritura al descargar " + juce::String (it.name)
+                             + " (disco lleno?). El pack ocupa ~850 MB.";
+                    part.deleteFile();
+                    return false;
+                }
+                written += n;
+                receivedAll += double (n);
+                report (false);
+            }
+            out.flush();
+        }
+
+        if (written != it.size)
+        {
+            errorOut = "Descarga incompleta de " + juce::String (it.name) + " (recibidos "
+                     + juce::String (written) + " de " + juce::String (it.size)
+                     + " bytes). Revisa tu conexion e intentalo de nuevo.";
+            part.deleteFile();
+            return false;
+        }
+        if (! part.moveFileTo (dest))
+        {
+            errorOut = "No se pudo guardar " + juce::String (it.name) + " en " + destDir.getFullPathName() + ".";
+            return false;
+        }
+        if (logFn != nullptr)
+            logFn ("ai-dl: ok " + juce::String (it.name) + " (" + juce::String (written) + " bytes)");
+        report (true);
+    }
+
+    report (true);
+    return true;
+}
