@@ -391,7 +391,7 @@ struct StemBankPopup : public juce::Component
             solo->setColour (juce::TextButton::buttonOnColourId, soloOn);
             solo->setColour (juce::TextButton::textColourOffId, btnTxtOff);
             solo->setColour (juce::TextButton::textColourOnId, txtOnDark);
-            solo->onClick = [this, idx] { if (onSolo) onSolo (idx, juce::ModifierKeys::getCurrentModifiers().isShiftKeyDown()); };
+            solo->onClick = [this, idx] { if (onSolo) onSolo (idx, juce::ModifierKeys::getCurrentModifiers().isShiftDown()); };
             addAndMakeVisible (*solo);
             soloBtns.push_back (std::move (solo));
 
@@ -406,7 +406,7 @@ struct StemBankPopup : public juce::Component
             name->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff8a5a1a));
             name->setColour (juce::TextButton::textColourOffId, btnTxtOff);
             name->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
-            name->onClick = [this, idx] { if (onSolo) onSolo (idx, juce::ModifierKeys::getCurrentModifiers().isShiftKeyDown()); };
+            name->onClick = [this, idx] { if (onSolo) onSolo (idx, juce::ModifierKeys::getCurrentModifiers().isShiftDown()); };
             addAndMakeVisible (*name);
             nameBtns.push_back (std::move (name));
 
@@ -420,7 +420,7 @@ struct StemBankPopup : public juce::Component
             mute->setColour (juce::TextButton::buttonOnColourId, muteOn);
             mute->setColour (juce::TextButton::textColourOffId, btnTxtOff);
             mute->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
-            mute->onClick = [this, idx] { if (onMute) onMute (idx, juce::ModifierKeys::getCurrentModifiers().isShiftKeyDown()); };
+            mute->onClick = [this, idx] { if (onMute) onMute (idx, juce::ModifierKeys::getCurrentModifiers().isShiftDown()); };
             addAndMakeVisible (*mute);
             muteBtns.push_back (std::move (mute));
         }
