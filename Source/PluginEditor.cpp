@@ -6969,6 +6969,8 @@ void SpectrumEditor::loadStemBankIndex()
                     e.origin = obj->getProperty ("origin");
                     { const double offD = obj->getProperty ("offset"); e.offsetSamples = juce::int64 (offD); }
                     { const bool al = obj->getProperty ("aligned"); e.aligned = al; }
+                    e.refPath = obj->getProperty ("ref").toString(); // v0.84: banco explorable
+                    e.genre = obj->getProperty ("genre").toString(); // v0.84
                     if (auto* st = obj->getProperty ("stems").getArray())
                         for (const auto& s : *st)
                             if (auto* so = s.getDynamicObject())
@@ -7000,6 +7002,8 @@ void SpectrumEditor::saveStemBankIndex()
         o->setProperty ("origin", e.origin);
         o->setProperty ("offset", double (e.offsetSamples)); // Fase 1a.1
         o->setProperty ("aligned", e.aligned);
+        o->setProperty ("ref", e.refPath); // v0.84
+        o->setProperty ("genre", e.genre); // v0.84
         o->setProperty ("stems", st);
         arr.add (juce::var (o));
     }
@@ -7462,6 +7466,42 @@ void SpectrumEditor::clearStemAuditionState()
     processor.clearStemAudition();
 }
 
+void SpectrumEditor::loadBankEntry (int entryIndex)
+{
+    if (entryIndex < 0 || entryIndex >= int (stemBank.size()))
+        return;
+    const auto& e = stemBank[size_t (entryIndex)];
+    const juce::File rf (e.refPath);
+    stemDebugLog ("bank: cargar '" + e.name + "' ref=" + e.refPath);
+    if (rf.existsAsFile())
+    {
+        int found = -1;
+        for (int i = 0; i < processor.referenceCount(); ++i)
+            if (juce::File (processor.referencePath (i)).getFullPathName().equalsIgnoreCase (rf.getFullPathName()))
+                found = i;
+
+        if (found >= 0)
+        {
+            rtaReference.reset();
+            processor.selectReference (found);
+            rebuildReferenceSelector();
+            referencePanel.refreshFromProcessor();
+            referenceSlots.refresh();
+        }
+        else if (processor.referenceCount() < SpectrumProcessor::maxReferenceSlots)
+        {
+            loadReferenceFile (rf, -1);
+        }
+        else
+        {
+            loadReferenceFile (rf, processor.activeReferenceIndex());
+        }
+    }
+    if (stemPopup)
+        stemPopup->bankView = false;
+    refreshStemPopup();
+}
+
 void SpectrumEditor::showStemPopup()
 {
     if (! stemPopup)
@@ -7477,6 +7517,8 @@ void SpectrumEditor::showStemPopup()
             stemDebugLog ("drag-out: " + juce::String (fs.size()) + " archivo(s), primero: " + (fs.size() > 0 ? fs[0] : juce::String()));
             juce::DragAndDropContainer::performExternalDragDropOfFiles (fs, false, stemPopup.get());
         };
+        stemPopup->bankMenuLF = &partsMenuLookAndFeel; // v0.84: menus del Banco con letra chica
+        stemPopup->onBankLoad = [this] (int entryIndex) { loadBankEntry (entryIndex); }; // v0.84
         stemPopup->onAiGenerate = [this] { startStemAiGeneration(); }; // Fase 1b
         stemPopup->onAiCancel = [this] { if (stemAiJob) stemAiJob->cancel.store (true); };
         stemPopup->onMaster = [this]
@@ -7615,6 +7657,13 @@ void SpectrumEditor::refreshStemPopup()
         }
         if (auto* e = stemBankEntryForKey (key))
         {
+            if (e->refPath.isEmpty() && idx >= 0)
+            {
+                e->refPath = processor.referencePath (idx); // v0.84: sanar entradas viejas
+                if (e->genre.isEmpty())
+                    e->genre = inferSongGenre (e->name);
+                saveStemBankIndex();
+            }
             stemPopup->hasEntry = ! stemAudBuffers.empty();
             stemPopup->originText = scUtf8 ("Origen: ") + e->origin + scUtf8 (" · ")
                                   + juce::String (int (stemAudBuffers.size())) + scUtf8 (" stems");
@@ -7664,10 +7713,33 @@ void SpectrumEditor::refreshStemPopup()
             }
         }
     }
+    stemPopup->bankEntries.clear(); // v0.84: explorador del banco (se llena en cada refresh)
+    for (int ei = 0; ei < int (stemBank.size()); ++ei)
+    {
+        const auto& e = stemBank[size_t (ei)];
+        StemBankPopup::BankEntryView v;
+        v.name = e.name;
+        v.genre = e.genre;
+        v.origin = e.origin;
+        v.entryIndex = ei;
+        v.hasRef = e.refPath.isNotEmpty() && juce::File (e.refPath).existsAsFile();
+        const auto bankDirE = stemBankRoot().getChildFile (e.key);
+        for (const auto& s : e.stems)
+        {
+            const auto sf = bankDirE.getChildFile (s.file);
+            if (sf.existsAsFile())
+            {
+                v.stemNames.push_back (s.label.isNotEmpty() ? s.label : s.role);
+                v.stemFiles.push_back (sf);
+            }
+        }
+        if (! v.stemNames.empty())
+            stemPopup->bankEntries.push_back (std::move (v));
+    }
     stemPopup->masterOn = processor.stemAuditionActive();
         topStemsButton.setButtonText (stemPopup->masterOn ? juce::String ("Stems ON") : juce::String ("Stems")); // v0.84
     const int w = 420;
-    const int h = stemPopup->idealHeight();
+    const int h = stemPopup->bankView ? stemPopup->getHeight() : stemPopup->idealHeight(); // v0.84: en vista Banco no tocar el alto
     if (! stemPopupPlaced)
     {
         stemPopup->setBounds (juce::jmax (0, getWidth() - w - 16), 120, w, h);
@@ -7751,6 +7823,8 @@ void SpectrumEditor::importMultitrackFolder (const juce::File& refFile, const ju
     entry.key = key;
     entry.name = refFile.getFileNameWithoutExtension();
     entry.origin = "user";
+    entry.refPath = refFile.getFullPathName(); // v0.84: banco explorable
+    entry.genre = inferSongGenre (entry.name); // v0.84
     int n = 0;
     for (const auto& fd : found)
     {
@@ -8053,6 +8127,8 @@ void SpectrumEditor::pollStemAiJob()
     entry.origin = "ai:fission-small";
     entry.offsetSamples = 0; // los stems IA nacen alineados con la referencia
     entry.aligned = true;
+    entry.refPath = refFile.getFullPathName(); // v0.84: banco explorable
+    entry.genre = inferSongGenre (entry.name); // v0.84
     const char* roles[4] = { "drums", "bass", "other", "vocals" };
     for (const char* role : roles)
     {

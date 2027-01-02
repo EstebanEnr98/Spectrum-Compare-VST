@@ -315,13 +315,52 @@ struct StemBankPopup : public juce::Component
     int dragCandidate = -1; // v0.84: -2 = todos (grip), >=0 = fila, -1 = ninguno
     juce::Point<int> dragStartPos;
     bool externalDragStarted = false;
+    juce::Point<int> dragStartScreen; // v0.84: origen del drag en coords de pantalla (vista Banco)
+    // v0.84: vista Banco (explorador estilo Referencias: buscar + filtrar por genero/elemento)
+    struct BankEntryView
+    {
+        juce::String name, genre, origin;
+        bool hasRef = false;
+        std::vector<juce::String> stemNames;
+        std::vector<juce::File> stemFiles;
+        int entryIndex = -1;
+    };
+    std::vector<BankEntryView> bankEntries;
+    bool bankView = false;
+    int bankExpanded = -1; // indice en bankEntries (vista), -1 = ninguno expandido
+    juce::String bankSearch, bankGenre { "Todos" }, bankElement { "Todos" };
+    juce::StringArray bankGenreItems;
+    std::function<void(int)> onBankLoad; // entryIndex -> cargar referencia + stems
+    juce::LookAndFeel* bankMenuLF = nullptr;
+    juce::TextButton bankBtn;
+    juce::TextEditor bankSearchBox;
+    SubtleCombo bankGenreBox, bankElementBox;
+    juce::Viewport bankViewport;
+    juce::Component bankContent;
+    bool bankListenerAdded = false;
+    std::vector<juce::Component*> bankHeaders, bankStemRows;
+    std::vector<int> bankHeaderView, bankStemView, bankStemStem;
+    std::vector<juce::TextButton*> bankGripBtns, bankLoadBtns;
+    std::vector<int> bankGripView, bankLoadEntry;
+    int bankDragKind = 0; // 1 = grip Todos, 2 = fila de stem, 3 = header de cancion
+    int bankDragView = -1, bankDragStem = -1;
 
     void refresh()
     {
         renameEditor.reset(); // v0.84: antes de removeAllChildren (si no, borra el editor y el unique_ptr queda colgado)
         renameIdx = -1;
         dragCandidate = -1;
+        bankDragKind = 0;
         externalDragStarted = false;
+        bankBtn.onClick = [this] { setBankView (! bankView); };
+
+        if (bankView)
+        {
+            refreshBankView();
+            resized();
+            return;
+        }
+
         removeAllChildren();
         soloBtns.clear();
         muteBtns.clear();
@@ -339,6 +378,14 @@ struct StemBankPopup : public juce::Component
                          juce::dontSendNotification);
         addAndMakeVisible (titleLbl);
         addAndMakeVisible (infoLbl);
+
+        bankBtn.setButtonText (scUtf8 ("Banco"));
+        bankBtn.setTooltip (scUtf8 ("Explorar el banco de stems guardados (todas las canciones)"));
+        bankBtn.setClickingTogglesState (false);
+        bankBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
+        bankBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffd7d7d7));
+        bankBtn.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+        addAndMakeVisible (bankBtn);
         titleLbl.setInterceptsMouseClicks (false, false); // el arrastre lo maneja el popup
         infoLbl.setInterceptsMouseClicks (false, false);
 
@@ -558,8 +605,30 @@ struct StemBankPopup : public juce::Component
     void resized() override
     {
         auto area = getLocalBounds().reduced (12, 10);
+
+        if (bankView)
+        {
+            auto titleRowB = area.removeFromTop (22);
+            bankBtn.setBounds (titleRowB.removeFromRight (56));
+            titleRowB.removeFromLeft (6);
+            titleLbl.setBounds (titleRowB);
+            infoLbl.setBounds (area.removeFromTop (18));
+            area.removeFromTop (4);
+            auto filterRow = area.removeFromTop (26);
+            bankElementBox.setBounds (filterRow.removeFromRight (118));
+            filterRow.removeFromLeft (6);
+            bankGenreBox.setBounds (filterRow.removeFromRight (118));
+            filterRow.removeFromLeft (6);
+            bankSearchBox.setBounds (filterRow);
+            area.removeFromTop (6);
+            bankViewport.setBounds (area);
+            return;
+        }
+
         auto titleRow = area.removeFromTop (22);
         dragAllBtn.setBounds (titleRow.removeFromRight (64));
+        titleRow.removeFromLeft (6);
+        bankBtn.setBounds (titleRow.removeFromRight (56));
         titleRow.removeFromLeft (6);
         titleLbl.setBounds (titleRow);
         infoLbl.setBounds (area.removeFromTop (18));
@@ -677,6 +746,40 @@ struct StemBankPopup : public juce::Component
             }
         }
 
+        if (bankView && e.mods.isLeftButtonDown() && e.eventComponent != nullptr)
+        {
+            bankDragKind = 0;
+            for (size_t i = 0; i < bankGripBtns.size(); ++i)
+                if (e.eventComponent == bankGripBtns[i])
+                {
+                    bankDragKind = 1;
+                    bankDragView = bankGripView[i];
+                    bankDragStem = -1;
+                    dragStartScreen = e.getScreenPosition();
+                    break;
+                }
+            if (bankDragKind == 0)
+                for (size_t i = 0; i < bankStemRows.size(); ++i)
+                    if (e.eventComponent == bankStemRows[i])
+                    {
+                        bankDragKind = 2;
+                        bankDragView = bankStemView[i];
+                        bankDragStem = bankStemStem[i];
+                        dragStartScreen = e.getScreenPosition();
+                        break;
+                    }
+            if (bankDragKind == 0)
+                for (size_t i = 0; i < bankHeaders.size(); ++i)
+                    if (e.eventComponent == bankHeaders[i])
+                    {
+                        bankDragKind = 3;
+                        bankDragView = bankHeaderView[i];
+                        bankDragStem = -1;
+                        dragStartScreen = e.getScreenPosition();
+                        break;
+                    }
+        }
+
         if (e.mods.isLeftButtonDown() && e.eventComponent == this)
         {
             dragging = true;
@@ -767,6 +870,13 @@ struct StemBankPopup : public juce::Component
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (bankView && bankDragKind != 0 && ! externalDragStarted
+            && e.getScreenPosition().getDistanceFrom (dragStartScreen) > 6.0f)
+        {
+            startBankDrag();
+            return;
+        }
+
         // v0.84: drag externo (a FL) desde el nombre de un stem o desde el grip "Todos"
         if (dragCandidate != -1 && ! externalDragStarted
             && e.getPosition().getDistanceFrom (dragStartPos) > 6.0f)
@@ -784,10 +894,28 @@ struct StemBankPopup : public juce::Component
                             juce::jlimit (0, juce::jmax (0, parent->getHeight() - 24), newPos.y));
     }
 
-    void mouseUp (const juce::MouseEvent&) override
+    void mouseUp (const juce::MouseEvent& e) override
     {
+        // v0.84: clic (sin arrastre) en la vista Banco: header expande, fila de stem carga la cancion
+        if (bankView && bankDragKind != 0 && ! externalDragStarted
+            && e.getScreenPosition().getDistanceFrom (dragStartScreen) <= 6.0f)
+        {
+            if (bankDragKind == 3)
+            {
+                bankExpanded = bankExpanded == bankDragView ? -1 : bankDragView;
+                refreshBankRows();
+                resized();
+            }
+            else if (bankDragKind == 2 && bankDragView >= 0 && bankDragView < int (bankEntries.size()))
+            {
+                if (onBankLoad)
+                    onBankLoad (bankEntries[size_t (bankDragView)].entryIndex);
+            }
+        }
+
         dragging = false;
         dragCandidate = -1;
+        bankDragKind = 0;
         externalDragStarted = false;
     }
 
@@ -813,6 +941,277 @@ struct StemBankPopup : public juce::Component
             onExternalDrag (files);
         else
             juce::DragAndDropContainer::performExternalDragDropOfFiles (files, false, this);
+    }
+
+    void startBankDrag()
+    {
+        externalDragStarted = true;
+        juce::StringArray files;
+        if (bankDragView >= 0 && bankDragView < int (bankEntries.size()))
+        {
+            const auto& v = bankEntries[size_t (bankDragView)];
+            if (bankDragKind == 2)
+            {
+                if (bankDragStem >= 0 && bankDragStem < int (v.stemFiles.size())
+                    && v.stemFiles[size_t (bankDragStem)].existsAsFile())
+                    files.add (v.stemFiles[size_t (bankDragStem)].getFullPathName());
+            }
+            else
+            {
+                for (const auto& f : v.stemFiles)
+                    if (f.existsAsFile())
+                        files.add (f.getFullPathName());
+            }
+        }
+        if (files.isEmpty())
+            return;
+        if (onExternalDrag != nullptr)
+            onExternalDrag (files);
+        else
+            juce::DragAndDropContainer::performExternalDragDropOfFiles (files, false, this);
+    }
+
+    void setBankView (bool vb)
+    {
+        bankView = vb;
+        if (auto* p = getParentComponent())
+        {
+            const int wantH = vb ? juce::jmin (560, juce::jmax (240, p->getHeight() - 24))
+                                 : idealHeight();
+            setSize (getWidth(), juce::jmax (200, wantH));
+            setTopLeftPosition (juce::jlimit (0, juce::jmax (0, p->getWidth() - getWidth()), getX()),
+                                juce::jlimit (0, juce::jmax (0, p->getHeight() - getHeight()), getY()));
+        }
+        refresh();
+    }
+
+    void refreshBankView()
+    {
+        // Ocultar los controles de la vista Cancion (quedan como hijos invisibles).
+        masterBtn.setVisible (false);
+        attachBtn.setVisible (false);
+        closeBtn.setVisible (false);
+        recalcBtn.setVisible (false);
+        aiBtn.setVisible (false);
+        aiLbl.setVisible (false);
+        aiCancelBtn.setVisible (false);
+        offsetLbl.setVisible (false);
+        offsetSlider.setVisible (false);
+        dragAllBtn.setVisible (false);
+        juce::TextButton* nudgeAll[] = { &nudgeM10ms, &nudgeM1ms, &nudgeM1, &nudgeP1, &nudgeP1ms, &nudgeP10ms,
+                                         &nudgeM1s, &nudgeM100ms, &nudgeP100ms, &nudgeP1s };
+        for (auto* b : nudgeAll)
+            b->setVisible (false);
+        for (auto& b : soloBtns) b->setVisible (false);
+        for (auto& b : muteBtns) b->setVisible (false);
+        for (auto& b : nameBtns) b->setVisible (false);
+
+        if (bankBtn.getParentComponent() == nullptr)
+            addAndMakeVisible (bankBtn);
+        bankBtn.setButtonText (scUtf8 ("Volver"));
+        bankBtn.setTooltip (scUtf8 ("Volver a la cancion actual"));
+        bankBtn.setClickingTogglesState (false);
+        bankBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
+        bankBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffd7d7d7));
+        bankBtn.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+        bankBtn.setVisible (true);
+
+        titleLbl.setText (scUtf8 ("Banco de stems"), juce::dontSendNotification);
+
+        ensureBankChrome();
+        refreshBankRows();
+    }
+
+    void ensureBankChrome()
+    {
+        if (bankSearchBox.getParentComponent() == nullptr)
+        {
+            bankSearchBox.setMultiLine (false);
+            bankSearchBox.setTextToShowWhenEmpty (scUtf8 ("Buscar cancion..."), juce::Colour (0xff8a8378));
+            bankSearchBox.setFont (juce::Font (juce::FontOptions (13.0f)));
+            bankSearchBox.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff232323));
+            bankSearchBox.setColour (juce::TextEditor::textColourId, juce::Colour (0xffececec));
+            bankSearchBox.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xff3a3a3a));
+            bankSearchBox.onTextChange = [this] { bankSearch = bankSearchBox.getText(); refreshBankRows(); };
+            addAndMakeVisible (bankSearchBox);
+        }
+        bankSearchBox.setVisible (true);
+
+        if (bankGenreBox.getParentComponent() == nullptr)
+        {
+            if (bankMenuLF != nullptr)
+                bankGenreBox.popupLookAndFeel = bankMenuLF;
+            bankGenreBox.setTooltip (scUtf8 ("Filtrar por genero"));
+            bankGenreBox.onChange = [this] { bankGenre = bankGenreBox.getText(); refreshBankRows(); };
+            addAndMakeVisible (bankGenreBox);
+        }
+        bankGenreBox.setVisible (true);
+
+        if (bankElementBox.getParentComponent() == nullptr)
+        {
+            if (bankMenuLF != nullptr)
+                bankElementBox.popupLookAndFeel = bankMenuLF;
+            bankElementBox.setTooltip (scUtf8 ("Filtrar por elemento (parte)"));
+            bankElementBox.onChange = [this] { bankElement = bankElementBox.getText(); refreshBankRows(); };
+            bankElementBox.addItemList ({ "Todos", "Sub", "Kick", "Bass", "Snare", "Hi-hat", "Clap", "Cymbal",
+                                          "Percussion-High", "Percussion-Low", "Vocals", "Background Vx", "Lead", "Pad",
+                                          "Piano / Keys", "Guitar-Lead", "Guitar-Rhythm", "FX", "Otro" }, 1);
+            bankElementBox.setSelectedId (1, juce::dontSendNotification);
+            addAndMakeVisible (bankElementBox);
+        }
+        bankElementBox.setVisible (true);
+
+        if (bankViewport.getParentComponent() == nullptr)
+        {
+            bankViewport.setScrollBarsShown (true, false);
+            bankViewport.setContentComponent (&bankContent, false);
+            addAndMakeVisible (bankViewport);
+        }
+        bankViewport.setVisible (true);
+
+        if (! bankListenerAdded)
+        {
+            bankContent.addMouseListener (this, true);
+            bankListenerAdded = true;
+        }
+    }
+
+    void refreshBankRows()
+    {
+        bankContent.deleteAllChildren();
+        bankGripBtns.clear(); bankGripView.clear();
+        bankLoadBtns.clear(); bankLoadEntry.clear();
+        bankHeaders.clear(); bankHeaderView.clear();
+        bankStemRows.clear(); bankStemView.clear(); bankStemStem.clear();
+
+        // Generos disponibles (se reconstruyen solo si cambio el conjunto)
+        {
+            juce::StringArray gs;
+            for (auto& v : bankEntries)
+                if (v.genre.isNotEmpty() && ! gs.contains (v.genre))
+                    gs.add (v.genre);
+            gs.sort (true);
+            juce::StringArray items { "Todos" };
+            for (auto& g : gs)
+                items.add (g);
+            if (items != bankGenreItems)
+            {
+                bankGenreItems = items;
+                bankGenreBox.clear (juce::dontSendNotification);
+                bankGenreBox.addItemList (items, 1);
+                int sel = 1;
+                for (int i = 0; i < items.size(); ++i)
+                    if (items[i].equalsIgnoreCase (bankGenre))
+                        sel = i + 1;
+                bankGenreBox.setSelectedId (sel, juce::dontSendNotification);
+            }
+        }
+
+        std::vector<int> visible;
+        for (int i = 0; i < int (bankEntries.size()); ++i)
+        {
+            const auto& v = bankEntries[size_t (i)];
+            if (! bankGenre.equalsIgnoreCase ("Todos") && ! v.genre.equalsIgnoreCase (bankGenre))
+                continue;
+            if (bankSearch.isNotEmpty() && ! v.name.containsIgnoreCase (bankSearch))
+                continue;
+            if (! bankElement.equalsIgnoreCase ("Todos"))
+            {
+                bool has = false;
+                for (auto& sn : v.stemNames)
+                    if (sn.containsIgnoreCase (bankElement)) { has = true; break; }
+                if (! has)
+                    continue;
+            }
+            visible.push_back (i);
+        }
+
+        const int w = juce::jmax (280, bankContent.getWidth());
+        int y = 0;
+        for (int vi : visible)
+        {
+            const auto& v = bankEntries[size_t (vi)];
+            auto* head = new juce::Component();
+            bankContent.addAndMakeVisible (head);
+            head->setBounds (2, y, w - 4, 38);
+
+            auto* nameLbl = new juce::Label ({}, v.name);
+            nameLbl->setFont (juce::Font (14.0f, juce::Font::bold));
+            nameLbl->setColour (juce::Label::textColourId, juce::Colour (0xffece5d3));
+            nameLbl->setInterceptsMouseClicks (false, false);
+            nameLbl->setBounds (8, 2, w - 156, 18);
+            head->addAndMakeVisible (nameLbl);
+
+            juce::String sub = v.genre;
+            if (v.origin == "user")
+                sub += (sub.isEmpty() ? juce::String() : juce::String (" - ")) + scUtf8 ("multitrack de usuario");
+            else if (v.origin.startsWith ("ai:"))
+                sub += (sub.isEmpty() ? juce::String() : juce::String (" - ")) + scUtf8 ("stems IA");
+            sub += (sub.isEmpty() ? juce::String() : juce::String (" - ")) + juce::String (int (v.stemNames.size())) + scUtf8 (" stems");
+            if (! v.hasRef)
+                sub += scUtf8 (" - sin referencia vinculada");
+            auto* subLbl = new juce::Label ({}, sub);
+            subLbl->setFont (juce::Font (juce::FontOptions (11.0f)));
+            subLbl->setColour (juce::Label::textColourId, juce::Colour (0xffa89f8d));
+            subLbl->setInterceptsMouseClicks (false, false);
+            subLbl->setBounds (8, 20, w - 156, 14);
+            head->addAndMakeVisible (subLbl);
+
+            auto* loadBtn = new juce::TextButton (scUtf8 ("Cargar"));
+            loadBtn->setEnabled (v.hasRef);
+            loadBtn->setTooltip (v.hasRef ? scUtf8 ("Cargar esta cancion (referencia + stems)")
+                                          : scUtf8 ("Sin referencia vinculada: solo se pueden arrastrar los stems"));
+            loadBtn->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
+            loadBtn->setColour (juce::TextButton::textColourOffId, juce::Colour (0xffd7d7d7));
+            loadBtn->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+            loadBtn->setBounds (w - 146, 7, 62, 24);
+            const int entryIdxLoad = v.entryIndex;
+            loadBtn->onClick = [this, entryIdxLoad] { if (onBankLoad) onBankLoad (entryIdxLoad); };
+            head->addAndMakeVisible (loadBtn);
+            bankLoadBtns.push_back (loadBtn);
+            bankLoadEntry.push_back (entryIdxLoad);
+
+            auto* grip = new juce::TextButton (scUtf8 ("Todos"));
+            grip->setTooltip (scUtf8 ("Arrastrar a FL: todos los stems de esta cancion"));
+            grip->setEnabled (! v.stemFiles.empty());
+            grip->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
+            grip->setColour (juce::TextButton::textColourOffId, juce::Colour (0xffd7d7d7));
+            grip->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+            grip->setBounds (w - 78, 7, 66, 24);
+            head->addAndMakeVisible (grip);
+            bankGripBtns.push_back (grip);
+            bankGripView.push_back (vi);
+
+            bankHeaders.push_back (head);
+            bankHeaderView.push_back (vi);
+            y += 38;
+
+            if (bankExpanded == vi)
+            {
+                for (int si2 = 0; si2 < int (v.stemNames.size()); ++si2)
+                {
+                    auto* row = new juce::Component();
+                    bankContent.addAndMakeVisible (row);
+                    row->setBounds (18, y, w - 20, 24);
+                    auto* lbl = new juce::Label ({}, v.stemNames[size_t (si2)]);
+                    lbl->setFont (juce::Font (juce::FontOptions (13.0f)));
+                    lbl->setColour (juce::Label::textColourId, juce::Colour (0xffececec));
+                    lbl->setInterceptsMouseClicks (false, false);
+                    lbl->setBounds (8, 2, w - 36, 20);
+                    row->addAndMakeVisible (lbl);
+                    bankStemRows.push_back (row);
+                    bankStemView.push_back (vi);
+                    bankStemStem.push_back (si2);
+                    y += 24;
+                }
+            }
+            y += 4;
+        }
+        bankContent.setSize (w, juce::jmax (1, y));
+
+        infoLbl.setText (juce::String (int (visible.size())) + " de " + juce::String (int (bankEntries.size()))
+                             + scUtf8 (" canciones en el banco - arrastrar = llevar a FL"),
+                         juce::dontSendNotification);
     }
 };
 
@@ -2345,6 +2744,7 @@ private:
         std::vector<StemBankStem> stems;
         juce::int64 offsetSamples = 0; // Fase 1a.1: mix_pos = stem_pos + offset
         bool aligned = false;
+        juce::String refPath, genre; // v0.84: explorador del banco (ruta de la referencia + genero para filtrar)
     };
     std::vector<StemBankEntry> stemBank;
     std::vector<std::unique_ptr<juce::AudioBuffer<float>>> stemAudBuffers;
@@ -2390,6 +2790,7 @@ private:
     void loadStemBankIndex(); void saveStemBankIndex();
     StemBankEntry* stemBankEntryForKey (const juce::String& key); // no-const: refresh puede fijar el offset (1a.1)
     void showStemPopup(); void refreshStemPopup(); void renameStemLabel (int audIdx, const juce::String& newName); // v0.84 renombre
+    void loadBankEntry (int entryIndex); // v0.84: cargar cancion desde el explorador Banco
     void attachMultitrackToBank();
     void importMultitrackFolder (const juce::File& refFile, const juce::File& folder);
     void loadStemEntryAudio (const StemBankEntry& entry);
