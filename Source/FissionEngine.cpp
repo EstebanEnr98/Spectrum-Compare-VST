@@ -140,7 +140,7 @@ struct Sessions
 {
     Ort::Env env { ORT_LOGGING_LEVEL_WARNING, "UltimateReferenceFission" };
     std::unique_ptr<Ort::Session> encoder, separator;
-    juce::String encIn, sepSpecIn, sepFeatIn, sepOut;
+    juce::String encIn, encOut, sepSpecIn, sepFeatIn, sepOut;
     bool directml = false;
 };
 
@@ -272,12 +272,14 @@ FissionResult runFissionSeparation (const juce::File& refFile, const juce::File&
         log (juce::String ("fission: modelo cargado (DirectML=") + (sessions.directml ? "si" : "no") + ")");
         {
             auto alloc = Ort::AllocatorWithDefaultOptions {};
-            if (sessions.encoder->GetInputCount() < 1 || sessions.separator->GetInputCount() < 2)
+            if (sessions.encoder->GetInputCount() < 1 || sessions.separator->GetInputCount() < 2
+                || sessions.encoder->GetOutputCount() < 1 || sessions.separator->GetOutputCount() < 1)
             {
-                errorOut = "Grafos ONNX inesperados (entradas encoder/separator no coinciden con el pack v1-Small).";
+                errorOut = "Grafos ONNX inesperados (entradas/salidas encoder/separator no coinciden con el pack v1-Small).";
                 return FissionResult::Failed;
             }
             sessions.encIn = sessions.encoder->GetInputNameAllocated (0, alloc).get();
+            sessions.encOut = sessions.encoder->GetOutputNameAllocated (0, alloc).get();
             sessions.sepSpecIn = sessions.separator->GetInputNameAllocated (0, alloc).get();
             sessions.sepFeatIn = sessions.separator->GetInputNameAllocated (1, alloc).get();
             sessions.sepOut = sessions.separator->GetOutputNameAllocated (0, alloc).get();
@@ -394,7 +396,8 @@ FissionResult runFissionSeparation (const juce::File& refFile, const juce::File&
             const int64_t melShape[4] = { 1, 1, kMelFrames, 128 };
             Ort::Value melValue = Ort::Value::CreateTensor<Ort::Float16_t> (memInfo, mel16.data(), mel16.size(), melShape, 4);
             const char* encInputs[] = { sessions.encIn.toRawUTF8() };
-            auto features = sessions.encoder->Run (runOpts, encInputs, &melValue, 1, nullptr, 0);
+            const char* encOutputs[] = { sessions.encOut.toRawUTF8() };
+            auto features = sessions.encoder->Run (runOpts, encInputs, &melValue, 1, encOutputs, 1);
             if (features.empty())
             {
                 errorOut = "El encoder ONNX no devolvio features.";
@@ -410,7 +413,8 @@ FissionResult runFissionSeparation (const juce::File& refFile, const juce::File&
             Ort::Value sepValues[2];
             sepValues[0] = std::move (specValue);
             sepValues[1] = std::move (features[0]);
-            auto masks = sessions.separator->Run (runOpts, sepInputs, sepValues, 2, nullptr, 0);
+            const char* sepOutputs[] = { sessions.sepOut.toRawUTF8() };
+            auto masks = sessions.separator->Run (runOpts, sepInputs, sepValues, 2, sepOutputs, 1);
             if (masks.empty())
             {
                 errorOut = "El separador ONNX no devolvio mascaras.";
