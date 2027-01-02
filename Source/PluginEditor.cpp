@@ -7466,10 +7466,369 @@ void SpectrumEditor::clearStemAuditionState()
     processor.clearStemAudition();
 }
 
+
+//==============================================================================
+// v0.84: preview de stems sueltos del Banco + editar/borrar del Banco.
+// La preview decodifica el WAV (remuestreado a la SR del host si hace falta)
+// y el procesador la reproduce reescribiendo la salida SOLO mientras esta
+// activa (inactivo: passthrough bit-identico, el motor de medicion no toca).
+
+static std::shared_ptr<juce::AudioBuffer<float>> decodeBankPreviewBuffer (const juce::File& file,
+                                                                           double hostSR)
+{
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+    if (reader == nullptr || reader->lengthInSamples < 2 || reader->numChannels <= 0
+        || reader->sampleRate <= 0 || reader->lengthInSamples > juce::int64 (hostSR * 1800.0))
+        return nullptr;
+
+    const int ch = juce::jlimit (1, 2, int (reader->numChannels));
+    const int len = int (reader->lengthInSamples);
+    juce::AudioBuffer<float> decoded (ch, len);
+    if (! reader->read (&decoded, 0, len, 0, true, true))
+        return nullptr;
+
+    if (hostSR <= 0.0 || juce::approximatelyEqual (reader->sampleRate, hostSR))
+        return std::make_shared<juce::AudioBuffer<float>> (std::move (decoded));
+
+    juce::MemoryAudioSource mem (decoded, false, false);
+    juce::ResamplingAudioSource resampler (&mem, false, ch);
+    resampler.setResamplingRatio (reader->sampleRate / hostSR);
+    resampler.prepareToPlay (8192, hostSR);
+    const int outLen = int (std::llround (double (len) * hostSR / reader->sampleRate));
+    juce::AudioBuffer<float> out (ch, outLen + 8192);
+    int filled = 0;
+    while (filled < outLen + 8192)
+    {
+        const int block = juce::jmin (8192, outLen + 8192 - filled);
+        juce::AudioSourceChannelInfo info (&out, filled, block);
+        resampler.getNextAudioBlock (info);
+        filled += block;
+    }
+    resampler.releaseResources();
+    if (outLen > 2)
+        out.setSize (ch, outLen);
+    return std::make_shared<juce::AudioBuffer<float>> (std::move (out));
+}
+
+static std::vector<float> decodeBankPeaks (const juce::File& file)
+{
+    std::vector<float> peaks;
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+    if (reader == nullptr || reader->lengthInSamples < 2 || reader->numChannels <= 0)
+        return peaks;
+
+    constexpr int cols = 320;
+    peaks.assign (size_t (cols), 0.0f);
+    const int lch = juce::jlimit (1, 2, int (reader->numChannels));
+    juce::AudioBuffer<float> tmp (lch, 65536);
+    const juce::int64 total = reader->lengthInSamples;
+    float peakMax = 0.0f;
+    for (juce::int64 pos = 0; pos < total; pos += 65536)
+    {
+        const int num = int (juce::jmin (juce::int64 (65536), total - pos));
+        if (! reader->read (&tmp, 0, num, pos, true, true))
+            break;
+        for (int i = 0; i < num; ++i)
+        {
+            float m = 0.0f;
+            for (int c = 0; c < lch; ++c)
+                m = juce::jmax (m, std::fabs (tmp.getSample (c, i)));
+            const int col = juce::jmin (cols - 1,
+                                        int (double (pos + i) * double (cols) / double (total)));
+            if (m > peaks[size_t (col)])
+                peaks[size_t (col)] = m;
+            peakMax = juce::jmax (peakMax, m);
+        }
+    }
+    if (peakMax > 0.0f)
+        for (auto& p : peaks)
+            p /= peakMax;
+    return peaks;
+}
+
+bool SpectrumEditor::toggleBankPreview (const juce::File& file)
+{
+    const double hostSR = processor.getSampleRate() > 0.0 ? processor.getSampleRate() : 44100.0;
+    const juce::String path = file.getFullPathName();
+    const bool sameBuffer = path == bankPreviewPath && processor.getPreviewLengthSamples() > 0
+                         && std::fabs (bankPreviewHostSR - hostSR) < 1.0;
+    if (sameBuffer)
+    {
+        if (processor.previewActive())
+        {
+            processor.setPreviewActive (false);
+            return false;
+        }
+        if (processor.getPreviewPositionSamples() >= processor.getPreviewLengthSamples())
+            processor.setPreviewPositionSamples (0);
+        processor.setPreviewActive (true);
+        return true;
+    }
+
+    auto buf = decodeBankPreviewBuffer (file, hostSR);
+    if (buf == nullptr)
+    {
+        stemDebugLog ("bank preview: no se pudo decodificar " + path);
+        return false;
+    }
+    bankPreviewPath = path;
+    bankPreviewHostSR = hostSR;
+    processor.setPreviewBuffer (buf);
+    stemDebugLog ("bank preview: " + file.getFileName() + " @hostSR " + juce::String (hostSR));
+    return true;
+}
+
+bool SpectrumEditor::seekBankPreview (const juce::File& file, double fraction)
+{
+    const double hostSR = processor.getSampleRate() > 0.0 ? processor.getSampleRate() : 44100.0;
+    const juce::String path = file.getFullPathName();
+    const bool sameBuffer = path == bankPreviewPath && processor.getPreviewLengthSamples() > 0
+                         && std::fabs (bankPreviewHostSR - hostSR) < 1.0;
+    if (! sameBuffer)
+    {
+        auto buf = decodeBankPreviewBuffer (file, hostSR);
+        if (buf == nullptr)
+        {
+            stemDebugLog ("bank preview: no se pudo decodificar " + path);
+            return false;
+        }
+        bankPreviewPath = path;
+        bankPreviewHostSR = hostSR;
+        processor.setPreviewBuffer (buf);
+    }
+    const juce::int64 len = processor.getPreviewLengthSamples();
+    if (len <= 0)
+        return false;
+    processor.setPreviewPositionSamples (juce::int64 (juce::jlimit (0.0, 1.0, fraction) * double (len)));
+    processor.setPreviewActive (true);
+    return true;
+}
+
+void SpectrumEditor::stopBankPreview()
+{
+    processor.clearPreview();
+    bankPreviewPath.clear();
+    bankPreviewHostSR = 0.0;
+    if (stemPopup)
+        stemPopup->resetBankPreviewDisplay();
+}
+
+double SpectrumEditor::bankPreviewFraction() const
+{
+    const juce::int64 len = processor.getPreviewLengthSamples();
+    if (len <= 0)
+        return 0.0;
+    return juce::jlimit (0.0, 1.0, double (processor.getPreviewPositionSamples()) / double (len));
+}
+
+void SpectrumEditor::editStemBankEntry (int entryIndex)
+{
+    if (entryIndex < 0 || entryIndex >= int (stemBank.size()))
+        return;
+    stopBankPreview();
+    const juce::String key = stemBank[size_t (entryIndex)].key;
+    const auto& e0 = stemBank[size_t (entryIndex)];
+
+    auto* dialog = new juce::AlertWindow (scUtf8 ("Banco de stems - editar cancion"),
+                                          scUtf8 ("Nombre de la cancion y de cada elemento. "
+                                                  "Vacio en un elemento vuelve a su nombre original (el rol)."),
+                                          juce::AlertWindow::QuestionIcon);
+    dialog->addTextEditor ("songname", e0.name, scUtf8 ("Cancion"));
+    for (int i = 0; i < int (e0.stems.size()); ++i)
+    {
+        const auto& s = e0.stems[size_t (i)];
+        dialog->addTextEditor ("stem" + juce::String (i),
+                               s.label.isNotEmpty() ? s.label : s.role,
+                               s.role + " (" + s.file + ")");
+    }
+    dialog->addButton (scUtf8 ("Guardar"), 1, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton (scUtf8 ("Cancelar"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    dialog->enterModalState (true,
+        juce::ModalCallbackFunction::create ([dialog, safe, key] (int result)
+        {
+            juce::String newName;
+            std::vector<juce::String> newLabels;
+            if (result == 1)
+            {
+                newName = dialog->getTextEditorContents ("songname").trim();
+                for (int i = 0; dialog->getTextEditor ("stem" + juce::String (i)) != nullptr; ++i)
+                    newLabels.push_back (dialog->getTextEditorContents ("stem" + juce::String (i)).trim());
+            }
+            delete dialog;
+            if (! safe || result != 1)
+                return;
+            auto* e = safe->stemBankEntryForKey (key);
+            if (e == nullptr)
+                return;
+            if (newName.isNotEmpty())
+                e->name = newName;
+            for (int i = 0; i < int (newLabels.size()) && i < int (e->stems.size()); ++i)
+                e->stems[size_t (i)].label = newLabels[size_t (i)]; // vacio = rol original
+            if (e->genre.isEmpty())
+                e->genre = inferSongGenre (e->name);
+            safe->saveStemBankIndex();
+            if (safe->stemAudKey == key)
+            {
+                for (int ai = 0; ai < int (safe->stemAudEntryIdx.size())
+                                && ai < int (safe->stemAudLabels.size()); ++ai)
+                {
+                    const int si = safe->stemAudEntryIdx[size_t (ai)];
+                    if (juce::isPositiveAndBelow (si, int (e->stems.size())))
+                    {
+                        const auto& s = e->stems[size_t (si)];
+                        safe->stemAudLabels[size_t (ai)] = s.label.isNotEmpty() ? s.label : s.role;
+                    }
+                }
+            }
+            safe->stemDebugLog ("bank: editada '" + e->name + "' (key " + key + ")");
+            safe->refreshStemPopup();
+        }));
+}
+
+void SpectrumEditor::deleteStemBankEntry (int entryIndex)
+{
+    if (entryIndex < 0 || entryIndex >= int (stemBank.size()))
+        return;
+    stopBankPreview();
+    const auto& e0 = stemBank[size_t (entryIndex)];
+    const juce::String key = e0.key;
+    const juce::String name = e0.name;
+    const int nStems = int (e0.stems.size());
+
+    juce::String msg = "\"" + name + "\"\n\n";
+    msg += scUtf8 ("Se borra la cancion completa del banco y sus ") + juce::String (nStems)
+         + scUtf8 (" archivos de stems del disco. Esta accion no se puede deshacer.");
+    auto* dialog = new juce::AlertWindow (scUtf8 ("Banco de stems - eliminar cancion"),
+                                          msg, juce::AlertWindow::QuestionIcon);
+    dialog->addButton (scUtf8 ("Eliminar todo"), 1);
+    dialog->addButton (scUtf8 ("Cancelar"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    dialog->enterModalState (true,
+        juce::ModalCallbackFunction::create ([dialog, safe, key, name] (int result)
+        {
+            delete dialog;
+            if (! safe || result != 1)
+                return;
+            int found = -1;
+            for (int i = 0; i < int (safe->stemBank.size()); ++i)
+                if (safe->stemBank[size_t (i)].key == key)
+                    found = i;
+            if (found < 0)
+                return;
+            if (safe->stemAudKey == key)
+                safe->clearStemAuditionState();
+            int removedView = -1;
+            if (safe->stemPopup)
+            {
+                for (int i = 0; i < int (safe->stemPopup->bankEntries.size()); ++i)
+                    if (safe->stemPopup->bankEntries[size_t (i)].entryIndex == found)
+                        removedView = i;
+            }
+            safe->stemBankRoot().getChildFile (key).deleteRecursively();
+            safe->stemBank.erase (safe->stemBank.begin() + found);
+            safe->saveStemBankIndex();
+            if (safe->stemPopup && removedView >= 0)
+            {
+                if (safe->stemPopup->bankExpanded == removedView)
+                    safe->stemPopup->bankExpanded = -1;
+                else if (safe->stemPopup->bankExpanded > removedView)
+                    --safe->stemPopup->bankExpanded;
+            }
+            safe->stemDebugLog ("bank: eliminada cancion '" + name + "' (key " + key + ")");
+            safe->status.setText (scUtf8 ("Banco: eliminada \"") + name + scUtf8 ("\""),
+                                  juce::dontSendNotification);
+            safe->refreshStemPopup();
+        }));
+}
+
+void SpectrumEditor::deleteStemBankItem (int entryIndex, int stemEntryIndex)
+{
+    if (entryIndex < 0 || entryIndex >= int (stemBank.size()))
+        return;
+    const auto& e0 = stemBank[size_t (entryIndex)];
+    if (! juce::isPositiveAndBelow (stemEntryIndex, int (e0.stems.size())))
+        return;
+    stopBankPreview();
+    const juce::String key = e0.key;
+    const auto& s0 = e0.stems[size_t (stemEntryIndex)];
+    const juce::String fileName = s0.file;
+    const juce::String shown = s0.label.isNotEmpty() ? s0.label : s0.role;
+    const juce::String role = s0.role;
+
+    juce::String msg = "\"" + shown + "\" (" + role + ")\n\n";
+    msg += scUtf8 ("Se borra el archivo ") + fileName
+         + scUtf8 (" del banco (no se puede deshacer).");
+    auto* dialog = new juce::AlertWindow (scUtf8 ("Banco de stems - eliminar elemento"),
+                                          msg, juce::AlertWindow::QuestionIcon);
+    dialog->addButton (scUtf8 ("Eliminar elemento"), 1);
+    dialog->addButton (scUtf8 ("Cancelar"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    dialog->enterModalState (true,
+        juce::ModalCallbackFunction::create ([dialog, safe, key, fileName, shown] (int result)
+        {
+            delete dialog;
+            if (! safe || result != 1)
+                return;
+            StemBankEntry* e = safe->stemBankEntryForKey (key);
+            if (e == nullptr)
+                return;
+            int stemPos = -1, entryIdx = -1;
+            for (int i = 0; i < int (safe->stemBank.size()); ++i)
+                if (safe->stemBank[size_t (i)].key == key)
+                    entryIdx = i;
+            for (int i = 0; i < int (e->stems.size()); ++i)
+                if (e->stems[size_t (i)].file == fileName)
+                    stemPos = i;
+            if (stemPos < 0)
+                return;
+            if (safe->stemAudKey == key)
+                safe->clearStemAuditionState();
+            const auto dir = safe->stemBankRoot().getChildFile (key);
+            dir.getChildFile (fileName).deleteFile();
+            e->stems.erase (e->stems.begin() + stemPos);
+            bool entryGone = false;
+            if (e->stems.empty())
+            {
+                dir.deleteRecursively();
+                if (entryIdx >= 0)
+                    safe->stemBank.erase (safe->stemBank.begin() + entryIdx);
+                entryGone = true;
+            }
+            safe->saveStemBankIndex();
+            if (entryGone && entryIdx >= 0 && safe->stemPopup)
+            {
+                int removedView = -1;
+                for (int i = 0; i < int (safe->stemPopup->bankEntries.size()); ++i)
+                    if (safe->stemPopup->bankEntries[size_t (i)].entryIndex == entryIdx)
+                        removedView = i;
+                if (removedView >= 0)
+                {
+                    if (safe->stemPopup->bankExpanded == removedView)
+                        safe->stemPopup->bankExpanded = -1;
+                    else if (safe->stemPopup->bankExpanded > removedView)
+                        --safe->stemPopup->bankExpanded;
+                }
+            }
+            safe->stemDebugLog ("bank: eliminado elemento '" + shown + "' (" + fileName + ", key " + key + ")");
+            safe->status.setText (scUtf8 ("Banco: eliminado \"") + shown + scUtf8 ("\""),
+                                  juce::dontSendNotification);
+            safe->refreshStemPopup();
+        }));
+}
+
 void SpectrumEditor::loadStemBankEntry (int entryIndex)
 {
     if (entryIndex < 0 || entryIndex >= int (stemBank.size()))
         return;
+    stopBankPreview(); // v0.84: la preview no pisa la cancion cargada
     const auto& e = stemBank[size_t (entryIndex)];
     const juce::File rf (e.refPath);
     stemDebugLog ("bank: cargar '" + e.name + "' ref=" + e.refPath);
@@ -7508,7 +7867,7 @@ void SpectrumEditor::showStemPopup()
     {
         stemPopup = std::make_unique<StemBankPopup>();
         addAndMakeVisible (*stemPopup);
-        stemPopup->onClose = [this] { if (stemPopup) stemPopup->setVisible (false); };
+        stemPopup->onClose = [this] { stopBankPreview(); if (stemPopup) stemPopup->setVisible (false); }; // v0.84: cerrar corta la preview
         stemPopup->onAttach = [this] { attachMultitrackToBank(); };
         stemPopup->onRename = [this] (int i, const juce::String& n) { renameStemLabel (i, n); }; // v0.84
         stemPopup->renameMenuLF = &partsMenuLookAndFeel; // v0.84: menu de partes con letra chica
@@ -7519,6 +7878,15 @@ void SpectrumEditor::showStemPopup()
         };
         stemPopup->bankMenuLF = &partsMenuLookAndFeel; // v0.84: menus del Banco con letra chica
         stemPopup->onBankLoad = [this] (int entryIndex) { loadStemBankEntry (entryIndex); }; // v0.84
+        stemPopup->onBankEdit = [this] (int ei) { editStemBankEntry (ei); }; // v0.84 lapiz
+        stemPopup->onBankDeleteEntry = [this] (int ei) { deleteStemBankEntry (ei); }; // v0.84 tacho (set)
+        stemPopup->onBankDeleteItem = [this] (int ei, int si) { deleteStemBankItem (ei, si); }; // v0.84 tacho (elemento)
+        stemPopup->onBankPreviewToggle = [this] (const juce::File& f) { return toggleBankPreview (f); }; // v0.84
+        stemPopup->onBankPreviewSeek = [this] (const juce::File& f, double fr) { return seekBankPreview (f, fr); }; // v0.84
+        stemPopup->onBankPreviewStop = [this] { stopBankPreview(); }; // v0.84
+        stemPopup->onBankPreviewFraction = [this] { return bankPreviewFraction(); }; // v0.84
+        stemPopup->onBankPreviewPlaying = [this] { return processor.previewActive(); }; // v0.84
+        stemPopup->onBankPeaks = [] (const juce::File& f) { return decodeBankPeaks (f); }; // v0.84
         stemPopup->onAiGenerate = [this] { startStemAiGeneration(); }; // Fase 1b
         stemPopup->onAiCancel = [this] { if (stemAiJob) stemAiJob->cancel.store (true); };
         stemPopup->onMaster = [this]
@@ -7724,13 +8092,15 @@ void SpectrumEditor::refreshStemPopup()
         v.entryIndex = ei;
         v.hasRef = e.refPath.isNotEmpty() && juce::File (e.refPath).existsAsFile();
         const auto bankDirE = stemBankRoot().getChildFile (e.key);
-        for (const auto& s : e.stems)
+        for (int si = 0; si < int (e.stems.size()); ++si)
         {
+            const auto& s = e.stems[size_t (si)];
             const auto sf = bankDirE.getChildFile (s.file);
             if (sf.existsAsFile())
             {
                 v.stemNames.push_back (s.label.isNotEmpty() ? s.label : s.role);
                 v.stemFiles.push_back (sf);
+                v.stemEntryIdx.push_back (si); // v0.84: indice real en la entrada
             }
         }
         if (! v.stemNames.empty())

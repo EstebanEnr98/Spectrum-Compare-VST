@@ -4,6 +4,7 @@
 #include <mutex>
 #include <memory>
 #include <thread>
+#include <map>
 #include <vector>
 
 #include "WheelComboBox.h"
@@ -265,7 +266,7 @@ struct LayoutTemplateDef
 // Fase 1a stems: popup de audicion del banco de stems. El editor pone los
 // datos/ganancias y recibe los callbacks; el motor IA (Fase 1b) reutiliza
 // el mismo banco con origen "ai:<modelo>".
-struct StemBankPopup : public juce::Component
+struct StemBankPopup : public juce::Component, public juce::Timer // v0.84: Timer = playhead de las onditas del Banco
 {
     juce::String refName;
     bool hasEntry = false;
@@ -323,14 +324,83 @@ struct StemBankPopup : public juce::Component
         bool hasRef = false;
         std::vector<juce::String> stemNames;
         std::vector<juce::File> stemFiles;
+        std::vector<int> stemEntryIdx; // indice en StemBankEntry.stems (puede haber archivos faltantes)
         int entryIndex = -1;
     };
+
+    // v0.84: ondita reproducible de un elemento del Banco (click/arrastre = seek + play)
+    struct BankWaveView : public juce::Component
+    {
+        std::vector<float> peaks; // max abs por columna, normalizado 0..1
+        float position = 0.0f; // 0..1
+        bool playing = false;
+        std::function<void(float)> onSeek;
+
+        void paint (juce::Graphics& g) override
+        {
+            auto b = getLocalBounds().toFloat().reduced (0.5f);
+            g.setColour (juce::Colour (0xff232323));
+            g.fillRoundedRectangle (b, 3.0f);
+            g.setColour (juce::Colour (0xff3d382e));
+            g.drawRoundedRectangle (b, 3.0f, 1.0f);
+            const float mid = float (getHeight()) * 0.5f;
+            const float innerW = float (juce::jmax (1, getWidth() - 6));
+            g.setColour (juce::Colour (0xff6b5f45));
+            g.drawHorizontalLine (int (mid), 3.0f, float (getWidth() - 3));
+            if (! peaks.empty())
+            {
+                const float playedX = 3.0f + position * innerW;
+                for (int x = 3; x < getWidth() - 3; ++x)
+                {
+                    const float frac = float (x - 3) / innerW;
+                    const int col = juce::jmin (int (peaks.size()) - 1, int (frac * float (peaks.size())));
+                    const float hh = peaks[size_t (col)] * (mid - 2.0f);
+                    g.setColour (float (x) < playedX ? juce::Colour (0xffff9f1a) : juce::Colour (0xffc9a86a));
+                    g.drawVerticalLine (x, mid - hh, mid + hh);
+                }
+            }
+            if (position > 0.001f)
+            {
+                g.setColour (juce::Colours::white);
+                g.drawVerticalLine (int (3.0f + position * innerW), 1.0f, float (getHeight() - 1));
+            }
+            if (playing)
+            {
+                g.setColour (juce::Colour (0xffff9f1a));
+                g.drawRoundedRectangle (b, 3.0f, 1.5f);
+            }
+        }
+
+        float fracAt (const juce::MouseEvent& e) const
+        {
+            return juce::jlimit (0.0f, 1.0f,
+                                 float (e.getPosition().x - 3) / float (juce::jmax (1, getWidth() - 6)));
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override { if (onSeek) onSeek (fracAt (e)); }
+        void mouseDrag (const juce::MouseEvent& e) override { if (onSeek) onSeek (fracAt (e)); }
+    };
+
     std::vector<BankEntryView> bankEntries;
     bool bankView = false;
     int bankExpanded = -1; // indice en bankEntries (vista), -1 = ninguno expandido
     juce::String bankSearch, bankGenre { "Todos" }, bankElement { "Todos" };
     juce::StringArray bankGenreItems;
     std::function<void(int)> onBankLoad; // entryIndex -> cargar referencia + stems
+    std::function<void(int)> onBankEdit; // v0.84: lapiz -> editar cancion/stems del banco
+    std::function<void(int)> onBankDeleteEntry; // v0.84: tacho del header -> eliminar el set entero
+    std::function<void(int, int)> onBankDeleteItem; // v0.84: tacho de la fila -> (entryIndex, stemEntryIndex)
+    std::function<bool(const juce::File&)> onBankPreviewToggle; // v0.84: play/pausa de un elemento
+    std::function<bool(const juce::File&, double)> onBankPreviewSeek; // v0.84: seek+play (fraccion 0..1)
+    std::function<void()> onBankPreviewStop; // v0.84: cortar la preview
+    std::function<double()> onBankPreviewFraction; // v0.84: posicion 0..1 del que suena
+    std::function<bool()> onBankPreviewPlaying; // v0.84: esta sonando?
+    std::function<std::vector<float>(const juce::File&)> onBankPeaks; // v0.84: picos de la ondita
+    int bankPreviewView = -1, bankPreviewStem = -1; // v0.84: que fila (vista) esta en preview
+    bool bankPreviewPlaying = false; // v0.84
+    std::map<juce::String, std::vector<float>> bankPeaksCache; // v0.84: ruta|size|mtime -> picos
+    std::vector<juce::TextButton*> bankEditBtns, bankTrashBtns, bankPlayBtns, bankStemTrashBtns;
+    std::vector<int> bankEditView, bankTrashView; // v0.84
     juce::LookAndFeel* bankMenuLF = nullptr;
     juce::TextButton bankBtn;
     juce::TextEditor bankSearchBox;
@@ -342,6 +412,8 @@ struct StemBankPopup : public juce::Component
     std::vector<int> bankHeaderView, bankStemView, bankStemStem;
     std::vector<juce::TextButton*> bankGripBtns, bankLoadBtns;
     std::vector<int> bankGripView, bankLoadEntry;
+    std::vector<BankWaveView*> bankWaveViews; // v0.84
+    std::vector<int> bankWaveView, bankWaveStem, bankPlayView, bankPlayStem; // v0.84
     int bankDragKind = 0; // 1 = grip Todos, 2 = fila de stem, 3 = header de cancion
     int bankDragView = -1, bankDragStem = -1;
 
@@ -976,6 +1048,8 @@ struct StemBankPopup : public juce::Component
     void setBankView (bool vb)
     {
         bankView = vb;
+        if (! vb && onBankPreviewStop)
+            onBankPreviewStop(); // v0.84: salir del Banco corta la preview
         if (auto* p = getParentComponent())
         {
             const int wantH = vb ? juce::jmin (560, juce::jmax (240, p->getHeight() - 24))
@@ -1085,6 +1159,11 @@ struct StemBankPopup : public juce::Component
         bankLoadBtns.clear(); bankLoadEntry.clear();
         bankHeaders.clear(); bankHeaderView.clear();
         bankStemRows.clear(); bankStemView.clear(); bankStemStem.clear();
+        bankEditBtns.clear(); bankEditView.clear();
+        bankTrashBtns.clear(); bankTrashView.clear();
+        bankPlayBtns.clear(); bankPlayView.clear(); bankPlayStem.clear();
+        bankStemTrashBtns.clear();
+        bankWaveViews.clear(); bankWaveView.clear(); bankWaveStem.clear();
 
         // Generos disponibles (se reconstruyen solo si cambio el conjunto)
         {
@@ -1141,7 +1220,7 @@ struct StemBankPopup : public juce::Component
             nameLbl->setFont (juce::Font (14.0f, juce::Font::bold));
             nameLbl->setColour (juce::Label::textColourId, juce::Colour (0xffece5d3));
             nameLbl->setInterceptsMouseClicks (false, false);
-            nameLbl->setBounds (8, 2, w - 156, 18);
+            nameLbl->setBounds (8, 2, w - 238, 18);
             head->addAndMakeVisible (nameLbl);
 
             juce::String sub = v.genre;
@@ -1156,7 +1235,7 @@ struct StemBankPopup : public juce::Component
             subLbl->setFont (juce::Font (juce::FontOptions (11.0f)));
             subLbl->setColour (juce::Label::textColourId, juce::Colour (0xffa89f8d));
             subLbl->setInterceptsMouseClicks (false, false);
-            subLbl->setBounds (8, 20, w - 156, 14);
+            subLbl->setBounds (8, 20, w - 238, 14);
             head->addAndMakeVisible (subLbl);
 
             auto* loadBtn = new juce::TextButton (scUtf8 ("Cargar"));
@@ -1166,7 +1245,7 @@ struct StemBankPopup : public juce::Component
             loadBtn->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
             loadBtn->setColour (juce::TextButton::textColourOffId, juce::Colour (0xffd7d7d7));
             loadBtn->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
-            loadBtn->setBounds (w - 146, 7, 62, 24);
+            loadBtn->setBounds (w - 218, 7, 62, 24);
             const int entryIdxLoad = v.entryIndex;
             loadBtn->onClick = [this, entryIdxLoad] { if (onBankLoad) onBankLoad (entryIdxLoad); };
             head->addAndMakeVisible (loadBtn);
@@ -1179,10 +1258,34 @@ struct StemBankPopup : public juce::Component
             grip->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
             grip->setColour (juce::TextButton::textColourOffId, juce::Colour (0xffd7d7d7));
             grip->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
-            grip->setBounds (w - 78, 7, 66, 24);
+            grip->setBounds (w - 150, 7, 62, 24);
             head->addAndMakeVisible (grip);
             bankGripBtns.push_back (grip);
             bankGripView.push_back (vi);
+
+            auto* editBtn = new juce::TextButton (scUtf8 ("\xE2\x9C\x8E")); // lapiz
+            editBtn->setTooltip (scUtf8 ("Editar esta cancion del banco (nombre y elementos)"));
+            editBtn->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
+            editBtn->setColour (juce::TextButton::textColourOffId, juce::Colour (0xffd7d7d7));
+            editBtn->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+            editBtn->setBounds (w - 82, 7, 30, 24);
+            const int editEntryIdx = v.entryIndex;
+            editBtn->onClick = [this, editEntryIdx] { if (onBankEdit) onBankEdit (editEntryIdx); };
+            head->addAndMakeVisible (editBtn);
+            bankEditBtns.push_back (editBtn);
+            bankEditView.push_back (vi);
+
+            auto* delBtn = new juce::TextButton (scUtf8 ("\xF0\x9F\x97\xAF")); // tacho
+            delBtn->setTooltip (scUtf8 ("Eliminar esta cancion del banco (todos sus elementos)"));
+            delBtn->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
+            delBtn->setColour (juce::TextButton::textColourOffId, juce::Colour (0xffd7d7d7));
+            delBtn->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+            delBtn->setBounds (w - 46, 7, 30, 24);
+            const int delEntryIdx = v.entryIndex;
+            delBtn->onClick = [this, delEntryIdx] { if (onBankDeleteEntry) onBankDeleteEntry (delEntryIdx); };
+            head->addAndMakeVisible (delBtn);
+            bankTrashBtns.push_back (delBtn);
+            bankTrashView.push_back (vi);
 
             bankHeaders.push_back (head);
             bankHeaderView.push_back (vi);
@@ -1192,19 +1295,84 @@ struct StemBankPopup : public juce::Component
             {
                 for (int si2 = 0; si2 < int (v.stemNames.size()); ++si2)
                 {
+                    const juce::File stemFile = v.stemFiles[size_t (si2)];
+                    const int stemEntryIdx = si2 < int (v.stemEntryIdx.size())
+                                                 ? v.stemEntryIdx[size_t (si2)] : si2;
+                    const int rowW = w - 20;
+
                     auto* row = new juce::Component();
                     bankContent.addAndMakeVisible (row);
-                    row->setBounds (18, y, w - 20, 24);
+                    row->setBounds (18, y, rowW, 50);
+
                     auto* lbl = new juce::Label ({}, v.stemNames[size_t (si2)]);
                     lbl->setFont (juce::Font (juce::FontOptions (13.0f)));
                     lbl->setColour (juce::Label::textColourId, juce::Colour (0xffececec));
                     lbl->setInterceptsMouseClicks (false, false);
-                    lbl->setBounds (8, 2, w - 36, 20);
+                    lbl->setBounds (8, 1, rowW - 48, 16);
                     row->addAndMakeVisible (lbl);
+
+                    auto* playBtn = new juce::TextButton (scUtf8 ("\xE2\x96\xB6")); // play
+                    playBtn->setTooltip (scUtf8 ("Escuchar este elemento (preview)"));
+                    playBtn->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
+                    playBtn->setColour (juce::TextButton::textColourOffId, juce::Colour (0xffd7d7d7));
+                    playBtn->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+                    playBtn->setBounds (6, 20, 24, 24);
+                    const int playView = vi, playStem = si2;
+                    const juce::File playFile = stemFile;
+                    playBtn->onClick = [this, playView, playStem, playFile]
+                    {
+                        const bool now = onBankPreviewToggle ? onBankPreviewToggle (playFile) : false;
+                        bankPreviewView = playView;
+                        bankPreviewStem = playStem;
+                        bankPreviewPlaying = now;
+                        updateBankPlayButtons();
+                        syncBankWavePositions();
+                        if (now) startTimerHz (30); else stopTimer();
+                    };
+                    row->addAndMakeVisible (playBtn);
+                    bankPlayBtns.push_back (playBtn);
+                    bankPlayView.push_back (vi);
+                    bankPlayStem.push_back (si2);
+
+                    auto* wave = new BankWaveView();
+                    wave->peaks = bankPeaksFor (stemFile);
+                    wave->setBounds (36, 19, rowW - 84, 27);
+                    const int waveView = vi, waveStem = si2;
+                    const juce::File waveFile = stemFile;
+                    wave->onSeek = [this, waveView, waveStem, waveFile] (float fr)
+                    {
+                        const bool now = onBankPreviewSeek ? onBankPreviewSeek (waveFile, double (fr)) : false;
+                        bankPreviewView = waveView;
+                        bankPreviewStem = waveStem;
+                        bankPreviewPlaying = now;
+                        updateBankPlayButtons();
+                        syncBankWavePositions();
+                        if (now) startTimerHz (30);
+                    };
+                    row->addAndMakeVisible (wave);
+                    bankWaveViews.push_back (wave);
+                    bankWaveView.push_back (vi);
+                    bankWaveStem.push_back (si2);
+
+                    auto* trashBtn = new juce::TextButton (scUtf8 ("\xF0\x9F\x97\xAF")); // tacho
+                    trashBtn->setTooltip (scUtf8 ("Eliminar este elemento del banco"));
+                    trashBtn->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
+                    trashBtn->setColour (juce::TextButton::textColourOffId, juce::Colour (0xffd7d7d7));
+                    trashBtn->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+                    trashBtn->setBounds (rowW - 40, 17, 26, 24);
+                    const int trashEntryIdx = v.entryIndex;
+                    trashBtn->onClick = [this, trashEntryIdx, stemEntryIdx]
+                    {
+                        if (onBankDeleteItem)
+                            onBankDeleteItem (trashEntryIdx, stemEntryIdx);
+                    };
+                    row->addAndMakeVisible (trashBtn);
+                    bankStemTrashBtns.push_back (trashBtn);
+
                     bankStemRows.push_back (row);
                     bankStemView.push_back (vi);
                     bankStemStem.push_back (si2);
-                    y += 24;
+                    y += 50;
                 }
             }
             y += 4;
@@ -1214,6 +1382,92 @@ struct StemBankPopup : public juce::Component
         infoLbl.setText (juce::String (int (visible.size())) + " de " + juce::String (int (bankEntries.size()))
                              + scUtf8 (" canciones en el banco - arrastrar = llevar a FL"),
                          juce::dontSendNotification);
+    }
+
+    // v0.84: playhead de la ondita en preview (Timer a 30 Hz solo mientras suena)
+    void timerCallback() override
+    {
+        if (! bankPreviewPlaying)
+        {
+            stopTimer();
+            return;
+        }
+        const bool still = onBankPreviewPlaying && onBankPreviewPlaying();
+        const double frac = onBankPreviewFraction ? onBankPreviewFraction() : 0.0;
+        syncBankWavePositions();
+        if (! still || frac >= 1.0)
+        {
+            bankPreviewPlaying = false;
+            stopTimer();
+            updateBankPlayButtons();
+            syncBankWavePositions();
+        }
+    }
+
+    void updateBankPlayButtons()
+    {
+        const juce::String playGlyph = scUtf8 ("\xE2\x96\xB6");
+        const juce::String pauseGlyph = scUtf8 ("\xE2\x9D\x9A\xE2\x9D\x9A");
+        for (size_t i = 0; i < bankPlayBtns.size(); ++i)
+        {
+            const bool active = bankPreviewPlaying
+                                 && i < bankPlayView.size() && bankPlayView[i] == bankPreviewView
+                                 && i < bankPlayStem.size() && bankPlayStem[i] == bankPreviewStem;
+            const juce::String want = active ? pauseGlyph : playGlyph;
+            if (bankPlayBtns[i]->getButtonText() != want)
+                bankPlayBtns[i]->setButtonText (want);
+        }
+    }
+
+    void syncBankWavePositions()
+    {
+        const double frac = (bankPreviewView >= 0 && onBankPreviewFraction)
+                                ? onBankPreviewFraction() : 0.0;
+        for (size_t i = 0; i < bankWaveViews.size(); ++i)
+        {
+            const bool mine = i < bankWaveView.size() && bankWaveView[i] == bankPreviewView
+                           && i < bankWaveStem.size() && bankWaveStem[i] == bankPreviewStem;
+            if (mine)
+            {
+                bankWaveViews[i]->position = float (frac);
+                bankWaveViews[i]->playing = bankPreviewPlaying;
+            }
+            else
+            {
+                bankWaveViews[i]->position = 0.0f;
+                bankWaveViews[i]->playing = false;
+            }
+            bankWaveViews[i]->repaint();
+        }
+    }
+
+    void resetBankPreviewDisplay()
+    {
+        bankPreviewView = -1;
+        bankPreviewStem = -1;
+        bankPreviewPlaying = false;
+        stopTimer();
+        updateBankPlayButtons();
+        for (auto* wv : bankWaveViews)
+        {
+            wv->position = 0.0f;
+            wv->playing = false;
+            wv->repaint();
+        }
+    }
+
+    std::vector<float> bankPeaksFor (const juce::File& f)
+    {
+        const juce::String key = f.getFullPathName() + "|" + juce::String (f.getSize())
+                               + "|" + juce::String (f.getLastModificationTime().toMilliseconds());
+        const auto it = bankPeaksCache.find (key);
+        if (it != bankPeaksCache.end())
+            return it->second;
+        std::vector<float> peaks;
+        if (onBankPeaks)
+            peaks = onBankPeaks (f);
+        bankPeaksCache[key] = peaks;
+        return peaks;
     }
 };
 
@@ -2762,6 +3016,8 @@ private:
     void applyStemOffsetSeconds (double seconds);
     void commitPendingStemOffset();
     juce::String stemAudKey, stemAudPath, stemWatchPath, stemKeyCache;
+    juce::String bankPreviewPath; // v0.84: archivo en preview del Banco
+    double bankPreviewHostSR = 0.0; // v0.84: SR del host al decodificar (bankPreviewPath)
     std::unique_ptr<StemBankPopup> stemPopup;
     bool stemPopupPlaced = false; // Fase 1a.1: no recolocar el popup tras el primer show (arrastre)
     // Fase 1b stems IA (Fission): job en background; el hilo de UI polea el
@@ -2793,6 +3049,13 @@ private:
     StemBankEntry* stemBankEntryForKey (const juce::String& key); // no-const: refresh puede fijar el offset (1a.1)
     void showStemPopup(); void refreshStemPopup(); void renameStemLabel (int audIdx, const juce::String& newName); // v0.84 renombre
     void loadStemBankEntry (int entryIndex); // v0.84: cargar cancion (stems) desde el explorador Banco
+    void editStemBankEntry (int entryIndex); // v0.84: lapiz del Banco (nombre + elementos)
+    void deleteStemBankEntry (int entryIndex); // v0.84: tacho del header (set entero)
+    void deleteStemBankItem (int entryIndex, int stemEntryIndex); // v0.84: tacho de la fila (un elemento)
+    bool toggleBankPreview (const juce::File& file); // v0.84: play/pausa de un stem del Banco
+    bool seekBankPreview (const juce::File& file, double fraction); // v0.84: seek+play (0..1)
+    void stopBankPreview(); // v0.84
+    double bankPreviewFraction() const; // v0.84: 0..1 de lo que suena
     void attachMultitrackToBank();
     void importMultitrackFolder (const juce::File& refFile, const juce::File& folder);
     void loadStemEntryAudio (const StemBankEntry& entry);

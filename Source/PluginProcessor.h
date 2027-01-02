@@ -213,6 +213,16 @@ public:
     void setStemAuditionBuffer (std::shared_ptr<juce::AudioBuffer<float>> buf);
     void clearStemAudition();
     bool stemAuditionActive() const { return stemAuditionOn.load (std::memory_order_relaxed); }
+    // v0.84: preview de un stem suelto del Banco (fuera del camino de medicion:
+    // solo reescribe la salida al final de processBlock si esta activo;
+    // inactivo el audio es bit-identico al de siempre).
+    void setPreviewBuffer (std::shared_ptr<juce::AudioBuffer<float>> buf); // pos=0 y suena
+    void clearPreview();
+    void setPreviewActive (bool on);
+    bool previewActive() const { return previewOn.load (std::memory_order_relaxed); }
+    void setPreviewPositionSamples (juce::int64 pos);
+    juce::int64 getPreviewPositionSamples() const { return previewPos.load (std::memory_order_relaxed); }
+    juce::int64 getPreviewLengthSamples() const { return previewLen.load (std::memory_order_relaxed); }
     juce::String activeReferenceName() const;
     int activeReferenceIndex() const;
     std::array<float, bins> referenceSpectrum() const;
@@ -821,6 +831,11 @@ private:
     std::shared_ptr<juce::AudioBuffer<float>> stemBufShared; // Fase 1a stems: protegido por refsLock
     std::shared_ptr<juce::AudioBuffer<float>> cachedStemBuf; // Fase 1a stems: solo hilo de audio
     std::atomic<bool> stemAuditionOn { false }; // Fase 1a stems
+    std::shared_ptr<juce::AudioBuffer<float>> previewBufShared; // v0.84: protegido por refsLock
+    std::shared_ptr<juce::AudioBuffer<float>> cachedPreviewBuf; // v0.84: solo hilo de audio
+    std::atomic<bool> previewOn { false }; // v0.84
+    std::atomic<juce::int64> previewPos { 0 }; // v0.84: en muestras de la SR del host
+    std::atomic<juce::int64> previewLen { 0 }; // v0.84
     int refLoudnessChannels = 0;
     size_t refLoudnessSamples = 0;
     std::atomic<float> refLufsIntegratedLive{-120.0f};

@@ -1336,6 +1336,7 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     {
         cachedActiveRef = active;
         cachedStemBuf = stemBufShared; // Fase 1a stems (null si no se usa)
+        cachedPreviewBuf = previewBufShared; // v0.84 preview del Banco
     }
     else
         audioRefLockMisses.fetch_add (1, std::memory_order_relaxed);
@@ -2623,6 +2624,42 @@ void SpectrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // Transparent passthrough
     for (int ch = getTotalNumInputChannels(); ch < getTotalNumOutputChannels(); ++ch)
         buffer.clear (ch, 0, numSamples);
+
+    // v0.84 preview del Banco de stems: SOLO suena si la UI lo activo
+    // (previewOn). Inactivo, el camino de audio es identico (passthrough).
+    if (previewOn.load (std::memory_order_relaxed))
+    {
+        if (cachedPreviewBuf != nullptr && cachedPreviewBuf->getNumChannels() > 0
+            && cachedPreviewBuf->getNumSamples() > 0)
+        {
+            const int pLen = cachedPreviewBuf->getNumSamples();
+            const int pCh = cachedPreviewBuf->getNumChannels();
+            juce::int64 p = previewPos.load (std::memory_order_relaxed);
+            const juce::int64 remain = juce::jmax (juce::int64 (0), juce::int64 (pLen) - p);
+            const int nCopy = int (juce::jmin (juce::int64 (numSamples), remain));
+            const int outCh = buffer.getNumChannels();
+            for (int ch = 0; ch < outCh; ++ch)
+            {
+                float* dst = buffer.getWritePointer (ch);
+                const float* src = cachedPreviewBuf->getReadPointer (juce::jmin (ch, pCh - 1));
+                for (int i = 0; i < nCopy; ++i)
+                    dst[i] = src[int (p) + i];
+                for (int i = nCopy; i < numSamples; ++i)
+                    dst[i] = 0.0f;
+            }
+            p += nCopy;
+            if (p >= pLen)
+            {
+                p = pLen;
+                previewOn.store (false, std::memory_order_relaxed);
+            }
+            previewPos.store (p, std::memory_order_relaxed);
+        }
+        else
+        {
+            previewOn.store (false, std::memory_order_relaxed);
+        }
+    }
 }
 
 //==============================================================================
@@ -4516,6 +4553,39 @@ void SpectrumProcessor::clearStemAudition()
     const juce::ScopedLock lock (refsLock);
     stemBufShared.reset();
     stemAuditionOn.store (false, std::memory_order_relaxed);
+}
+
+void SpectrumProcessor::setPreviewBuffer (std::shared_ptr<juce::AudioBuffer<float>> buf)
+{
+    const juce::ScopedLock lock (refsLock);
+    const bool ok = buf != nullptr && buf->getNumChannels() >= 1 && buf->getNumSamples() >= 2;
+    previewBufShared = ok ? std::move (buf) : nullptr;
+    previewLen.store (ok ? juce::int64 (previewBufShared->getNumSamples()) : juce::int64 (0),
+                      std::memory_order_relaxed);
+    previewPos.store (0, std::memory_order_relaxed);
+    previewOn.store (ok, std::memory_order_relaxed);
+}
+
+void SpectrumProcessor::clearPreview()
+{
+    const juce::ScopedLock lock (refsLock);
+    previewBufShared.reset();
+    previewLen.store (0, std::memory_order_relaxed);
+    previewPos.store (0, std::memory_order_relaxed);
+    previewOn.store (false, std::memory_order_relaxed);
+}
+
+void SpectrumProcessor::setPreviewActive (bool on)
+{
+    previewOn.store (on && previewLen.load (std::memory_order_relaxed) > 0,
+                     std::memory_order_relaxed);
+}
+
+void SpectrumProcessor::setPreviewPositionSamples (juce::int64 pos)
+{
+    const juce::int64 len = previewLen.load (std::memory_order_relaxed);
+    previewPos.store (juce::jlimit (juce::int64 (0), juce::jmax (juce::int64 (0), len), pos),
+                      std::memory_order_relaxed);
 }
 
 std::array<float, SpectrumProcessor::bins> SpectrumProcessor::referenceSpectrum() const
