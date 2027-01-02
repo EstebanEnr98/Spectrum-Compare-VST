@@ -1429,6 +1429,7 @@ SpectrumEditor::SpectrumEditor (SpectrumProcessor& p)
     {
         rtaReference.reset();
         processor.selectReference (refs.getSelectedId() - 1);
+        stopBankCompare(); // v0.84: elegir otra referencia cancela la suelta del Banco
         referencePanel.refreshFromProcessor();
         referenceSlots.refresh();
     };
@@ -6955,6 +6956,7 @@ juce::String SpectrumEditor::currentStemKey()
 void SpectrumEditor::loadStemBankIndex()
 {
     stemBank.clear();
+    loadBankCustomGenres(); // v0.84: vocabulario de generos (genres.json)
     const auto file = stemBankRoot().getChildFile ("index.json");
     if (! file.existsAsFile())
         return;
@@ -7625,6 +7627,116 @@ double SpectrumEditor::bankPreviewFraction() const
     return juce::jlimit (0.0, 1.0, double (processor.getPreviewPositionSamples()) / double (len));
 }
 
+
+//==============================================================================
+// v0.84: comparar contra un elemento suelto del Banco (sin cargar la cancion
+// ni ocupar una ranura) + generos agregables del filtro (genres.json).
+
+bool SpectrumEditor::toggleBankCompare (const juce::File& file, const juce::String& displayName)
+{
+    const juce::String path = file.getFullPathName();
+    if (path == bankComparePath && processor.standaloneReferenceActive())
+    {
+        stopBankCompare();
+        return false;
+    }
+
+    juce::String err;
+    if (! processor.setStandaloneReferenceFromFile (file, displayName, err))
+    {
+        stemDebugLog ("bank compare: error " + err + " (" + path + ")");
+        status.setText (scUtf8 ("Banco: no se pudo comparar: ") + err,
+                        juce::dontSendNotification);
+        return false;
+    }
+    bankComparePath = path;
+    clearStemAuditionState(); // la mezcla de stems cargada ya no aplica a esta referencia suelta
+    stemDebugLog ("bank compare: ON " + displayName + " <- " + path);
+    status.setText (scUtf8 ("Comparando con: ") + displayName
+                        + scUtf8 (" (elemento del banco, sin cargar la cancion)"),
+                    juce::dontSendNotification);
+    rebuildReferenceSelector();
+    referencePanel.refreshFromProcessor();
+    refreshStemPopup();
+    return true;
+}
+
+void SpectrumEditor::stopBankCompare()
+{
+    const bool wasActive = processor.standaloneReferenceActive();
+    bankComparePath.clear();
+    if (stemPopup)
+        stemPopup->resetBankCompareDisplay();
+    if (! wasActive)
+        return;
+    processor.clearStandaloneReference();
+    rebuildReferenceSelector();
+    referencePanel.refreshFromProcessor();
+    stemDebugLog ("bank compare: OFF (restaurada la referencia anterior)");
+}
+
+void SpectrumEditor::loadBankCustomGenres()
+{
+    bankCustomGenres.clear();
+    const auto file = stemBankRoot().getChildFile ("genres.json");
+    if (! file.existsAsFile())
+        return;
+    if (auto parsed = juce::JSON::parse (file.loadFileAsString()))
+        if (auto* arr = parsed.getArray())
+            for (const auto& item : *arr)
+            {
+                const juce::String g = item.toString().trim();
+                if (g.isNotEmpty())
+                    bankCustomGenres.add (g);
+            }
+}
+
+void SpectrumEditor::saveBankCustomGenres()
+{
+    juce::Array<juce::var> arr;
+    for (auto& g : bankCustomGenres)
+        arr.add (juce::var (g));
+    const auto file = stemBankRoot().getChildFile ("genres.json");
+    file.getParentDirectory().createDirectory();
+    file.replaceWithText (juce::JSON::toString (juce::var (arr), true));
+}
+
+void SpectrumEditor::addBankCustomGenre()
+{
+    auto* dialog = new juce::AlertWindow (scUtf8 ("Banco de stems - agregar genero"),
+                                          scUtf8 ("El genero queda en el filtro (aunque todavia no haya "
+                                                  "canciones con ese genero). Despues se lo podes asignar "
+                                                  "a una cancion con el lapiz."),
+                                          juce::AlertWindow::QuestionIcon);
+    dialog->addTextEditor ("genre", juce::String(), scUtf8 ("Genero"));
+    dialog->addButton (scUtf8 ("Agregar"), 1, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton (scUtf8 ("Cancelar"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<SpectrumEditor> safe (this);
+    dialog->enterModalState (true,
+        juce::ModalCallbackFunction::create ([dialog, safe] (int result)
+        {
+            juce::String txt;
+            if (result == 1)
+                txt = dialog->getTextEditorContents ("genre").trim();
+            delete dialog;
+            if (! safe || result != 1 || txt.isEmpty())
+                return;
+            bool dup = false;
+            for (auto& g : safe->bankCustomGenres)
+                if (g.equalsIgnoreCase (txt)) { dup = true; break; }
+            if (! dup)
+            {
+                safe->bankCustomGenres.add (txt);
+                safe->saveBankCustomGenres();
+            }
+            if (safe->stemPopup)
+                safe->stemPopup->bankGenre = txt; // filtrar por el genero recien agregado
+            safe->stemDebugLog ("bank: genero agregado al filtro: " + txt);
+            safe->refreshStemPopup();
+        }));
+}
+
 void SpectrumEditor::editStemBankEntry (int entryIndex)
 {
     if (entryIndex < 0 || entryIndex >= int (stemBank.size()))
@@ -7638,6 +7750,7 @@ void SpectrumEditor::editStemBankEntry (int entryIndex)
                                                   "Vacio en un elemento vuelve a su nombre original (el rol)."),
                                           juce::AlertWindow::QuestionIcon);
     dialog->addTextEditor ("songname", e0.name, scUtf8 ("Cancion"));
+    dialog->addTextEditor ("genre", e0.genre, scUtf8 ("Genero")); // v0.84
     for (int i = 0; i < int (e0.stems.size()); ++i)
     {
         const auto& s = e0.stems[size_t (i)];
@@ -7652,11 +7765,12 @@ void SpectrumEditor::editStemBankEntry (int entryIndex)
     dialog->enterModalState (true,
         juce::ModalCallbackFunction::create ([dialog, safe, key] (int result)
         {
-            juce::String newName;
+            juce::String newName, genreText;
             std::vector<juce::String> newLabels;
             if (result == 1)
             {
                 newName = dialog->getTextEditorContents ("songname").trim();
+                genreText = dialog->getTextEditorContents ("genre").trim(); // v0.84
                 for (int i = 0; dialog->getTextEditor ("stem" + juce::String (i)) != nullptr; ++i)
                     newLabels.push_back (dialog->getTextEditorContents ("stem" + juce::String (i)).trim());
             }
@@ -7670,8 +7784,19 @@ void SpectrumEditor::editStemBankEntry (int entryIndex)
                 e->name = newName;
             for (int i = 0; i < int (newLabels.size()) && i < int (e->stems.size()); ++i)
                 e->stems[size_t (i)].label = newLabels[size_t (i)]; // vacio = rol original
-            if (e->genre.isEmpty())
-                e->genre = inferSongGenre (e->name);
+            const juce::String g = genreText.trim(); // v0.84
+            e->genre = g.isNotEmpty() ? g : inferSongGenre (e->name);
+            if (g.isNotEmpty())
+            {
+                bool dupG = false;
+                for (auto& cg : safe->bankCustomGenres)
+                    if (cg.equalsIgnoreCase (g)) { dupG = true; break; }
+                if (! dupG)
+                {
+                    safe->bankCustomGenres.add (g);
+                    safe->saveBankCustomGenres();
+                }
+            }
             safe->saveStemBankIndex();
             if (safe->stemAudKey == key)
             {
@@ -7829,6 +7954,7 @@ void SpectrumEditor::loadStemBankEntry (int entryIndex)
     if (entryIndex < 0 || entryIndex >= int (stemBank.size()))
         return;
     stopBankPreview(); // v0.84: la preview no pisa la cancion cargada
+    stopBankCompare(); // v0.84: Cargar una cancion reemplaza la comparacion suelta
     const auto& e = stemBank[size_t (entryIndex)];
     const juce::File rf (e.refPath);
     stemDebugLog ("bank: cargar '" + e.name + "' ref=" + e.refPath);
@@ -7887,6 +8013,8 @@ void SpectrumEditor::showStemPopup()
         stemPopup->onBankPreviewFraction = [this] { return bankPreviewFraction(); }; // v0.84
         stemPopup->onBankPreviewPlaying = [this] { return processor.previewActive(); }; // v0.84
         stemPopup->onBankPeaks = [] (const juce::File& f) { return decodeBankPeaks (f); }; // v0.84
+        stemPopup->onBankCompareToggle = [this] (const juce::File& f, const juce::String& d) { return toggleBankCompare (f, d); }; // v0.84
+        stemPopup->onBankAddGenre = [this] { addBankCustomGenre(); }; // v0.84
         stemPopup->onAiGenerate = [this] { startStemAiGeneration(); }; // Fase 1b
         stemPopup->onAiCancel = [this] { if (stemAiJob) stemAiJob->cancel.store (true); };
         stemPopup->onMaster = [this]
@@ -8081,6 +8209,7 @@ void SpectrumEditor::refreshStemPopup()
             }
         }
     }
+    stemPopup->bankCustomGenres = bankCustomGenres; // v0.84: generos agregados por el usuario
     stemPopup->bankEntries.clear(); // v0.84: explorador del banco (se llena en cada refresh)
     for (int ei = 0; ei < int (stemBank.size()); ++ei)
     {
@@ -18777,6 +18906,7 @@ bool SpectrumEditor::loadReferenceFile (const juce::File& file, int slotIndex)
 {
     if (! file.existsAsFile())
         return false;
+    stopBankCompare(); // v0.84: cargar una referencia reemplaza la comparacion suelta
 
     juce::String error;
     const bool ok = slotIndex >= 0

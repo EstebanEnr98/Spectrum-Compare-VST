@@ -223,6 +223,13 @@ public:
     void setPreviewPositionSamples (juce::int64 pos);
     juce::int64 getPreviewPositionSamples() const { return previewPos.load (std::memory_order_relaxed); }
     juce::int64 getPreviewLengthSamples() const { return previewLen.load (std::memory_order_relaxed); }
+    // v0.84: referencia suelta de un stem del Banco (compara sin cargar la
+    // cancion ni ocupar una ranura). Al activarla se guarda la ranura activa
+    // y al quitarla se restaura. Inactiva el camino es identico al de siempre.
+    bool setStandaloneReferenceFromFile (const juce::File& file, const juce::String& displayName,
+                                         juce::String& error);
+    void clearStandaloneReference();
+    bool standaloneReferenceActive() const { return standaloneOn_.load (std::memory_order_relaxed); }
     juce::String activeReferenceName() const;
     int activeReferenceIndex() const;
     std::array<float, bins> referenceSpectrum() const;
@@ -836,6 +843,9 @@ private:
     std::atomic<bool> previewOn { false }; // v0.84
     std::atomic<juce::int64> previewPos { 0 }; // v0.84: en muestras de la SR del host
     std::atomic<juce::int64> previewLen { 0 }; // v0.84
+    std::shared_ptr<Reference> standaloneRef_; // v0.84: protegido por refsLock
+    std::atomic<bool> standaloneOn_ { false }; // v0.84
+    int standaloneSavedSlot_ = -1; // v0.84: protegido por refsLock
     int refLoudnessChannels = 0;
     size_t refLoudnessSamples = 0;
     std::atomic<float> refLufsIntegratedLive{-120.0f};

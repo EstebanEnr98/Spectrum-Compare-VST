@@ -401,6 +401,14 @@ struct StemBankPopup : public juce::Component, public juce::Timer // v0.84: Time
     std::map<juce::String, std::vector<float>> bankPeaksCache; // v0.84: ruta|size|mtime -> picos
     std::vector<juce::TextButton*> bankEditBtns, bankTrashBtns, bankPlayBtns, bankStemTrashBtns;
     std::vector<int> bankEditView, bankTrashView; // v0.84
+    std::function<bool(const juce::File&, const juce::String&)> onBankCompareToggle; // v0.84: (archivo, nombre a mostrar)
+    std::function<void()> onBankAddGenre; // v0.84: boton '+' del filtro de generos
+    int bankCompareView = -1, bankCompareStem = -1; // v0.84: fila (vista) en comparacion
+    std::vector<juce::TextButton*> bankCompareBtns; // v0.84
+    std::vector<int> bankCompareBtnView, bankCompareBtnStem; // v0.84
+    juce::StringArray bankCustomGenres; // v0.84: vocabulario de generos (del editor, persistido)
+    juce::StringArray bankElementItems; // v0.84: items actuales del filtro de elementos
+    juce::TextButton bankAddGenreBtn; // v0.84: '+' junto al filtro de generos
     juce::LookAndFeel* bankMenuLF = nullptr;
     juce::TextButton bankBtn;
     juce::TextEditor bankSearchBox;
@@ -690,6 +698,8 @@ struct StemBankPopup : public juce::Component, public juce::Timer // v0.84: Time
             bankElementBox.setBounds (filterRow.removeFromRight (118));
             filterRow.removeFromLeft (6);
             bankGenreBox.setBounds (filterRow.removeFromRight (118));
+            filterRow.removeFromLeft (6);
+            bankAddGenreBtn.setBounds (filterRow.removeFromRight (26)); // v0.84: '+' agregar genero
             filterRow.removeFromLeft (6);
             bankSearchBox.setBounds (filterRow);
             area.removeFromTop (6);
@@ -1123,6 +1133,18 @@ struct StemBankPopup : public juce::Component, public juce::Timer // v0.84: Time
         }
         bankGenreBox.setVisible (true);
 
+        if (bankAddGenreBtn.getParentComponent() == nullptr) // v0.84
+        {
+            bankAddGenreBtn.setButtonText ("+");
+            bankAddGenreBtn.setTooltip (scUtf8 ("Agregar un genero al filtro"));
+            bankAddGenreBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2b2b));
+            bankAddGenreBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffd7d7d7));
+            bankAddGenreBtn.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+            bankAddGenreBtn.onClick = [this] { if (onBankAddGenre) onBankAddGenre(); };
+            addAndMakeVisible (bankAddGenreBtn);
+        }
+        bankAddGenreBtn.setVisible (true);
+
         if (bankElementBox.getParentComponent() == nullptr)
         {
             if (bankMenuLF != nullptr)
@@ -1164,13 +1186,25 @@ struct StemBankPopup : public juce::Component, public juce::Timer // v0.84: Time
         bankPlayBtns.clear(); bankPlayView.clear(); bankPlayStem.clear();
         bankStemTrashBtns.clear();
         bankWaveViews.clear(); bankWaveView.clear(); bankWaveStem.clear();
+        bankCompareBtns.clear(); bankCompareBtnView.clear(); bankCompareBtnStem.clear();
 
         // Generos disponibles (se reconstruyen solo si cambio el conjunto)
         {
             juce::StringArray gs;
+            auto addGenreItem = [&gs] (const juce::String& g)
+            {
+                const juce::String t = g.trim();
+                if (t.isEmpty())
+                    return;
+                for (auto& e : gs)
+                    if (e.equalsIgnoreCase (t))
+                        return;
+                gs.add (t);
+            };
             for (auto& v : bankEntries)
-                if (v.genre.isNotEmpty() && ! gs.contains (v.genre))
-                    gs.add (v.genre);
+                addGenreItem (v.genre);
+            for (auto& g : bankCustomGenres)
+                addGenreItem (g);
             gs.sort (true);
             juce::StringArray items { "Todos" };
             for (auto& g : gs)
@@ -1185,6 +1219,52 @@ struct StemBankPopup : public juce::Component, public juce::Timer // v0.84: Time
                     if (items[i].equalsIgnoreCase (bankGenre))
                         sel = i + 1;
                 bankGenreBox.setSelectedId (sel, juce::dontSendNotification);
+            }
+        }
+
+        // v0.84: filtro de elementos = canonicos + nombres reales del banco
+        // (los renombrados aparecen solos), sin distinguir mayusculas.
+        {
+            static const juce::StringArray canonical { "Sub", "Kick", "Bass", "Snare", "Hi-hat", "Clap", "Cymbal",
+                                                        "Percussion-High", "Percussion-Low", "Vocals", "Background Vx",
+                                                        "Lead", "Pad", "Piano / Keys", "Guitar-Lead",
+                                                        "Guitar-Rhythm", "FX", "Otro" };
+            juce::StringArray items { "Todos" };
+            for (auto& c : canonical)
+                items.add (c);
+            juce::StringArray extras;
+            for (auto& v : bankEntries)
+            {
+                for (auto& sn : v.stemNames)
+                {
+                    const juce::String t = sn.trim();
+                    if (t.isEmpty())
+                        continue;
+                    bool known = false;
+                    for (auto& c : canonical)
+                        if (t.equalsIgnoreCase (c)) { known = true; break; }
+                    if (known)
+                        continue;
+                    bool dup = false;
+                    for (auto& e2 : extras)
+                        if (e2.equalsIgnoreCase (t)) { dup = true; break; }
+                    if (! dup)
+                        extras.add (t);
+                }
+            }
+            extras.sort (true);
+            for (auto& e2 : extras)
+                items.add (e2);
+            if (items != bankElementItems)
+            {
+                bankElementItems = items;
+                bankElementBox.clear (juce::dontSendNotification);
+                bankElementBox.addItemList (items, 1);
+                int sel = 1;
+                for (int i = 0; i < items.size(); ++i)
+                    if (items[i].equalsIgnoreCase (bankElement))
+                        sel = i + 1;
+                bankElementBox.setSelectedId (sel, juce::dontSendNotification);
             }
         }
 
@@ -1308,8 +1388,26 @@ struct StemBankPopup : public juce::Component, public juce::Timer // v0.84: Time
                     lbl->setFont (juce::Font (juce::FontOptions (13.0f)));
                     lbl->setColour (juce::Label::textColourId, juce::Colour (0xffececec));
                     lbl->setInterceptsMouseClicks (false, false);
-                    lbl->setBounds (8, 1, rowW - 48, 16);
+                    lbl->setBounds (8, 1, juce::jmax (40, rowW - 166), 16);
                     row->addAndMakeVisible (lbl);
+
+                    auto* cmpBtn = new juce::TextButton (scUtf8 ("Comparar")); // v0.84: comparar sin cargar la cancion
+                    cmpBtn->setTooltip (scUtf8 ("Comparar contra este elemento del banco (sin cargar la cancion)"));
+                    cmpBtn->setBounds (rowW - 150, 1, 104, 18);
+                    const int cmpView = vi, cmpStem = si2;
+                    const juce::File cmpFile = stemFile;
+                    const juce::String cmpDisplay = v.name + " - " + v.stemNames[size_t (si2)];
+                    cmpBtn->onClick = [this, cmpView, cmpStem, cmpFile, cmpDisplay]
+                    {
+                        const bool now = onBankCompareToggle ? onBankCompareToggle (cmpFile, cmpDisplay) : false;
+                        bankCompareView = now ? cmpView : -1;
+                        bankCompareStem = now ? cmpStem : -1;
+                        updateBankCompareButtons();
+                    };
+                    row->addAndMakeVisible (cmpBtn);
+                    bankCompareBtns.push_back (cmpBtn);
+                    bankCompareBtnView.push_back (vi);
+                    bankCompareBtnStem.push_back (si2);
 
                     auto* playBtn = new juce::TextButton (scUtf8 ("\xE2\x96\xB6")); // play
                     playBtn->setTooltip (scUtf8 ("Escuchar este elemento (preview)"));
@@ -1378,6 +1476,7 @@ struct StemBankPopup : public juce::Component, public juce::Timer // v0.84: Time
             y += 4;
         }
         bankContent.setSize (w, juce::jmax (1, y));
+        updateBankCompareButtons(); // v0.84: texto/color segun estado (incl. recien creados)
 
         infoLbl.setText (juce::String (int (visible.size())) + " de " + juce::String (int (bankEntries.size()))
                              + scUtf8 (" canciones en el banco - arrastrar = llevar a FL"),
@@ -1439,6 +1538,29 @@ struct StemBankPopup : public juce::Component, public juce::Timer // v0.84: Time
             }
             bankWaveViews[i]->repaint();
         }
+    }
+
+    void updateBankCompareButtons() // v0.84
+    {
+        for (size_t i = 0; i < bankCompareBtns.size(); ++i)
+        {
+            const bool active = bankCompareView >= 0
+                             && i < bankCompareBtnView.size() && bankCompareBtnView[i] == bankCompareView
+                             && i < bankCompareBtnStem.size() && bankCompareBtnStem[i] == bankCompareStem;
+            bankCompareBtns[i]->setButtonText (active ? scUtf8 ("Comparando") : scUtf8 ("Comparar"));
+            bankCompareBtns[i]->setColour (juce::TextButton::buttonColourId,
+                                           active ? juce::Colour (0xffff9f1a) : juce::Colour (0xff2b2b2b));
+            bankCompareBtns[i]->setColour (juce::TextButton::textColourOffId,
+                                           active ? juce::Colours::black : juce::Colour (0xffd7d7d7));
+            bankCompareBtns[i]->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+        }
+    }
+
+    void resetBankCompareDisplay() // v0.84
+    {
+        bankCompareView = -1;
+        bankCompareStem = -1;
+        updateBankCompareButtons();
     }
 
     void resetBankPreviewDisplay()
@@ -3017,6 +3139,8 @@ private:
     void commitPendingStemOffset();
     juce::String stemAudKey, stemAudPath, stemWatchPath, stemKeyCache;
     juce::String bankPreviewPath; // v0.84: archivo en preview del Banco
+    juce::String bankComparePath; // v0.84: archivo de la referencia suelta en comparacion
+    juce::StringArray bankCustomGenres; // v0.84: generos del filtro (persistidos en genres.json)
     double bankPreviewHostSR = 0.0; // v0.84: SR del host al decodificar (bankPreviewPath)
     std::unique_ptr<StemBankPopup> stemPopup;
     bool stemPopupPlaced = false; // Fase 1a.1: no recolocar el popup tras el primer show (arrastre)
@@ -3056,6 +3180,10 @@ private:
     bool seekBankPreview (const juce::File& file, double fraction); // v0.84: seek+play (0..1)
     void stopBankPreview(); // v0.84
     double bankPreviewFraction() const; // v0.84: 0..1 de lo que suena
+    bool toggleBankCompare (const juce::File& file, const juce::String& displayName); // v0.84
+    void stopBankCompare(); // v0.84: quita la referencia suelta y restaura la anterior
+    void loadBankCustomGenres(); void saveBankCustomGenres(); // v0.84: vocabulario del filtro (genres.json)
+    void addBankCustomGenre(); // v0.84: dialogo del '+' de generos
     void attachMultitrackToBank();
     void importMultitrackFolder (const juce::File& refFile, const juce::File& folder);
     void loadStemEntryAudio (const StemBankEntry& entry);

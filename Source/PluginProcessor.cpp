@@ -2917,6 +2917,12 @@ bool SpectrumProcessor::loadReferenceIntoSlot (const juce::File& file, int slotI
         return false;
 
     const juce::ScopedLock lock (refsLock);
+    if (standaloneOn_.load (std::memory_order_relaxed))
+    {
+        standaloneOn_.store (false, std::memory_order_relaxed);
+        standaloneRef_.reset();
+        standaloneSavedSlot_ = -1;
+    }
     if (slotIndex >= 0)
     {
         if (slotIndex >= int (references.size()))
@@ -4355,6 +4361,12 @@ void SpectrumProcessor::selectReference (int index)
     const juce::ScopedLock lock (refsLock);
     if (index >= 0 && index < int (references.size()) && references[size_t (index)] != nullptr)
     {
+        if (standaloneOn_.load (std::memory_order_relaxed))
+        {
+            standaloneOn_.store (false, std::memory_order_relaxed);
+            standaloneRef_.reset();
+            standaloneSavedSlot_ = -1;
+        }
         active = references[size_t (index)];
         rebuildResampleTable (active->sampleRate, sampleRate.load());
         refPosition = 0;
@@ -4586,6 +4598,67 @@ void SpectrumProcessor::setPreviewPositionSamples (juce::int64 pos)
     const juce::int64 len = previewLen.load (std::memory_order_relaxed);
     previewPos.store (juce::jlimit (juce::int64 (0), juce::jmax (juce::int64 (0), len), pos),
                       std::memory_order_relaxed);
+}
+
+bool SpectrumProcessor::setStandaloneReferenceFromFile (const juce::File& file,
+                                                          const juce::String& displayName,
+                                                          juce::String& error)
+{
+    auto r = createReferenceFromFile (file, error);
+    if (! r)
+        return false;
+    if (displayName.isNotEmpty())
+        r->name = displayName;
+
+    const juce::ScopedLock lock (refsLock);
+    if (! standaloneOn_.load (std::memory_order_relaxed))
+    {
+        int saved = -1;
+        for (int i = 0; i < int (references.size()); ++i)
+            if (references[size_t (i)] == active)
+                saved = i;
+        standaloneSavedSlot_ = saved;
+    }
+    standaloneRef_ = r;
+    standaloneOn_.store (true, std::memory_order_relaxed);
+    active = r;
+    rebuildResampleTable (r->sampleRate, sampleRate.load());
+    refPosition = 0;
+    resetReferenceTransport (*r);
+    refRevision.fetch_add (1);
+    return true;
+}
+
+void SpectrumProcessor::clearStandaloneReference()
+{
+    const juce::ScopedLock lock (refsLock);
+    if (! standaloneOn_.load (std::memory_order_relaxed))
+        return;
+    standaloneOn_.store (false, std::memory_order_relaxed);
+    standaloneRef_.reset();
+    const int saved = standaloneSavedSlot_;
+    standaloneSavedSlot_ = -1;
+    if (saved >= 0 && saved < int (references.size()) && references[size_t (saved)] != nullptr)
+    {
+        active = references[size_t (saved)];
+        rebuildResampleTable (active->sampleRate, sampleRate.load());
+        refPosition = 0;
+        resetReferenceTransport (*active);
+    }
+    else
+    {
+        active.reset();
+        rebuildResampleTable (-1.0, sampleRate.load());
+        refPosition = 0;
+        refDurationSec.store (0.0);
+        refRegionStartSec.store (0.0);
+        refRegionEndSec.store (-1.0);
+        refPlayheadSec.store (0.0);
+        refSeekSec.store (-1.0);
+        refSelectedCue.store (-1);
+        refGainDb.store (0.0f);
+    }
+    refRevision.fetch_add (1);
 }
 
 std::array<float, SpectrumProcessor::bins> SpectrumProcessor::referenceSpectrum() const
