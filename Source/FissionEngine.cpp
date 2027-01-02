@@ -3,7 +3,10 @@
 
 #include <onnxruntime_cxx_api.h>
 
+#include <cerrno>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <mutex>
 
 // ONNX Runtime is loaded at runtime (ORT_API_MANUAL_INIT is defined by CMake
@@ -633,7 +636,8 @@ bool downloadFissionPack (const juce::File& destDir,
         return false;
     }
 
-    // Lo ya descargado con el tamano correcto cuenta como recibido.
+    // Lo ya descargado completo cuenta como recibido. Los .part parciales de
+    // intentos anteriores se continuan con Range (resume) mas abajo.
     double receivedAll = 0.0;
     for (auto& it : items)
     {
@@ -677,14 +681,24 @@ bool downloadFissionPack (const juce::File& destDir,
         }
 
         const auto part = juce::File (dest.getFullPathName() + ".part");
-        part.deleteFile(); // descarga nueva (sin resume en esta version)
+        juce::int64 already = part.existsAsFile() ? part.getSize() : 0;
+        if (already >= it.size)
+        {
+            part.deleteFile(); // basura (mas grande que el archivo real)
+            already = 0;
+        }
 
         if (logFn != nullptr)
-            logFn ("ai-dl: " + juce::String (it.name) + " <- " + kBaseUrl + it.name);
+            logFn ("ai-dl: " + juce::String (it.name) + " <- " + kBaseUrl + it.name
+                   + (already > 0 ? " (continuando desde " + juce::String (already) + " bytes)" : juce::String()));
+
+        juce::String extraHeaders = "User-Agent: UltimateReference/0.84\r\n";
+        if (already > 0)
+            extraHeaders += "Range: bytes=" + juce::String (already) + "-\r\n";
 
         juce::WebInputStream stream (juce::URL (juce::String (kBaseUrl) + it.name), false);
         stream.withConnectionTimeout (30000).withNumRedirectsToFollow (10)
-              .withExtraHeaders ("User-Agent: UltimateReference/0.84\r\n");
+              .withExtraHeaders (extraHeaders);
         if (! stream.connect (nullptr) || stream.isError())
         {
             errorOut = "No se pudo conectar a Hugging Face para descargar " + juce::String (it.name)
@@ -692,55 +706,106 @@ bool downloadFissionPack (const juce::File& destDir,
             return false;
         }
         const int code = stream.getStatusCode();
-        if (code < 200 || code >= 300)
+        const bool resumed = code == 206 && already > 0;
+        if (! resumed && code != 200)
         {
             errorOut = "Hugging Face respondio " + juce::String (code) + " al descargar "
                      + juce::String (it.name) + ". Intentalo de nuevo mas tarde.";
             return false;
         }
+        if (! resumed)
+            already = 0; // el servidor ignoro el Range (o no lo pedimos): desde cero
+        else
+            receivedAll += double (already);
 
-        juce::int64 written = 0;
+        // OJO (bug historico): JUCE 8 FileOutputStream::write devuelve bool,
+        // no un conteo; por eso aca se escribe con stdio y semantica de fwrite.
+#if JUCE_WINDOWS
+        std::FILE* fp = ::_wfopen (part.getFullPathName().toWideCharPointer(), resumed ? L"ab" : L"wb");
+#else
+        std::FILE* fp = std::fopen (part.getFullPathName().toRawUTF8(), resumed ? "ab" : "wb");
+#endif
+        if (fp == nullptr)
         {
-            juce::FileOutputStream out (part);
-            if (out.failedToOpen())
+            errorOut = "No se pudo abrir el archivo temporal al descargar " + juce::String (it.name)
+                     + " (" + juce::String (std::strerror (errno)) + ").";
+            return false;
+        }
+        std::setvbuf (fp, nullptr, _IOFBF, 1 << 18);
+
+        juce::int64 written = already;
+        bool writeFailed = false;
+        char buffer[1 << 17];
+        while (! stream.isExhausted())
+        {
+            if (cancel.load())
             {
-                errorOut = "No se pudo escribir en disco (" + destDir.getFullPathName()
-                         + "). Puede faltar espacio libre: el pack ocupa ~850 MB.";
+                std::fclose (fp);
+                errorOut = "Descarga del motor IA cancelada.";
                 return false;
             }
-            char buffer[1 << 17];
-            while (! stream.isExhausted())
+            const int n = stream.read (buffer, int (sizeof (buffer)));
+            if (n <= 0)
+                break;
+
+            // fwrite completo con reintentos cortos (bloqueos transitorios del
+            // antivirus al escribir archivos grandes son habituales).
+            size_t off = 0;
+            int retries = 0;
+            while (off < size_t (n))
             {
-                if (cancel.load())
+                const size_t w = std::fwrite (buffer + off, 1, size_t (n) - off, fp);
+                if (w > 0)
                 {
-                    out.flush();
-                    part.deleteFile();
-                    errorOut = "Descarga del motor IA cancelada.";
-                    return false;
+                    off += w;
+                    retries = 0;
+                    continue;
                 }
-                const int n = stream.read (buffer, int (sizeof (buffer)));
-                if (n <= 0)
+                if (++retries > 12 || cancel.load())
+                {
+                    writeFailed = true;
                     break;
-                if (out.write (buffer, n) != n)
-                {
-                    errorOut = "Se corto la escritura al descargar " + juce::String (it.name)
-                             + " (disco lleno?). El pack ocupa ~850 MB.";
-                    part.deleteFile();
-                    return false;
                 }
-                written += n;
-                receivedAll += double (n);
-                report (false);
+                std::clearerr (fp);
+                juce::Thread::sleep (150);
             }
-            out.flush();
+            if (writeFailed)
+                break;
+
+            written += n;
+            receivedAll += double (n);
+            report (false);
+        }
+        const int savedErrno = errno;
+        const int closeRc = std::fclose (fp);
+
+        if (writeFailed)
+        {
+            errorOut = "Se corto la escritura de " + juce::String (it.name) + " a mitad de la descarga ("
+                     + juce::String (written / 1048576) + " MB). Lo descargado quedo guardado: "
+                     + "al reintentar, la descarga continua desde ahi. Detalle: "
+                     + juce::String (std::strerror (savedErrno)) + ".";
+            if (logFn != nullptr)
+                logFn ("ai-dl: write failed " + juce::String (it.name) + " written=" + juce::String (written)
+                       + " partSize=" + juce::String (part.getSize()) + " err=" + juce::String (std::strerror (savedErrno)));
+            return false;
+        }
+        if (closeRc == EOF)
+        {
+            errorOut = "No se pudo cerrar el archivo al descargar " + juce::String (it.name)
+                     + " (" + juce::String (std::strerror (savedErrno)) + "). Reintenta la descarga.";
+            return false;
         }
 
-        if (written != it.size)
+        const juce::int64 actual = part.getSize();
+        if (actual != it.size)
         {
+            if (actual > it.size)
+                part.deleteFile();
             errorOut = "Descarga incompleta de " + juce::String (it.name) + " (recibidos "
-                     + juce::String (written) + " de " + juce::String (it.size)
-                     + " bytes). Revisa tu conexion e intentalo de nuevo.";
-            part.deleteFile();
+                     + juce::String (actual) + " de " + juce::String (it.size)
+                     + " bytes). Revisa tu conexion e intentalo de nuevo: "
+                     + "la descarga continua desde donde corto.";
             return false;
         }
         if (! part.moveFileTo (dest))
@@ -749,7 +814,7 @@ bool downloadFissionPack (const juce::File& destDir,
             return false;
         }
         if (logFn != nullptr)
-            logFn ("ai-dl: ok " + juce::String (it.name) + " (" + juce::String (written) + " bytes)");
+            logFn ("ai-dl: ok " + juce::String (it.name) + " (" + juce::String (actual) + " bytes)");
         report (true);
     }
 
