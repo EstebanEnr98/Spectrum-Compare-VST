@@ -397,11 +397,22 @@ FissionResult runFissionSeparation (const juce::File& refFile, const juce::File&
             Ort::Value melValue = Ort::Value::CreateTensor<Ort::Float16_t> (memInfo, mel16.data(), mel16.size(), melShape, 4);
             const char* encInputs[] = { sessions.encIn.toRawUTF8() };
             const char* encOutputs[] = { sessions.encOut.toRawUTF8() };
+            if (chunkIdx == 0)
+                log ("fission: chunk 0 encoder run...");
             auto features = sessions.encoder->Run (runOpts, encInputs, &melValue, 1, encOutputs, 1);
             if (features.empty())
             {
                 errorOut = "El encoder ONNX no devolvio features.";
                 return FissionResult::Failed;
+            }
+            if (chunkIdx == 0)
+            {
+                const auto& ti = features[0].GetTensorTypeAndShapeInfo();
+                juce::String dims;
+                for (auto d : ti.GetShape())
+                    dims += (dims.isEmpty() ? juce::String() : juce::String ("x")) + juce::String (d);
+                log ("fission: chunk 0 encoder out type=" + juce::String (int (ti.GetElementType()))
+                     + " shape=" + dims + " elems=" + juce::String (ti.GetElementCount()));
             }
 
             // separator: STFT packing [ReL, ImL, ReR, ImR] (see StemDSP.h note)
@@ -420,13 +431,37 @@ FissionResult runFissionSeparation (const juce::File& refFile, const juce::File&
                 errorOut = "El separador ONNX no devolvio mascaras.";
                 return FissionResult::Failed;
             }
-            const Ort::Float16_t* maskData = masks[0].GetTensorData<Ort::Float16_t>();
             const size_t planeSize = size_t (kFrames * kBins);
-            if (masks[0].GetTensorTypeAndShapeInfo().GetElementCount() != 16 * planeSize)
+            const auto& maskInfo = masks[0].GetTensorTypeAndShapeInfo();
+            if (maskInfo.GetElementCount() != 16 * planeSize)
             {
-                errorOut = "Salida de mascaras inesperada (se esperaban 16 planos de 801x1025).";
+                errorOut = "Salida de mascaras inesperada (se esperaban 16 planos de 801x1025, llegaron "
+                         + juce::String (maskInfo.GetElementCount()) + " elementos).";
                 return FissionResult::Failed;
             }
+            // Las mascaras pueden venir en fp16 o fp32 segun el pack/provider:
+            // se convierten a float una sola vez y el masking lee de ahi.
+            std::vector<float> maskF;
+            maskF.resize (16 * planeSize);
+            if (maskInfo.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16)
+            {
+                const auto* md = masks[0].GetTensorData<Ort::Float16_t>();
+                for (size_t i = 0; i < maskF.size(); ++i)
+                    maskF[i] = md[i].ToFloat();
+            }
+            else if (maskInfo.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)
+            {
+                const auto* md = masks[0].GetTensorData<float>();
+                std::copy (md, md + maskF.size(), maskF.begin());
+            }
+            else
+            {
+                errorOut = "Tipo de salida de mascaras inesperado (elementType="
+                         + juce::String (int (maskInfo.GetElementType())) + ").";
+                return FissionResult::Failed;
+            }
+            if (chunkIdx == 0)
+                log ("fission: chunk 0 mascaras ok (type=" + juce::String (int (maskInfo.GetElementType())) + ")");
 
             // window for this chunk (linear fades except at the song edges)
             std::vector<float> win (size_t (chunkLen), 1.0f);
@@ -460,7 +495,7 @@ FissionResult runFissionSeparation (const juce::File& refFile, const juce::File&
             {
                 // mask planes: ri*8 + stem*2 + ch  (Re masks 0..7, Im masks 8..15);
                 // fp16 planes are converted on the fly in the multiply loop.
-                auto planeF = [&] (size_t p, size_t i) { return maskData[p * planeSize + i].ToFloat(); };
+                auto planeF = [&] (size_t p, size_t i) { return maskF[p * planeSize + i]; };
                 for (size_t i = 0; i < planeSize; ++i)
                 {
                     const float aL = planeF (size_t (s * 2 + 0), i), bL = planeF (size_t (8 + s * 2 + 0), i);
@@ -482,6 +517,8 @@ FissionResult runFissionSeparation (const juce::File& refFile, const juce::File&
             }
             for (int i = 0; i < chunkLen; ++i)
                 weight[size_t (start + i)] += win[size_t (i)];
+
+            log ("fission: chunk " + juce::String (chunkIdx + 1) + "/" + juce::String (numChunks) + " ok");
 
             progress (2, float (chunkIdx + 1) / float (numChunks));
         }
