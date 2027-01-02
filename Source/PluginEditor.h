@@ -285,7 +285,7 @@ struct StemBankPopup : public juce::Component
     }
 
     std::function<void()> onClose, onAttach, onMaster;
-    std::function<void(int)> onMute, onSolo;
+    std::function<void(int, bool)> onMute, onSolo; // (fila, desplazamiento = accion exclusiva en esa fila)
     std::function<void(int, const juce::String&)> onRename; // v0.84: renombre de fila (libre o parte)
     std::function<void(const juce::StringArray&)> onExternalDrag; // v0.84: drag a FL/explorador (lo cablea el editor)
     juce::LookAndFeel* renameMenuLF = nullptr; // v0.84: LF del menu de partes (letra chica)
@@ -383,7 +383,7 @@ struct StemBankPopup : public juce::Component
             const juce::Colour soloOn (0xffff9f1a), muteOn (0xffd8443c), txtOnDark (0xff201405);
 
             auto solo = std::make_unique<juce::TextButton> (scUtf8 ("S"));
-            solo->setTooltip (scUtf8 ("Solo: incluir/quitar este stem del solo (puede haber varios solos a la vez)"));
+            solo->setTooltip (scUtf8 ("Solo: incluir/quitar este stem del solo (puede haber varios solos a la vez). Shift+clic: solo este stem"));
             solo->setClickingTogglesState (true);
             solo->setToggleState (isSolo, juce::dontSendNotification);
             solo->setEnabled (hasEntry && masterOn);
@@ -391,13 +391,13 @@ struct StemBankPopup : public juce::Component
             solo->setColour (juce::TextButton::buttonOnColourId, soloOn);
             solo->setColour (juce::TextButton::textColourOffId, btnTxtOff);
             solo->setColour (juce::TextButton::textColourOnId, txtOnDark);
-            solo->onClick = [this, idx] { if (onSolo) onSolo (idx); };
+            solo->onClick = [this, idx] { if (onSolo) onSolo (idx, juce::ModifierKeys::getCurrentModifiers().isShiftKeyDown()); };
             addAndMakeVisible (*solo);
             soloBtns.push_back (std::move (solo));
 
             auto name = std::make_unique<juce::TextButton>();
             name->setButtonText (labels[size_t (i)]);
-            name->setTooltip (scUtf8 ("Solo: incluir/quitar este stem del solo. Doble clic o clic derecho: renombrar. Arrastrar: llevar el stem a FL"));
+            name->setTooltip (scUtf8 ("Solo: incluir/quitar este stem del solo. Shift+clic: solo este stem. Doble clic o clic derecho: renombrar. Arrastrar: llevar el stem a FL"));
             name->addMouseListener (this, true); // v0.84: doble clic = editor de nombre; clic derecho = menu de partes
             name->setClickingTogglesState (true);
             name->setToggleState (isSolo, juce::dontSendNotification);
@@ -406,21 +406,21 @@ struct StemBankPopup : public juce::Component
             name->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff8a5a1a));
             name->setColour (juce::TextButton::textColourOffId, btnTxtOff);
             name->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
-            name->onClick = [this, idx] { if (onSolo) onSolo (idx); };
+            name->onClick = [this, idx] { if (onSolo) onSolo (idx, juce::ModifierKeys::getCurrentModifiers().isShiftKeyDown()); };
             addAndMakeVisible (*name);
             nameBtns.push_back (std::move (name));
 
             auto mute = std::make_unique<juce::TextButton> (scUtf8 ("M"));
-            mute->setTooltip (scUtf8 ("Silenciar/restaurar este stem"));
+            mute->setTooltip (scUtf8 ("Silenciar/restaurar este stem. Shift+clic: mutear solo este y limpiar los solos"));
             const bool muted = ! anySoloNow && idx < int (gains.size()) && gains[size_t (idx)] <= 0.0f;
             mute->setClickingTogglesState (true);
             mute->setToggleState (muted, juce::dontSendNotification);
-            mute->setEnabled (hasEntry && masterOn && ! anySoloNow);
+            mute->setEnabled (hasEntry && masterOn); // con solo activo, M pelado se ignora (ver editor); Shift+M si actua
             mute->setColour (juce::TextButton::buttonColourId, btnOff);
             mute->setColour (juce::TextButton::buttonOnColourId, muteOn);
             mute->setColour (juce::TextButton::textColourOffId, btnTxtOff);
             mute->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
-            mute->onClick = [this, idx] { if (onMute) onMute (idx); };
+            mute->onClick = [this, idx] { if (onMute) onMute (idx, juce::ModifierKeys::getCurrentModifiers().isShiftKeyDown()); };
             addAndMakeVisible (*mute);
             muteBtns.push_back (std::move (mute));
         }

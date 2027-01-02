@@ -7487,27 +7487,46 @@ void SpectrumEditor::showStemPopup()
                 rebuildStemAuditionMix();
             refreshStemPopup();
         };
-        stemPopup->onSolo = [this] (int i)
+        stemPopup->onSolo = [this] (int i, bool exclusive)
         {
             // Fase 1b+: solo multiple (cada S suma/quita ese stem del conjunto).
+            // Con Shift: solo exclusivo (queda solo ese stem en el conjunto).
             if (i >= 0 && i < int (stemSoloStates.size()))
             {
+                if (exclusive)
+                    for (auto& c : stemSoloStates)
+                        c = 0;
                 char& s = stemSoloStates[size_t (i)];
-                s = s != 0 ? 0 : 1;
+                s = exclusive ? char (1) : (s != 0 ? char (0) : char (1));
             }
             if (processor.stemAuditionActive())
                 rebuildStemAuditionMix();
             refreshStemPopup();
         };
-        stemPopup->onMute = [this] (int i)
+        stemPopup->onMute = [this] (int i, bool exclusive)
         {
-            if (i >= 0 && i < int (stemAudGains.size()))
+            bool anySolo = false;
+            for (char c : stemSoloStates)
+                if (c != 0)
+                    anySolo = true;
+
+            if (exclusive && i >= 0 && i < int (stemAudGains.size()))
+            {
+                // Shift+click: mutear solo este stem; el resto vuelve a normal
+                // (se limpian los solos y los demas muteos).
+                for (auto& c : stemSoloStates)
+                    c = 0;
+                for (int j = 0; j < int (stemAudGains.size()); ++j)
+                    stemAudGains[size_t (j)] = j == i ? 0.0f : 1.0f;
+            }
+            else if (! exclusive && ! anySolo && i >= 0 && i < int (stemAudGains.size()))
             {
                 float& g = stemAudGains[size_t (i)];
                 g = g > 0.0f ? 0.0f : 1.0f;
-                if (processor.stemAuditionActive())
-                    rebuildStemAuditionMix();
             }
+
+            if (processor.stemAuditionActive())
+                rebuildStemAuditionMix();
             refreshStemPopup();
         };
         // Fase 1a.1 + 1b+: ajuste fino (persistente por cancion, con debounce).
