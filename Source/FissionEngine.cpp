@@ -159,7 +159,11 @@ std::unique_ptr<Ort::Session> loadSession (Ort::Env& env, const juce::File& file
     auto makeOpts = [&] (bool withDml)
     {
         Ort::SessionOptions opts;
-        opts.SetGraphOptimizationLevel (GraphOptimizationLevel::ORT_ENABLE_ALL);
+        // Con DirectML se desactiva la optimizacion de grafo: la fusion en
+        // nodos DML (DmlFusedNode_*) cuelga la GPU en algunas iGPU AMD
+        // (DXGI_ERROR_DEVICE_HUNG / TDR del driver). En CPU es segura.
+        opts.SetGraphOptimizationLevel (withDml ? GraphOptimizationLevel::ORT_DISABLE_ALL
+                                                : GraphOptimizationLevel::ORT_ENABLE_ALL);
         if (withDml)
         {
             opts.DisableMemPattern();
@@ -242,11 +246,15 @@ juce::File fissionModuleDir()
     return juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory();
 }
 
-FissionResult runFissionSeparation (const juce::File& refFile, const juce::File& packDir,
-                                    const juce::File& outDir, juce::String& errorOut,
-                                    const FissionCallbacks& cb)
+FissionResult runFissionSeparationImpl (const juce::File& refFile, const juce::File& packDir,
+                                        const juce::File& outDir, juce::String& errorOut,
+                                        const FissionCallbacks& cb, bool allowDml,
+                                        bool& dmlRuntimeFailed)
 {
     errorOut.clear();
+    if (allowDml && juce::SystemStats::getEnvironmentVariable ("ULTIMATE_REFERENCE_FORCE_CPU", {}).isNotEmpty())
+        allowDml = false;
+    bool usedDirectml = false;
     auto cancelled = [&] { return cb.isCancelled && cb.isCancelled(); };
     auto progress = [&] (int stage, float frac) { if (cb.onProgress) cb.onProgress (stage, frac); };
     auto log = [&] (const juce::String& m) { if (cb.log) cb.log (m); };
@@ -266,9 +274,10 @@ FissionResult runFissionSeparation (const juce::File& refFile, const juce::File&
 
         Sessions sessions;
         bool dmlEnc = false, dmlSep = false;
-        sessions.encoder = loadSession (sessions.env, packDir.getChildFile ("encoder.onnx"), true, dmlEnc, cb);
-        sessions.separator = loadSession (sessions.env, packDir.getChildFile ("separator.onnx"), true, dmlSep, cb);
+        sessions.encoder = loadSession (sessions.env, packDir.getChildFile ("encoder.onnx"), allowDml, dmlEnc, cb);
+        sessions.separator = loadSession (sessions.env, packDir.getChildFile ("separator.onnx"), allowDml, dmlSep, cb);
         sessions.directml = dmlEnc || dmlSep;
+        usedDirectml = sessions.directml;
         log (juce::String ("fission: modelo cargado (DirectML=") + (sessions.directml ? "si" : "no") + ")");
         {
             auto alloc = Ort::AllocatorWithDefaultOptions {};
@@ -631,6 +640,8 @@ FissionResult runFissionSeparation (const juce::File& refFile, const juce::File&
     catch (const Ort::Exception& e)
     {
         errorOut = juce::String ("ONNX Runtime: ") + e.what();
+        if (usedDirectml)
+            dmlRuntimeFailed = true;
         return FissionResult::Failed;
     }
     catch (const std::bad_alloc&)
@@ -648,6 +659,25 @@ FissionResult runFissionSeparation (const juce::File& refFile, const juce::File&
         errorOut = "Error desconocido separando con Fission.";
         return FissionResult::Failed;
     }
+}
+
+FissionResult runFissionSeparation (const juce::File& refFile, const juce::File& packDir,
+                                    const juce::File& outDir, juce::String& errorOut,
+                                    const FissionCallbacks& cb)
+{
+    bool dmlRuntimeFailed = false;
+    auto res = runFissionSeparationImpl (refFile, packDir, outDir, errorOut, cb, true, dmlRuntimeFailed);
+    if (res == FissionResult::Failed && dmlRuntimeFailed)
+    {
+        // DirectML puede fallar en runtime (nodos fusionados que cuelgan la
+        // GPU en ciertas iGPUs): se reintenta la separacion completa en CPU.
+        if (cb.log)
+            cb.log ("fission: DirectML fallo en ejecucion; reintentando la separacion en CPU");
+        errorOut.clear();
+        bool ignored = false;
+        res = runFissionSeparationImpl (refFile, packDir, outDir, errorOut, cb, false, ignored);
+    }
+    return res;
 }
 
 //==============================================================================
